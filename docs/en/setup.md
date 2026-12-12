@@ -22,9 +22,18 @@ brew install httpd mariadb@11.8 ruby
 
 Use **Check Required Software…** in the dashboard. Verify that Apache provides `mod_proxy_http`, MariaDB is from the 11.8 series, and Ruby is at least 4.0.4 with Bundler. Install PHP and phpMyAdmin separately if you want the optional browser-based DB administration panel.
 
-Each new site uses the latest stable release from the [official release list](https://www.redmine.org/releases/released.txt) at creation time. Stable versions have exactly three numeric components (X.Y.Z), compared numerically; prereleases and development versions are excluded. The app requires the release list and the version's individual SHA-256 file to agree, then verifies the archive against that SHA-256. Even a local archive supplied with `--archive` requires the official information and an internet connection. Official information and distributions come from `www.redmine.org` over HTTPS; gems use the existing Bundler source (normally `rubygems.org` in the standard Gemfile).
+Each new site uses the latest stable release in the supported series (currently 7.0) at creation time. The app selects it from the [official release list](https://www.redmine.org/releases/released.txt). Stable versions have exactly three numeric components (X.Y.Z), compared numerically; prereleases and development versions are excluded. The app requires the release list and the version's individual SHA-256 file to agree, then verifies the archive against that SHA-256. Even a local archive supplied with `--archive` requires the official information and an internet connection. Official information and distributions come from `www.redmine.org` over HTTPS; gems use the existing Bundler source (normally `rubygems.org` in the standard Gemfile).
 
-The progress display and CLI show the selected version; site details show the installed version. Network errors, malformed official information, checksum mismatches, an unmet Ruby requirement in the distribution's Gemfile, or dependency or Bundler failures stop creation with a reason and leave no partial site. If creation is interrupted before the version and SHA-256 are recorded, resuming selects and displays the latest stable version at that time; after recording, it uses the recorded version. Existing sites are not automatically updated, and starting or stopping them does not change their version.
+The progress display and CLI show the selected version and report newer, unverified series that the app does not offer. If the list contains no stable release in a supported series, creation stops. Site details show the installed version. Network errors, malformed official information, checksum mismatches, an unmet Ruby requirement in the distribution's Gemfile, or dependency or Bundler failures stop creation with a reason and leave no partial site. If creation is interrupted before the version and SHA-256 are recorded, resuming selects and displays the latest stable release within the supported series at that time. Once the version is recorded, resuming uses it. Existing sites are not automatically updated, and starting or stopping them does not change their version.
+
+### Update Ruby and MariaDB
+
+Stop your sites and make a backup of each site before updating either dependency. Run Homebrew installation and upgrade commands yourself in Terminal. The app's software check can query Homebrew for version and formula information.
+
+- Keep MariaDB on the `mariadb@11.8` formula by running `brew upgrade mariadb@11.8`.
+- Before upgrading Ruby, check whether the version Homebrew would install is supported by every Redmine series you have installed. Check the [official Redmine installation guide](https://www.redmine.org/projects/redmine/wiki/RedmineInstall#Ruby-interpreter-and-supported-databases). The app uses the `ruby` formula. When the offered version is compatible, run `brew upgrade ruby`. If the offered version is incompatible, defer the upgrade.
+
+At startup, the app checks the installed Ruby and Bundler, then uses them to launch Puma with the site's existing bundle. Startup does not reinstall gems after a Ruby change. New installations and restores that extract a Redmine distribution check its Gemfile's Ruby requirement. If a site fails to start after an upgrade, check **Service logs** for the startup error.
 
 ## Choose the folders
 
@@ -42,6 +51,12 @@ The **Local Environment Folder** holds this Mac’s live databases, logs, socket
 2. Click **Create**. The details show the download, verification, installation, and HTTP check. If a stage fails, review the reason and choose **Retry**.
 3. Use the site’s **Start** button if stopped, then click **Open Site**. Sign in as the initial administrator `admin` and change the initial password.
 4. To stop the site, use its **Stop Redmine “&lt;site name&gt;”** button. Back up first if you want to save the latest changes. See [Backup and restore](backup.md) and [LAN access](lan.md).
+
+### Check for Redmine updates
+
+Click **Check for Updates** in site details or run `localredmine redmine check-updates --site tracker` with your site ID. The result shows the installed version and the newest available patch in the same major.minor series, or reports that the series has no update. The check verifies a candidate against the official release list and its SHA-256 file. It only fetches metadata and leaves the site as it was. Newer, unverified series are listed separately and are unavailable through the app.
+
+To try an upgrade across series, such as 7.0 to 7.1 or 8.0, make a copy of the site data and follow the [official Redmine upgrade procedure](https://www.redmine.org/projects/redmine/wiki/RedmineUpgrade) in a separate environment. A later app release can add support for a new series after Redmine releases it and the app's maintainers verify it.
 
 ### Keep a site running
 
@@ -68,6 +83,7 @@ The executable is at `Local Redmine Server.app/Contents/MacOS/localredmine`. Use
 ```sh
 localredmine --help
 localredmine redmine status --site tracker --json
+localredmine redmine check-updates --site tracker
 localredmine redmine logs --site tracker
 ```
 

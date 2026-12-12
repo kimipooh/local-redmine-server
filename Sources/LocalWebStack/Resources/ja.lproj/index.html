@@ -30,8 +30,9 @@ code { overflow-wrap: anywhere; }
 <section id="sites">
 <h2>サイト</h2>
 <p>「サイトを追加…」で、初期データの言語を指定してサイトを作成します。対象サイトを選ぶと、起動・停止、サイトを開く操作、「サービスログ」の確認ができます。「この Mac で登録を解除」を使うと、データを保持したままこの Mac の登録を解除できます。</p>
-<p>新規サイトには redmine.org の公式リリース一覧から最新安定版を選んで導入します。安定版は数字 3 要素の版で、各要素を数値で比較し、プレリリースと開発版を除外します。一覧、版ごとの SHA-256 ファイル、配布物が一致する必要があります。<code>--archive</code> でローカルの配布物を渡す場合も公式情報と通信が必要です。公式情報と配布物は HTTPS の <code>www.redmine.org</code>、gem は既存の Bundler の取得先（標準では <code>rubygems.org</code>）から取得します。</p>
-<p>選んだ版は進行表示と CLI に、導入済みの版はサイト詳細に表示します。通信、公式情報の形式、SHA-256、Ruby 条件、必要なソフト、Bundler の失敗時は理由を表示して作成を中止し、作りかけのサイトを残しません。版と SHA-256 の記録前に中断した場合は、再開時にその時点の最新安定版を選び直して表示します。記録後は記録した版を使います。既存サイトは自動更新されず、起動・停止で版は変わりません。</p>
+<p>新規サイトには redmine.org の公式リリース一覧から対応系列（現在は 7.0）の最新安定版を選んで導入します。対応系列の安定版が一覧にない場合は作成を中止します。安定版は数字 3 要素の版で、各要素を数値で比較し、プレリリースと開発版を除外します。一覧、版ごとの SHA-256 ファイル、配布物が一致する必要があります。<code>--archive</code> でローカルの配布物を渡す場合も公式情報と通信が必要です。公式情報と配布物は HTTPS の <code>www.redmine.org</code>、gem は既存の Bundler の取得先（標準では <code>rubygems.org</code>）から取得します。</p>
+<p>進行表示と CLI には、選んだ版と、このアプリでは導入できない未検証の新しい系列を表示します。導入済みの版はサイト詳細に表示します。通信、公式情報の形式、SHA-256、Ruby 条件、必要なソフト、Bundler の失敗時は理由を表示して作成を中止し、作りかけのサイトを残しません。版と SHA-256 の記録前に中断した場合は、再開時にその時点の対応系列の最新安定版を選び直して表示します。記録後は記録した版を使います。既存サイトは自動更新されず、起動・停止で版は変わりません。</p>
+<p>サイト詳細の「更新を確認」で、導入済みの版と同じ系列の最新パッチ版を確認できます。候補があれば公式の SHA-256 情報を照合し、未検証の新しい系列は別に表示します。確認によるサイトの変更はありません。</p>
 </section>
 <section id="backup">
 <h2>保存と復元</h2>
@@ -52,7 +53,7 @@ code { overflow-wrap: anywhere; }
 </section>
 <section id="cli">
 <h2>CLI とガイド</h2>
-<p>同梱 CLI は <code>Contents/MacOS/localredmine</code> にあります。コマンドは <code>localredmine --help</code> で確認できます。サイトの状態は <code>localredmine redmine status --site &lt;ID&gt; --json</code> で表示できます。Local Redmine Server の GitHub リポジトリの README から、初回セットアップ、LAN、バックアップ、移行、開発のガイドを参照できます。</p>
+<p>同梱 CLI は <code>Contents/MacOS/localredmine</code> にあります。コマンドは <code>localredmine --help</code> で確認できます。サイトの状態は <code>localredmine redmine status --site &lt;ID&gt; --json</code> で表示できます。Redmine の更新は <code>localredmine redmine check-updates --site &lt;ID&gt;</code> で確認できます。Local Redmine Server の GitHub リポジトリの README から、初回セットアップ、LAN、バックアップ、移行、開発のガイドを参照できます。</p>
 </section>
 </body>
 </html>

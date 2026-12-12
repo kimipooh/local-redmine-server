@@ -287,6 +287,8 @@
 "redmine.checking" = "Checking Redmine status…";
 "redmine.retry" = "Retry";
 "redmine.version" = "Redmine version";
+"redmine.check-for-updates" = "Check for Updates";
+"redmine.checking-for-updates" = "Checking for updates…";
 "redmine.site-url" = "Site URL";
 "redmine.service-status" = "Service status";
 "redmine.running" = "Running";

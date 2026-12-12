@@ -708,7 +708,13 @@
 "redmine.log-unavailable" = "Redmine のサービスログを開けません。";
 "redmine.install-complete" = "Redmine %1$@ のインストールが完了しました。";
 "redmine.install-download" = "Redmine の取得と SHA-256 の照合";
-"redmine.install-latest-release" = "redmine.org の最新安定版 Redmine %1$@ を導入します。";
+"redmine.install-selected-release" = "Redmine %1$@ を導入します。";
+"redmine.release-no-supported-series" = "公式リリース一覧に対応系列（%1$@）の Redmine 安定版がありません。";
+"redmine.release-newer-series" = "Redmine の新しい系列（%1$@）は未検証のため、このアプリからは導入できません。";
+"redmine.update-version-unknown" = "導入済みの Redmine のバージョンが不明か、形式が不正です。更新確認には X.Y.Z 形式で記録されたバージョンが必要です。";
+"redmine.update-current" = "導入済みの Redmine：%1$@";
+"redmine.update-candidate" = "同じ系列で利用できる更新は Redmine %1$@ です。";
+"redmine.update-none" = "Redmine %1$@ 系列には更新がありません。";
 "redmine.release-fetch-failed" = "www.redmine.org から %1$@ を取得できませんでした。";
 "redmine.release-invalid" = "公式の Redmine リリース情報 %1$@ の形式が不正です。";
 "redmine.release-not-listed" = "Redmine %1$@ は公式のリリース一覧にありません。";
@@ -724,7 +730,7 @@
 "redmine.install-migrate" = "Redmine の DB をマイグレーション";
 "redmine.install-seed" = "Redmine の初期データを読み込み（%1$@）";
 
-"cli.redmine.usage" = "localredmine redmine <install|import|start|stop|restart|status|save|publish|restore|recover|unregister|reattach|lan|lan-candidates|agent-register|agent-unregister|daemon-plan|logs> --site <id> を使用してください。 登録解除の取消には unregister --site <id> --cancel を使ってください。";
+"cli.redmine.usage" = "localredmine redmine <install|check-updates|import|start|stop|restart|status|save|publish|restore|recover|unregister|reattach|lan|lan-candidates|agent-register|agent-unregister|daemon-plan|logs> --site <id> を使用してください。 登録解除の取消には unregister --site <id> --cancel を使ってください。";
 "cli.redmine.invalid-generation" = "Redmine の世代 ID が無効です。";
 "cli.redmine.generation-required" = "--generation を指定してください。";
 "cli.redmine.lan-options" = "--auto [--interface NAME|default]、--address IP --port PORT --allow IP-or-CIDR,...、または --enable/--off を指定してください。";

@@ -11,7 +11,7 @@ Shared rules for people and coding agents working in this repository.
 
 ## Redmine versions
 
-- New sites install the latest stable Redmine from redmine.org and verify it against the official SHA-256. Do not pin a version for new sites.
+- New sites install the latest stable release within the supported series from redmine.org and verify it against the official SHA-256. Do not pin a version for new sites.
 - Restores use the Redmine version and distribution SHA-256 recorded when the backup was saved, not the latest release.
 - Imports from older formats (Local Web Stack 1.1.0 saved generations and Hyper-V exports) keep the verified combination: Redmine 7.0.4 on the destination and source data compatible with 7.0.4. Change it only after verifying the new combination on a real system and updating both migration guides.
 

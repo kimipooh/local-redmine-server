@@ -2711,6 +2711,95 @@ extension RedmineTests {
         XCTAssertEqual(releases.map(\.version), ["7.10.0", "7.9.9", "7.1.0", "7.0.10", "7.0.9", "7.0.5"])
     }
 
+    func testUpdateCheckUsesInstalledVersionAndVerifiesOnlySameSeriesCandidate() throws {
+        try withFixture { stack, settings in
+            let (context, _) = try workspace(stack, installed: true)
+            let journal = try Data(contentsOf: context.journalFile)
+            let registry = try Data(contentsOf: settings.sites)
+            let requests = RedmineTestReleaseRequests()
+            let sha = String(repeating: "a", count: 64)
+            let versions = ["6.1.7", "7.0.4", "7.0.5", "7.0.9", "7.0.10", "7.0.11-rc1",
+                            "7.0.11.1", "7.1.0", "8.0.0.beta", "8.0.0", "8.0.1"]
+            let index = versions.map { redmineReleaseRow($0, sha) }.joined(separator: "\n")
+            let archive = "redmine-7.0.10.tar.gz"
+            let source = RedmineReleaseSource { url, destination, _, _, _ in
+                requests.append(url.lastPathComponent)
+                switch url.lastPathComponent {
+                case "released.txt": try Data(index.utf8).write(to: destination)
+                case archive + ".sha256": try Data("\(sha)  \(archive)\n".utf8).write(to: destination)
+                default: throw URLError(.resourceUnavailable)
+                }
+            }
+            try RedmineReleaseSource.$current.withValue(source) {
+                let result = try stack.checkRedmineUpdates(id: "tracker", expectedCreationID: context.creationId)
+                XCTAssertEqual(result.installedVersion, RedmineRelease.version)
+                XCTAssertEqual(result.candidate?.version, "7.0.10")
+                XCTAssertEqual(result.candidate?.sha256, sha)
+                XCTAssertEqual(result.newerSeries, ["8.0", "7.1"])
+                XCTAssertEqual(result.messages, [
+                    coreText("redmine.update-current", result.installedVersion),
+                    coreText("redmine.update-candidate", "7.0.10"),
+                    coreText("redmine.release-newer-series", "8.0, 7.1"),
+                ])
+            }
+            let termination = RedmineTermination(handleSignals: false)
+            let same = try source.checkForUpdates(installedVersion: "7.0.10", in: stack.home, termination: termination)
+            XCTAssertNil(same.candidate)
+            XCTAssertEqual(same.newerSeries, ["8.0", "7.1"])
+            XCTAssertTrue(same.messages.contains(coreText("redmine.update-none", "7.0")))
+            let numeric = try source.checkForUpdates(installedVersion: "7.0.9", in: stack.home, termination: termination)
+            XCTAssertEqual(numeric.candidate?.version, "7.0.10")
+            XCTAssertEqual(requests.values, ["released.txt", archive + ".sha256", "released.txt",
+                                             "released.txt", archive + ".sha256"])
+            XCTAssertEqual(try Data(contentsOf: context.journalFile), journal)
+            XCTAssertEqual(try Data(contentsOf: settings.sites), registry)
+
+            var record = try XCTUnwrap(JSONSerialization.jsonObject(with: journal) as? [String: Any])
+            record["version"] = "unknown"
+            try writeRedminePrivate(JSONSerialization.data(withJSONObject: record), to: context.journalFile)
+            try RedmineReleaseSource.$current.withValue(source) {
+                XCTAssertThrowsError(try stack.checkRedmineUpdates(id: "tracker")) {
+                    XCTAssertEqual($0.localizedDescription, coreText("redmine.update-version-unknown"))
+                }
+            }
+            XCTAssertEqual(requests.values.count, 5)
+        }
+    }
+
+    func testUpdateCheckAndExactResolutionRejectSidecarMismatch() throws {
+        try withFixture { stack, _ in
+            let sha = String(repeating: "a", count: 64)
+            let wrongSHA = String(repeating: "b", count: 64)
+            let archive = "redmine-7.0.5.tar.gz"
+            let index = redmineReleaseRow("7.0.5", sha) + "\n" + redmineReleaseRow(RedmineRelease.version, RedmineRelease.sha256)
+            let legacyArchive = RedmineDistribution.legacy.archive
+            let requests = RedmineTestReleaseRequests()
+            let source = RedmineReleaseSource { url, destination, _, _, _ in
+                requests.append(url.lastPathComponent)
+                switch url.lastPathComponent {
+                case "released.txt": try Data(index.utf8).write(to: destination)
+                case archive + ".sha256": try Data("\(wrongSHA)  \(archive)".utf8).write(to: destination)
+                case legacyArchive + ".sha256":
+                    try Data("\(RedmineRelease.sha256)  \(legacyArchive)".utf8).write(to: destination)
+                default: throw URLError(.resourceUnavailable)
+                }
+            }
+            let termination = RedmineTermination(handleSignals: false)
+            let mismatch = coreText("redmine.release-checksum-mismatch", "7.0.5")
+            XCTAssertThrowsError(try source.checkForUpdates(installedVersion: RedmineRelease.version,
+                                                             in: stack.home, termination: termination)) {
+                XCTAssertEqual($0.localizedDescription, mismatch)
+            }
+            XCTAssertThrowsError(try source.resolve(version: "7.0.5", in: stack.home, termination: termination)) {
+                XCTAssertEqual($0.localizedDescription, mismatch)
+            }
+            XCTAssertEqual(try source.resolve(version: RedmineRelease.version, in: stack.home, termination: termination), .legacy)
+            XCTAssertEqual(requests.values, ["released.txt", archive + ".sha256",
+                                             "released.txt", archive + ".sha256",
+                                             "released.txt", legacyArchive + ".sha256"])
+        }
+    }
+
     func testOfficialReleaseFailuresAbortCreationWithoutLeavingRegistrationOrWorkspace() throws {
         try withFixture { stack, settings in
             try releaseTestSoftware(settings)
@@ -2726,6 +2815,10 @@ extension RedmineTests {
                 (["released.txt": index, name + ".sha256": checksum], coreText("redmine.download-failed"),
                  ["released.txt", name + ".sha256", name], false),
                 (["released.txt": "not a release"], coreText("redmine.release-invalid", "released.txt"), ["released.txt"], false),
+                (["released.txt": redmineReleaseRow("7.1.0", sha)],
+                 coreText("redmine.release-no-supported-series", "7.0"), ["released.txt"], false),
+                (["released.txt": redmineReleaseRow("7.0.5-rc1", sha)],
+                 coreText("redmine.release-no-supported-series", "7.0"), ["released.txt"], false),
                 (["released.txt": index, name + ".sha256": "\(sha)  wrong.tar.gz"], coreText("redmine.release-invalid", name + ".sha256"),
                  ["released.txt", name + ".sha256"], false),
                 (["released.txt": index, name + ".sha256": String(repeating: "\n", count: 1025)],
@@ -2772,10 +2865,10 @@ extension RedmineTests {
             try stack.createRedmine(id: "tracker", name: nil)
             let termination = RedmineTermination(handleSignals: false)
             let requests = RedmineTestReleaseRequests()
-            let selected = "7.1.0"
+            let selected = "7.0.10"
             let name = "redmine-\(selected).tar.gz"
             let sha = String(repeating: "a", count: 64)
-            let index = redmineReleaseRow(selected, sha)
+            let index = ["7.1.0", "7.0.9", selected, "8.0.0"].map { redmineReleaseRow($0, sha) }.joined(separator: "\n")
             let initial = RedmineReleaseSource { url, destination, _, _, _ in
                 requests.append(url.lastPathComponent)
                 switch url.lastPathComponent {
@@ -2794,7 +2887,8 @@ extension RedmineTests {
             XCTAssertEqual(context.site.redmine?.distributionSHA256, sha)
             XCTAssertEqual(try context.journal().version, selected)
             XCTAssertEqual(try context.journal().distributionSHA256, sha)
-            XCTAssertEqual(progress.first, coreText("redmine.install-latest-release", selected))
+            XCTAssertEqual(Array(progress.prefix(2)), [coreText("redmine.release-newer-series", "8.0, 7.1"),
+                                                       coreText("redmine.install-selected-release", selected)])
             XCTAssertEqual(requests.values, ["released.txt", name + ".sha256", name])
 
             let resumed = RedmineTestReleaseRequests()
@@ -2820,7 +2914,7 @@ extension RedmineTests {
         }
         try withFixture { stack, settings in
             try releaseTestSoftware(settings, ruby: brew.appending(path: "opt/ruby/bin"))
-            let version = "7.10.0"
+            let version = "7.0.10"
             let app = stack.home.appending(path: "redmine-\(version)")
             try directory(app)
             try save("source 'https://rubygems.org'\nruby '>= 99.0.0', '< 100.0.0'\n", to: app.appending(path: "Gemfile"))

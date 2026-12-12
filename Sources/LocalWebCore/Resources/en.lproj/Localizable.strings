@@ -708,7 +708,13 @@
 "redmine.log-unavailable" = "Cannot open the Redmine service log.";
 "redmine.install-complete" = "Redmine %1$@ installation complete.";
 "redmine.install-download" = "Download Redmine and verify SHA-256";
-"redmine.install-latest-release" = "Installing Redmine %1$@, the latest stable release from redmine.org.";
+"redmine.install-selected-release" = "Installing Redmine %1$@.";
+"redmine.release-no-supported-series" = "The official release list contains no stable Redmine release in the supported series (%1$@).";
+"redmine.release-newer-series" = "Newer Redmine series (%1$@) are unverified and are not offered by this app.";
+"redmine.update-version-unknown" = "The installed Redmine version is missing or invalid. Update checking requires a recorded version in X.Y.Z format.";
+"redmine.update-current" = "Installed Redmine: %1$@";
+"redmine.update-candidate" = "Update available in this series: Redmine %1$@.";
+"redmine.update-none" = "No update in the Redmine %1$@ series.";
 "redmine.release-fetch-failed" = "Could not retrieve %1$@ from www.redmine.org.";
 "redmine.release-invalid" = "Invalid official Redmine release information in %1$@.";
 "redmine.release-not-listed" = "Redmine %1$@ is absent from the official release list.";
@@ -724,7 +730,7 @@
 "redmine.install-migrate" = "Run Redmine database migrations";
 "redmine.install-seed" = "Load initial Redmine data (%1$@)";
 
-"cli.redmine.usage" = "Use localredmine redmine <install|import|start|stop|restart|status|save|publish|restore|recover|unregister|reattach|lan|lan-candidates|agent-register|agent-unregister|daemon-plan|logs> --site <id>. Use unregister --site <id> --cancel to cancel an unfinished unregistration.";
+"cli.redmine.usage" = "Use localredmine redmine <install|check-updates|import|start|stop|restart|status|save|publish|restore|recover|unregister|reattach|lan|lan-candidates|agent-register|agent-unregister|daemon-plan|logs> --site <id>. Use unregister --site <id> --cancel to cancel an unfinished unregistration.";
 "cli.redmine.invalid-generation" = "Invalid Redmine generation ID.";
 "cli.redmine.generation-required" = "Specify --generation.";
 "cli.redmine.lan-options" = "Use --auto [--interface NAME|default], --address IP --port PORT --allow IP-OR-CIDR,..., or --enable/--off.";

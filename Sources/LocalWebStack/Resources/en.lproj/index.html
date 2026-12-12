@@ -30,8 +30,9 @@ code { overflow-wrap: anywhere; }
 <section id="sites">
 <h2>Sites</h2>
 <p>Use <strong>Add Site…</strong> to create a site and set its initial data language. Select it to start or stop Redmine, open the site, or inspect <strong>Service logs</strong>. Use <strong>Unregister on this Mac</strong> to remove the local registration and retain the data.</p>
-<p>Each new site installs the latest stable Redmine from the official redmine.org release list. Stable versions have three numeric components, compared numerically; prereleases and development versions are excluded. The release list, the version's SHA-256 file, and the distribution must agree. A local <code>--archive</code> also requires official information and an internet connection. Official downloads use HTTPS on <code>www.redmine.org</code>; gems use the existing Bundler source (normally <code>rubygems.org</code>).</p>
-<p>Progress and the CLI show the selected version; site details show the installed version. Network, official format, checksum, Ruby requirement, dependency, or Bundler failures stop creation with a reason and leave no partial site. After interruption, resuming selects the current latest version if the version and SHA-256 were not yet recorded; otherwise it uses the recorded version. Existing sites are not automatically updated, and starting or stopping them does not change their version.</p>
+<p>Each new site installs the latest stable Redmine in the supported series (currently 7.0) from the official redmine.org release list. Creation stops if the list has no stable release in a supported series. Stable versions have three numeric components, compared numerically; prereleases and development versions are excluded. The release list, the version's SHA-256 file, and the distribution must agree. A local <code>--archive</code> also requires official information and an internet connection. Official downloads use HTTPS on <code>www.redmine.org</code>; gems use the existing Bundler source (normally <code>rubygems.org</code>).</p>
+<p>Progress and the CLI show the selected version and report newer, unverified series that the app does not offer. Site details show the installed version. Network, official format, checksum, Ruby requirement, dependency, or Bundler failures stop creation with a reason and leave no partial site. After interruption, resuming selects the latest stable release in the supported series if the version and SHA-256 were not yet recorded; otherwise it uses the recorded version. Existing sites are not automatically updated, and starting or stopping them does not change their version.</p>
+<p>In site details, use <strong>Check for Updates</strong> to see the installed version and the newest patch release in the same series, if one is available. The app checks the official SHA-256 metadata for the candidate and lists unverified newer series separately. This check leaves the site as it was.</p>
 </section>
 <section id="backup">
 <h2>Save and restore</h2>
@@ -52,7 +53,7 @@ code { overflow-wrap: anywhere; }
 </section>
 <section id="cli">
 <h2>CLI and guides</h2>
-<p>The bundled CLI is <code>Contents/MacOS/localredmine</code>. Run <code>localredmine --help</code> for commands. Run <code>localredmine redmine status --site &lt;id&gt; --json</code> to check a site. The Local Redmine Server GitHub repository’s README links to the Setup, LAN, Backup, Migration, and Development guides.</p>
+<p>The bundled CLI is <code>Contents/MacOS/localredmine</code>. Run <code>localredmine --help</code> for commands. Run <code>localredmine redmine status --site &lt;id&gt; --json</code> to check a site's status. Run <code>localredmine redmine check-updates --site &lt;id&gt;</code> to check for Redmine updates. The Local Redmine Server GitHub repository’s README links to the Setup, LAN, Backup, Migration, and Development guides.</p>
 </section>
 </body>
 </html>

@@ -1,16 +1,38 @@
 import Foundation
 
-struct RedmineDistribution: Codable, Equatable, Sendable {
-    let version: String
-    let sha256: String
+private struct RedmineVersion: Comparable {
+    let components: [Substring]
+    var series: String { components.prefix(2).map { $0.isEmpty ? "0" : String($0) }.joined(separator: ".") }
 
+    static func isStable(_ version: String) -> Bool {
+        matches(version, #"^[0-9]+\.[0-9]+\.[0-9]+\z"#)
+    }
+
+    init(_ version: String) {
+        // The caller has already validated the three decimal components.
+        components = version.split(separator: ".").map { $0.drop(while: { $0 == "0" }) }
+    }
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        lhs.components.lexicographicallyPrecedes(rhs.components) { left, right in
+            left.count == right.count ? left < right : left.count < right.count
+        }
+    }
+}
+
+public struct RedmineDistribution: Codable, Equatable, Sendable {
+    public let version: String
+    public let sha256: String
+
+    static let supportedSeries: Set<String> = ["7.0"]
     static let legacy = Self(version: RedmineRelease.version, sha256: RedmineRelease.sha256)
     static let base = URL(string: "https://www.redmine.org/releases/")!
     var archive: String { "redmine-\(version).tar.gz" }
     var archiveURL: URL { Self.base.appending(path: archive) }
+    fileprivate var number: RedmineVersion { RedmineVersion(version) }
 
     init?(recordedVersion version: String, sha256: String?) {
-        guard matches(version, #"^[0-9]+\.[0-9]+\.[0-9]+\z"#) else { return nil }
+        guard RedmineVersion.isStable(version) else { return nil }
         let digest = sha256 ?? (version == Self.legacy.version ? Self.legacy.sha256 : "")
         guard matches(digest, #"^[0-9a-f]{64}\z"#),
               version != Self.legacy.version || digest == Self.legacy.sha256 else { return nil }
@@ -35,29 +57,48 @@ struct RedmineDistribution: Codable, Equatable, Sendable {
 
     static func candidates(_ index: String) throws -> [Self] {
         let row = try NSRegularExpression(pattern:
-            #"^\|/2\.[ \t]+redmine-([0-9]+\.[0-9]+\.[0-9]+)[ \t]+\|/2\.[ \t]+[0-9]{4}-[0-9]{2}-[0-9]{2}[ \t]+\|[ \t]+\"redmine-\1\.tar\.gz\":/releases/redmine-\1\.tar\.gz[ \t]+\|[ \t]+@([0-9a-fA-F]{64})@[ \t]+\|[ \t]*\z"#)
+            #"^\|/2\.[ \t]+redmine-([0-9A-Za-z][0-9A-Za-z.+-]*)[ \t]+\|/2\.[ \t]+[0-9]{4}-[0-9]{2}-[0-9]{2}[ \t]+\|[ \t]+\"redmine-\1\.tar\.gz\":/releases/redmine-\1\.tar\.gz[ \t]+\|[ \t]+@([0-9a-fA-F]{64})@[ \t]+\|[ \t]*\z"#)
         var releases: [String: Self] = [:]
+        var hasReleaseRow = false
         for line in index.split(whereSeparator: \.isNewline) {
             let string = String(line)
             guard let found = row.firstMatch(in: string, range: NSRange(string.startIndex..., in: string)),
                   let version = Range(found.range(at: 1), in: string),
                   let hash = Range(found.range(at: 2), in: string) else { continue }
-            let release = Self(version: String(string[version]), sha256: string[hash].lowercased())
+            hasReleaseRow = true
+            let number = String(string[version])
+            guard RedmineVersion.isStable(number) else { continue }
+            let release = Self(version: number, sha256: string[hash].lowercased())
             if let previous = releases[release.version], previous != release {
                 throw LocalWebError(StoredMessage("redmine.release-invalid", "released.txt"))
             }
             releases[release.version] = release
         }
-        guard !releases.isEmpty else { throw LocalWebError(StoredMessage("redmine.release-invalid", "released.txt")) }
+        guard hasReleaseRow else { throw LocalWebError(StoredMessage("redmine.release-invalid", "released.txt")) }
         return releases.values.sorted { lhs, rhs in
-            // Compare decimal components without imposing a machine-integer limit.
-            for (left, right) in zip(lhs.version.split(separator: "."), rhs.version.split(separator: ".")) {
-                let a = left.drop(while: { $0 == "0" }), b = right.drop(while: { $0 == "0" })
-                if a.count != b.count { return a.count > b.count }
-                if a != b { return a > b }
-            }
-            return lhs.version > rhs.version
+            lhs.number == rhs.number ? lhs.version > rhs.version : lhs.number > rhs.number
         }
+    }
+}
+
+public struct RedmineUpdateCheck: Equatable, Sendable {
+    public let installedVersion: String
+    public let candidate: RedmineDistribution?
+    public let newerSeries: [String]
+
+    public var messages: [String] {
+        var lines = [coreText("redmine.update-current", installedVersion)]
+        if let candidate {
+            lines.append(coreText("redmine.update-candidate", candidate.version))
+        } else {
+            lines.append(coreText("redmine.update-none", RedmineVersion(installedVersion).series))
+        }
+        if !newerSeries.isEmpty { lines.append(Self.newerSeriesNotice(newerSeries)) }
+        return lines
+    }
+
+    static func newerSeriesNotice(_ series: [String]) -> String {
+        coreText("redmine.release-newer-series", series.joined(separator: ", "))
     }
 }
 
@@ -84,19 +125,58 @@ struct RedmineReleaseSource: Sendable {
         guard response.ok, response.text == "200" else { throw URLError(.badServerResponse) }
     }
 
-    func resolve(recorded: RedmineDistribution? = nil, in work: URL, termination: RedmineTermination) throws -> RedmineDistribution {
-        if recorded == .legacy { return .legacy }
-        let index = try metadata("released.txt", limit: 512 * 1024, in: work, termination: termination)
-        let candidates = try RedmineDistribution.candidates(index)
-        let selected: RedmineDistribution
-        if let recorded {
-            guard let exact = candidates.first(where: { $0.version == recorded.version }) else {
-                throw LocalWebError(StoredMessage("redmine.release-not-listed", recorded.version))
-            }
-            selected = exact
-        } else {
-            selected = candidates[0]
+    func resolveNewSite(in work: URL, termination: RedmineTermination) throws
+        -> (release: RedmineDistribution, newerSeries: [String]) {
+        let releases = try releases(in: work, termination: termination)
+        let supported = RedmineDistribution.supportedSeries
+        guard let selected = releases.first(where: { supported.contains($0.number.series) }) else {
+            throw LocalWebError(StoredMessage("redmine.release-no-supported-series", supported.sorted().joined(separator: ", ")))
         }
+        return (try verify(selected, in: work, termination: termination), newerSeries(in: releases, than: selected.number))
+    }
+
+    func resolve(recorded: RedmineDistribution, in work: URL, termination: RedmineTermination) throws -> RedmineDistribution {
+        if recorded == .legacy { return .legacy }
+        return try resolve(version: recorded.version, recorded: recorded, in: work, termination: termination)
+    }
+
+    func resolve(version: String, in work: URL, termination: RedmineTermination) throws -> RedmineDistribution {
+        try resolve(version: version, recorded: nil, in: work, termination: termination)
+    }
+
+    private func resolve(version: String, recorded: RedmineDistribution?, in work: URL,
+                         termination: RedmineTermination) throws -> RedmineDistribution {
+        let releases = try releases(in: work, termination: termination)
+        guard let selected = releases.first(where: { $0.version == version }) else {
+            throw LocalWebError(StoredMessage("redmine.release-not-listed", version))
+        }
+        return try verify(selected, recorded: recorded, in: work, termination: termination)
+    }
+
+    func checkForUpdates(installedVersion: String, in work: URL, termination: RedmineTermination) throws -> RedmineUpdateCheck {
+        guard RedmineVersion.isStable(installedVersion) else {
+            throw LocalWebError(StoredMessage("redmine.update-version-unknown"))
+        }
+        let installed = RedmineVersion(installedVersion)
+        let releases = try releases(in: work, termination: termination)
+        let selected = releases.first { $0.number.series == installed.series && $0.number > installed }
+        let verified = try selected.map { try verify($0, in: work, termination: termination) }
+        return RedmineUpdateCheck(installedVersion: installedVersion, candidate: verified,
+                                  newerSeries: newerSeries(in: releases, than: installed))
+    }
+
+    private func newerSeries(in releases: [RedmineDistribution], than version: RedmineVersion) -> [String] {
+        var seen: Set<String> = [version.series]
+        return releases.map(\.number).filter { $0 > version && seen.insert($0.series).inserted }.map(\.series)
+    }
+
+    private func releases(in work: URL, termination: RedmineTermination) throws -> [RedmineDistribution] {
+        let index = try metadata("released.txt", limit: 512 * 1024, in: work, termination: termination)
+        return try RedmineDistribution.candidates(index)
+    }
+
+    private func verify(_ selected: RedmineDistribution, recorded: RedmineDistribution? = nil, in work: URL,
+                        termination: RedmineTermination) throws -> RedmineDistribution {
         let name = selected.archive + ".sha256"
         let sidecar = try metadata(name, limit: 1024, in: work, termination: termination)
         let record = sidecar.hasSuffix("\r\n") ? String(sidecar.dropLast())
@@ -150,6 +230,31 @@ struct RedmineReleaseSource: Sendable {
         let app = work.appending(path: "redmine-\(distribution.version)")
         try requireRealDirectory(app)
         return app
+    }
+}
+
+extension LocalStack {
+    public func checkRedmineUpdates(id: String, expectedCreationID: UUID? = nil) throws -> RedmineUpdateCheck {
+        let version = try locked {
+            let context = try redmineContext(id)
+            if let expectedCreationID, expectedCreationID != context.creationId { throw CreationMismatch() }
+            try context.requireRedmineRegistered()
+            try requireNoRedmineRestore(context)
+            guard !entryIsMissing(context.journalFile) else {
+                throw LocalWebError(StoredMessage("redmine.update-version-unknown"))
+            }
+            let journal = try RedmineContext.readLocalJournal(context.files)
+            guard journal.stage == .complete, journal.distribution != nil else {
+                throw LocalWebError(StoredMessage("redmine.update-version-unknown"))
+            }
+            try journal.verifyLocalWorkspace(context)
+            return journal.version
+        }
+        let work = fs.temporaryDirectory.appending(path: "redmine-update-" + UUID().uuidString)
+        try fs.createDirectory(at: work, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? removeIfPresent(work) }
+        return try RedmineReleaseSource.current.checkForUpdates(installedVersion: version, in: work,
+                                                                termination: RedmineTermination(handleSignals: false))
     }
 }
 

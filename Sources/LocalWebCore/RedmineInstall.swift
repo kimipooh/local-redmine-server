@@ -291,8 +291,9 @@ extension LocalStack {
                 if pending, context.site.redmine?.distributionSHA256 == nil, entryIsMissing(context.files.root) {
                     let work = try backupWork()
                     defer { try? removeIfPresent(work) }
-                    let release = try RedmineReleaseSource.current.resolve(in: work, termination: termination)
+                    let (release, newerSeries) = try RedmineReleaseSource.current.resolveNewSite(in: work, termination: termination)
                     context = try setRedmineRegistration(.init(release), for: context)
+                    if !newerSeries.isEmpty { progress(RedmineUpdateCheck.newerSeriesNotice(newerSeries)) }
                 } else if !pending, entryIsMissing(context.files.root),
                           let release = context.site.redmine?.distribution, release != .legacy {
                     let work = try backupWork()
@@ -300,7 +301,7 @@ extension LocalStack {
                     _ = try RedmineReleaseSource.current.resolve(recorded: release, in: work, termination: termination)
                 }
                 if pending, let version = context.site.redmine?.version {
-                    progress(coreText("redmine.install-latest-release", version))
+                    progress(coreText("redmine.install-selected-release", version))
                 }
                 if let archive, !entryIsMissing(context.files.root) {
                     let journal = try context.journal()

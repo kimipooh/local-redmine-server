@@ -1484,6 +1484,16 @@ extension DashboardModel {
         try await Self.background(stack) { try $0.redmineDependencies() }
     }
 
+    func redmineIsInstalled(_ site: DashboardSite) -> Bool {
+        redmineRuntimeStates[site.id]?.installed == true
+    }
+
+    func checkRedmineUpdates(_ site: DashboardSite) async throws -> RedmineUpdateCheck {
+        try await Self.background(stack) {
+            try $0.checkRedmineUpdates(id: site.id, expectedCreationID: site.redmineCreationID)
+        }
+    }
+
     func migrateRedmine(_ file: URL, id: String, name: String?, key: URL?, withoutKey: Bool) async throws {
         let (imported, warnings) = try await Self.background(stack) { stack in
             var warnings: [String] = []

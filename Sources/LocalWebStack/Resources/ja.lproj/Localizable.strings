@@ -287,6 +287,8 @@
 "redmine.checking" = "Redmine の状態を確認中…";
 "redmine.retry" = "再試行";
 "redmine.version" = "Redmine のバージョン";
+"redmine.check-for-updates" = "更新を確認";
+"redmine.checking-for-updates" = "更新を確認中…";
 "redmine.site-url" = "サイト URL";
 "redmine.service-status" = "サービスの状態";
 "redmine.running" = "稼働中";

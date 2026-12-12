@@ -429,6 +429,10 @@ struct CLI {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
             print(String(decoding: try encoder.encode(report), as: UTF8.self))
             if !report.passed { throw RedmineImportFailure(errorDescription: cliText("redmine.import-check-failed")) }
+        case "check-updates":
+            let options = try Options(words, values: ["--site"])
+            let result = try stack.checkRedmineUpdates(id: options.require("--site"))
+            for message in result.messages { print(message) }
         case "install":
             let options = try Options(words, values: ["--site", "--locale", "--archive", "--gem-cache",
                                                        "--puma-port", "--web-port", "--db-admin-port"])
@@ -638,6 +642,7 @@ struct CLI {
           db-admin set-password --target redmine:<id> [--password-stdin]
           redmine install --site <id> [--locale ja] [--puma-port <port> --web-port <port>]
               [--archive <tar.gz>] [--gem-cache <directory>]
+          redmine check-updates --site <id>
           redmine <start|stop|restart|status|agent-register|agent-unregister> --site <id>
           redmine save --site <id>
           backup schedule show [--site <id>]

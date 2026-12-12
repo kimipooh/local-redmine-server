@@ -4,7 +4,7 @@
 
 Apple Silicon Mac で Redmine を動かし、個人や同じ LAN 内の小規模チームで使えます。サイトごとに Apache・Puma・MariaDB が動きます。ダッシュボードで稼働状況、ログ、LAN 設定、バックアップと復元を確認できます。
 
-新規サイトには redmine.org の最新安定版 Redmine を SHA-256 で照合して導入します。
+新規サイトには、対応系列（現在は 7.0）の最新安定版 Redmine を SHA-256 で照合して導入します。サイト詳細の「更新を確認」で、導入済みの系列に新しいパッチ版があるか確認できます。
 
 ![サイト Sample と稼働中のサービスを表示したダッシュボード](docs/screenshots/dashboard-ja.png)
 

@@ -134,6 +134,9 @@ struct RedminePanel: View {
     @ObservedObject var model: DashboardModel
     @State private var status: RedmineStatus?
     @State private var statusError: String?
+    @State private var checkingUpdates = false
+    @State private var updateResult: RedmineUpdateCheck?
+    @State private var updateError: String?
     @State private var lanInput = RedmineLANInput()
     @State private var lanSettings = RedmineLANSettings()
     @State private var lanNetwork: RedmineLANNetwork?
@@ -170,6 +173,10 @@ struct RedminePanel: View {
                     Button(appText("redmine.install-empty")) { confirmingEmptyInstall = true }.disabled(model.busy)
                 }
                 if let progress, status?.unregistration == nil { installation(progress) }
+                if !isUninstalled, site.redmineUnregistrationStage == nil, status?.unregistration == nil,
+                   status?.installed ?? model.redmineIsInstalled(site) {
+                    updateCheck
+                }
                 if let status {
                     if !isUninstalled {
                         overview(status)
@@ -317,6 +324,34 @@ struct RedminePanel: View {
             status = nil
             statusError = RedmineServiceObservation.withServiceGuidance(model.stack.redacted(error.localizedDescription))
             return nil
+        }
+    }
+
+    private var updateCheck: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button(appText("redmine.check-for-updates")) {
+                checkingUpdates = true
+                updateResult = nil
+                updateError = nil
+                Task {
+                    defer { checkingUpdates = false }
+                    do {
+                        updateResult = try await model.checkRedmineUpdates(site)
+                    } catch {
+                        updateError = model.stack.redacted(error.localizedDescription)
+                    }
+                }
+            }
+            .disabled(checkingUpdates || model.busy || status?.restoreRecoveryRequired == true)
+            if checkingUpdates {
+                ProgressView(appText("redmine.checking-for-updates")).font(.callout)
+            }
+            if let updateResult, status == nil || status?.version == updateResult.installedVersion {
+                ForEach(updateResult.messages, id: \.self) { Text($0).font(.callout).textSelection(.enabled) }
+            }
+            if let updateError {
+                Label(updateError, systemImage: "exclamationmark.triangle").textSelection(.enabled)
+            }
         }
     }
 
