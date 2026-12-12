@@ -243,6 +243,10 @@ struct CLI {
         case "remove":
             let options = try Options(args.dropFirst(), values: ["--id"], flags: ["--cancel"])
             let id = try options.require("--id")
+            if !options.flags.contains("--cancel"), try stack.removeRedmineTrial(id: id) {
+                print(cliText("redmine.trial.removed", id))
+                return
+            }
             let command = ["unregister", "--site", id] + (options.flags.contains("--cancel") ? ["--cancel"] : [])
             try redmine(command[...], stack: stack)
         default:
@@ -433,19 +437,71 @@ struct CLI {
             let options = try Options(words, values: ["--site"])
             let result = try stack.checkRedmineUpdates(id: options.require("--site"))
             for message in result.messages { print(message) }
+        case "trial-backups", "try-update":
+            var keys: Set<String> = action == "trial-backups" ? ["--site"]
+                : ["--site", "--generation", "--version", "--archive", "--gem-cache", "--cipher-key-file"]
+            #if DEBUG
+            if action == "try-update" { keys.insert("--trial-fixture") }
+            #endif
+            let options = try Options(words, values: keys)
+            let id = try options.require("--site")
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            encoder.dateEncodingStrategy = .iso8601
+            if action == "trial-backups" {
+                let selection = try stack.redmineTrialSelection(id: id)
+                print(String(decoding: try encoder.encode(selection), as: UTF8.self))
+                return
+            }
+            guard let generation = UUID(uuidString: try options.require("--generation")) else {
+                throw UsageError(cliText("redmine.invalid-generation"))
+            }
+            func runTrial() throws -> RedmineTrial {
+                try stack.tryRedmineUpdate(id: id, generation: generation, candidateVersion: options.values["--version"],
+                    executable: executable, archive: options.values["--archive"].map(fileURL),
+                    gemCache: options.values["--gem-cache"].map(fileURL), cipherKey: options.values["--cipher-key-file"].map(fileURL)) {
+                        let date = ISO8601DateFormatter().string(from: $0.backupCreatedAt)
+                        let label = cliText("redmine.trial.progress", $0.site, date, $0.stage.label)
+                        let details = $0.excludedThemes.isEmpty ? [] : [cliText("redmine.trial.themes", $0.excludedThemes.joined(separator: ", "))]
+                        FileHandle.standardError.write(Data((([label] + details).joined(separator: "\n") + "\n").utf8))
+                    }
+            }
+            let result: RedmineTrial
+            #if DEBUG
+            if let folder = options.values["--trial-fixture"] {
+                result = try stack.withRedmineTrialFixture(fileURL(folder), run: runTrial)
+            } else {
+                result = try runTrial()
+            }
+            #else
+            result = try runTrial()
+            #endif
+            print(String(decoding: try encoder.encode(result), as: UTF8.self))
         case "install":
-            let options = try Options(words, values: ["--site", "--locale", "--archive", "--gem-cache",
-                                                       "--puma-port", "--web-port", "--db-admin-port"])
+            var keys: Set<String> = ["--site", "--locale", "--archive", "--gem-cache", "--puma-port", "--web-port", "--db-admin-port"]
+            #if DEBUG
+            keys.insert("--trial-fixture")
+            #endif
+            let options = try Options(words, values: keys)
             let chosen: RedminePorts?
             let legacy = try options.values["--db-admin-port"].map(redminePort) ?? 0
             if options.values["--puma-port"] != nil || options.values["--web-port"] != nil || legacy != 0 {
                 chosen = try RedminePorts(puma: redminePort(options.require("--puma-port")),
                                           web: redminePort(options.require("--web-port")), databaseAdmin: legacy)
             } else { chosen = nil }
-            try stack.installRedmine(id: options.require("--site"), locale: options.values["--locale"], ports: chosen,
-                                     archive: options.values["--archive"].map(fileURL), gemCache: options.values["--gem-cache"].map(fileURL)) {
-                FileHandle.standardError.write(Data(($0 + "\n").utf8))
+            func install() throws {
+                try stack.installRedmine(id: options.require("--site"), locale: options.values["--locale"], ports: chosen,
+                                         archive: options.values["--archive"].map(fileURL), gemCache: options.values["--gem-cache"].map(fileURL)) {
+                    FileHandle.standardError.write(Data(($0 + "\n").utf8))
+                }
             }
+            #if DEBUG
+            if let folder = options.values["--trial-fixture"] {
+                try stack.withRedmineTrialFixture(fileURL(folder), run: install)
+                return
+            }
+            #endif
+            try install()
         case "save", "publish", "restore", "recover":
             let flags: Set<String> = switch action {
             case "restore": ["--site", "--generation", "--archive", "--gem-cache", "--cipher-key-file"]
@@ -643,6 +699,8 @@ struct CLI {
           redmine install --site <id> [--locale ja] [--puma-port <port> --web-port <port>]
               [--archive <tar.gz>] [--gem-cache <directory>]
           redmine check-updates --site <id>
+          redmine trial-backups --site <id>
+          redmine try-update --site <id> --generation <uuid> [--version <version>] [--cipher-key-file <path>]
           redmine <start|stop|restart|status|agent-register|agent-unregister> --site <id>
           redmine save --site <id>
           backup schedule show [--site <id>]

@@ -172,6 +172,7 @@ struct Site: Codable, Equatable, Sendable {
     var creationId: UUID?
     var creationOrigin: String?
     var redmine: RedmineRegistration? = nil
+    var redmineTrial: RedmineTrial? = nil
 
     var isLegacyCreation: Bool { creationId == nil || creationOrigin == "legacy" }
 

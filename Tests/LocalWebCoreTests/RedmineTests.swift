@@ -1179,7 +1179,8 @@ final class RedmineTests: XCTestCase {
     }
 
     private func generationSQLFixture(_ store: RedmineGenerationStore, application: String, body: String,
-                                      needsKey: Bool = false, release: RedmineDistribution? = nil) throws -> (RedmineGeneration, URL) {
+                                      needsKey: Bool = false, release: RedmineDistribution? = nil,
+                                      plugins: [String: String] = [:]) throws -> (RedmineGeneration, URL) {
         let context = store.context
         let generation = RedmineGeneration(context, parent: nil)
         let staging = context.files.root.appending(path: UUID().uuidString)
@@ -1204,7 +1205,7 @@ final class RedmineTests: XCTestCase {
         let manifest = RedmineBackupManifest(generation: generation,
             versions: .init(redmine: release?.version ?? RedmineRelease.version, ruby: "4.0.10", mariaDB: "11.8.10", bundler: "4.0.0",
                             application: application),
-            charset: "utf8mb4", collation: "utf8mb4_unicode_ci", plugins: [:], locale: "ja",
+            charset: "utf8mb4", collation: "utf8mb4_unicode_ci", plugins: plugins, locale: "ja",
             sourceRoot: String(repeating: "a", count: 24), sourceMac: "Fixture", requiresDatabaseCipherKey: needsKey,
             files: files, counts: Dictionary(uniqueKeysWithValues: RedmineBackupManifest.tables.map { ($0, 0) }),
             distributionSHA256: release?.sha256)
@@ -4023,4 +4024,206 @@ private final class RedmineQuitTestResults: @unchecked Sendable {
     var quit: Result<Void, Error>? { lock.withLock { quitResult } }
     func setManual(_ result: Result<RedmineSaveResult, Error>) { lock.withLock { manualResult = result } }
     func setQuit(_ result: Result<Void, Error>) { lock.withLock { quitResult = result } }
+}
+
+extension RedmineTests {
+    func testTrialUpdateSuccessUsesIndependentRegistrationAndSkipsBackups() throws {
+        try trialUpdateFixture()
+    }
+
+    func testTrialUpdateArchiveChecksumFailurePreservesSourceAndBackup() throws {
+        try trialUpdateFixture(failing: .verifyDownload)
+    }
+
+    func testTrialUpdateRubyRequirementFailurePreservesSourceAndBackup() throws {
+        try trialUpdateFixture(failing: .checkRuby)
+    }
+
+    func testTrialUpdateMigrationFailurePreservesSourceAndBackup() throws {
+        try trialUpdateFixture(failing: .migrateDatabase)
+    }
+
+    func testTrialUpdateStartFailureStopsOnlyTrial() throws {
+        try trialUpdateFixture(failing: .start)
+    }
+
+    func testTrialUpdateSmokeFailureStopsOnlyTrial() throws {
+        try trialUpdateFixture(failing: .smokeCheck)
+    }
+
+    func testTrialUpdateWithPluginsNamesThemBeforeRegistration() throws {
+        try trialUpdateFixture(plugins: ["test_plugin": "1.2.3"])
+    }
+
+    private func trialUpdateFixture(failing failedStage: RedmineTrialStage? = nil, plugins: [String: String] = [:]) throws {
+        try withFixture(localName: "l", markProduct: true) { stack, settings in
+            let (source, initialJournal) = try workspace(stack, installed: true)
+            var sourceJournal = initialJournal
+            sourceJournal.savedLAN.enabled = true
+            sourceJournal.savedLAN.automaticPort = 39700
+            try writeRedmineJournal(sourceJournal, context: source)
+            let files = [source.files.data.appending(path: "live.db"), source.app.appending(path: "settings.yml"),
+                         source.attachments.appending(path: "live-attachment.bin")]
+            for file in files {
+                try directory(file.deletingLastPathComponent(), privateAccess: true)
+                try Data([0, 42, 128, 255]).write(to: file)
+            }
+            let sourceDigests = try files.map(RedminePayload.init)
+            let sourceStore = RedmineGenerationStore(context: source)
+            try sourceStore.prepareLocal()
+            let (generation, backup) = try generationSQLFixture(sourceStore, application: "1.1.0",
+                body: "", plugins: plugins)
+            let receipt = sourceStore.metadata(backup.deletingLastPathComponent(), generation.id)
+            let journalBytes = try Data(contentsOf: source.journalFile)
+            let backupDigest = try RedminePayload(backup)
+            let receiptDigest = try RedminePayload(receipt)
+            let registration = try SiteRegistry(settings).registration(at: 0)
+
+            let version = "7.0.55"
+            let root = settings.sharedRoot.appending(path: "redmine-" + version)
+            try directory(root)
+            try save("source fixture", to: root.appending(path: "Gemfile"))
+            let candidate = stack.home.appending(path: "redmine-" + version + ".tar.gz")
+            try RedmineArchive.pack([root.lastPathComponent], in: settings.sharedRoot, to: candidate)
+            let digest = try RedminePayload(candidate)
+            let hash = failedStage == .verifyDownload ? String(repeating: "f", count: 64) : digest.sha256
+            let index = redmineReleaseRow(version, hash)
+            let releaseSource = RedmineReleaseSource { url, target, _, _, _ in
+                switch url.lastPathComponent {
+                case "released.txt": try save(index + "\n", to: target)
+                case candidate.lastPathComponent + ".sha256": try save("\(hash)  \(candidate.lastPathComponent)\n", to: target)
+                case candidate.lastPathComponent: try fs.copyItem(at: candidate, to: target)
+                default: throw URLError(.resourceUnavailable)
+                }
+            }
+            let ports = RedminePorts(puma: 39400, web: 39401, databaseAdmin: 0)
+            let calls = RedmineTestReleaseRequests()
+            var commands = RedmineTrialCommands()
+            commands.prepare = { _, context in
+                XCTAssertEqual(context.site.id, "tracker-trial")
+                XCTAssertNotEqual(context.database, source.database)
+                return ports
+            }
+            commands.restore = { stack, context, contents, _, _, ports, _, _, _, _ in
+                XCTAssertEqual(context.site.redmine?.version, contents.manifest.versions.redmine)
+                try stack.createRedmineWorkspace(context, ports: ports, locale: "ja", workspaceCreated: { _ in })
+                var journal = try context.journal()
+                try directory(context.app, privateAccess: true)
+                try writeRedminePrivate(Data(journal.token.utf8), to: context.app.appending(path: ".localweb-install"))
+                if failedStage == nil || failedStage == .start || failedStage == .smokeCheck {
+                    try directory(context.files.data, privateAccess: true)
+                    journal.dataIdentity = try FolderIdentity(context.files.data)
+                    journal.stage = .complete
+                }
+                try writeRedmineJournal(journal, context: context)
+                return journal
+            }
+            commands.isolate = { config, _ in
+                XCTAssertNotEqual(config.context.appDatabaseUser, source.appDatabaseUser)
+                XCTAssertNotEqual(config.context.attachments, source.attachments)
+                return ["fixture-theme"]
+            }
+            commands.checkRuby = { _, app in
+                XCTAssertEqual(try String(contentsOf: app.appending(path: "Gemfile"), encoding: .utf8), "source fixture")
+                if failedStage == .checkRuby { throw LocalWebError(StoredMessage("redmine.ruby-version-mismatch", "5.0", "4.0")) }
+            }
+            commands.install = { _, config, _, _, _ in
+                XCTAssertEqual(config.journal.version, version)
+                XCTAssertTrue(entryIsMissing(stack.home.appending(path: "redmine/tracker-trial")))
+            }
+            commands.migrate = { config, _ in
+                XCTAssertEqual(config.journal.version, version)
+                if failedStage == .migrateDatabase { throw LocalWebError(StoredMessage("redmine.rake-failed", "db:migrate")) }
+                return []
+            }
+            commands.checkPorts = { XCTAssertEqual($0, ports) }
+            commands.start = { _, context, _ in
+                calls.append("start:" + context.site.id)
+                XCTAssertEqual(try context.journal().version, version)
+                if failedStage == .start { throw LocalWebError(StoredMessage("redmine.trial.login")) }
+            }
+            commands.smoke = { _, _, _ in
+                if failedStage == .smokeCheck { throw LocalWebError(StoredMessage("redmine.trial.login")) }
+                return ["issues": 3, "attachments": 1]
+            }
+            commands.stop = { _, context in calls.append("stop:" + context.site.id) }
+
+            let launchd = RedmineLaunchd(agentDirectory: stack.home, daemonDirectory: stack.home) { arguments, _ in
+                let job = arguments.last?.split(separator: "/").last ?? ""
+                return .init(code: 1, text: "Could not find service \"\(job)\"")
+            }
+            let selection = try stack.redmineTrialSelection(id: source.site.id)
+            XCTAssertEqual(selection.backups.map(\.id), [generation.id])
+            XCTAssertEqual(selection.site, "tracker-trial")
+            var progress: [RedmineTrial] = []
+            let run = {
+                try RedmineReleaseSource.$current.withValue(releaseSource) {
+                    try RedmineTrialCommands.$current.withValue(commands) {
+                        try stack.tryRedmineUpdate(id: source.site.id, generation: generation.id,
+                            expectedTestID: selection.site, executable: candidate, handleSignals: false) { progress.append($0) }
+                    }
+                }
+            }
+            if !plugins.isEmpty {
+                XCTAssertThrowsError(try run()) { error in
+                    XCTAssertTrue(error.localizedDescription.contains("test_plugin"))
+                    XCTAssertEqual((error as? RedmineTrialFailure)?.stage, .verifyBackup)
+                }
+                XCTAssertEqual(try SiteRegistry(settings).sites, [source.site])
+                XCTAssertEqual(progress.last?.outcome, .failed)
+            } else if let failedStage {
+                XCTAssertThrowsError(try run()) { error in
+                    XCTAssertEqual((error as? RedmineTrialFailure)?.stage, failedStage, error.localizedDescription)
+                }
+                XCTAssertEqual(progress.last?.stage, failedStage)
+                XCTAssertEqual(progress.last?.outcome, .failed)
+                let test = try stack.redmineContext(selection.site)
+                XCTAssertEqual(test.site.redmineTrial?.outcome, .failed)
+                XCTAssertNotNil(test.site.redmineTrial?.reason)
+                XCTAssertThrowsError(try test.requireStartableRedmineTrial())
+                if failedStage == .start || failedStage == .smokeCheck {
+                    XCTAssertEqual(calls.values, ["start:tracker-trial", "stop:tracker-trial"])
+                } else {
+                    XCTAssertEqual(calls.values, [])
+                    XCTAssertFalse(try stack.removeRedmineTrial(id: source.site.id, expectedCreationID: source.creationId,
+                        launchd: launchd))
+                    XCTAssertTrue(try stack.removeRedmineTrial(id: test.site.id, expectedCreationID: test.creationId,
+                        launchd: launchd))
+                    XCTAssertEqual(try SiteRegistry(settings).sites, [source.site])
+                }
+            } else {
+                let trial = try run()
+                XCTAssertEqual(Array(progress.dropLast().map(\.stage)), RedmineTrialStage.allCases)
+                XCTAssertEqual(trial.outcome, .succeeded)
+                XCTAssertEqual(trial.excludedThemes, ["fixture-theme"])
+                XCTAssertEqual(trial.counts, ["issues": 3, "attachments": 1])
+                XCTAssertEqual(trial.url?.port, Int(ports.web))
+                XCTAssertEqual(trial.backupCreatedAt, generation.createdAt)
+                let test = try stack.redmineContext(trial.site)
+                XCTAssertEqual(test.site.redmineTrial, trial)
+                XCTAssertEqual(try test.journal().testSite, true)
+                XCTAssertNotEqual(test.databaseSocket, source.databaseSocket)
+                XCTAssertNotEqual(test.files.data, source.files.data)
+                XCTAssertEqual(try stack.redmineQuitCandidates().map(\.id), [source.site.id])
+                XCTAssertNil(try stack.redmineBackupScheduleSites()[test.site.id])
+                XCTAssertNil(try stack.saveRedminePeriodically(id: trial.site, creationID: test.creationId, lastSuccess: nil))
+                XCTAssertThrowsError(try stack.saveRedmine(id: trial.site))
+                XCTAssertThrowsError(try stack.publishRedmine(id: trial.site))
+                XCTAssertTrue(stack.redmineSharedHistory(id: trial.site, creationID: test.creationId).generations.isEmpty)
+                XCTAssertThrowsError(try stack.configureRedmineLAN(id: trial.site) { $0.enabled = true }) { error in
+                    XCTAssertEqual(error.localizedDescription, coreText("redmine.trial.lan"))
+                }
+                XCTAssertEqual(try test.journal().savedLAN.enabled, false)
+                XCTAssertEqual(calls.values, ["start:tracker-trial"])
+            }
+
+            XCTAssertEqual(try SiteRegistry(settings).registration(at: 0), registration)
+            XCTAssertEqual(try Data(contentsOf: source.journalFile), journalBytes)
+            XCTAssertEqual(try files.map(RedminePayload.init), sourceDigests)
+            XCTAssertEqual(try RedminePayload(backup), backupDigest)
+            XCTAssertEqual(try RedminePayload(receipt), receiptDigest)
+            XCTAssertTrue(entryIsMissing(sourceStore.shared))
+            XCTAssertTrue(try fs.contentsOfDirectory(atPath: stack.layout.staging.path).isEmpty, progress.last?.reason ?? "")
+        }
+    }
 }

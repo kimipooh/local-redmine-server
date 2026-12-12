@@ -730,7 +730,7 @@
 "redmine.install-migrate" = "Redmine の DB をマイグレーション";
 "redmine.install-seed" = "Redmine の初期データを読み込み（%1$@）";
 
-"cli.redmine.usage" = "localredmine redmine <install|check-updates|import|start|stop|restart|status|save|publish|restore|recover|unregister|reattach|lan|lan-candidates|agent-register|agent-unregister|daemon-plan|logs> --site <id> を使用してください。 登録解除の取消には unregister --site <id> --cancel を使ってください。";
+"cli.redmine.usage" = "localredmine redmine <install|check-updates|trial-backups|try-update|import|start|stop|restart|status|save|publish|restore|recover|unregister|reattach|lan|lan-candidates|agent-register|agent-unregister|daemon-plan|logs> --site <id> を使用してください。 登録解除の取消には unregister --site <id> --cancel を使ってください。";
 "cli.redmine.invalid-generation" = "Redmine の世代 ID が無効です。";
 "cli.redmine.generation-required" = "--generation を指定してください。";
 "cli.redmine.lan-options" = "--auto [--interface NAME|default]、--address IP --port PORT --allow IP-or-CIDR,...、または --enable/--off を指定してください。";
@@ -1009,3 +1009,29 @@
 "redmine.import.sql-comment" = "実行可能コメント";
 "redmine.import.sql-client-command" = "クライアントコマンド";
 "redmine.import.sql-structure" = "文またはテーブル定義";
+
+"redmine.trial.unavailable" = "テストサイトではこの操作を実行できません。";
+"redmine.trial.start-unavailable" = "試行が成功した Mac でテストサイトを起動できます。";
+"redmine.trial.lan" = "テストサイトは LAN 公開できません。";
+"redmine.trial.id" = "空いているテストサイト ID がありません。";
+"redmine.trial.id-changed" = "テストサイト ID は使用中です。バックアップの選択画面を開き直してください。";
+"redmine.trial.no-candidate" = "対応する更新候補がありません。";
+"redmine.trial.invalid-candidate" = "Redmine %1$@ は選択された互換パッチ版と一致しません。更新を確認し直してください。";
+"redmine.trial.plugins" = "このバックアップにはテストサイトで復元できないプラグイン（%1$@）があります。該当するプラグインを含まないバックアップを選んでください。";
+"redmine.trial.backup-version" = "バックアップの Redmine %1$@ は、この試行では %2$@ に更新できません。";
+"redmine.trial.login" = "テストサイトのログインページが HTTP 200 を返しませんでした。";
+"redmine.trial.outbound" = "メール送信、Webhook、リポジトリの自動取得が無効であることを確認できませんでした。";
+"redmine.trial.failed" = "%1$@に失敗しました（%2$@）";
+"redmine.trial.stage.verifyBackup" = "バックアップを検証";
+"redmine.trial.stage.createSite" = "テストサイトを作成";
+"redmine.trial.stage.restoreBackup" = "記録された版とバックアップデータを復元";
+"redmine.trial.stage.disableIntegrations" = "外部連携を無効化";
+"redmine.trial.stage.verifyDownload" = "ダウンロードして SHA-256 を照合";
+"redmine.trial.stage.checkRuby" = "更新候補の Ruby 要件を確認";
+"redmine.trial.stage.installCandidate" = "更新候補をテストサイトに導入";
+"redmine.trial.stage.migrateDatabase" = "テスト用データベースを移行";
+"redmine.trial.stage.start" = "テストサイトを起動";
+"redmine.trial.stage.smokeCheck" = "ログインページ、チケット件数、添付ファイルを確認";
+"cli.redmine.trial.progress" = "テストサイト %1$@・バックアップ %2$@・%3$@";
+"cli.redmine.trial.themes" = "除外したテーマは %1$@ です。";
+"cli.redmine.trial.removed" = "テストサイト %1$@ を削除しました。";

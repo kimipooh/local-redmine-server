@@ -158,7 +158,7 @@ extension LocalStack {
         if entryIsMissing(settings.sharedRoot) || entryIsMissing(settings.sites) {
             registered = nil
         } else {
-            registered = Dictionary(uniqueKeysWithValues: try redmineSites(in: settings).map { ($0.id, $0.name) })
+            registered = Dictionary(uniqueKeysWithValues: try redmineSites(in: settings).filter { $0.redmineTrial == nil }.map { ($0.id, $0.name) })
         }
         return try fs.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil)
             .sorted { $0.lastPathComponent < $1.lastPathComponent }.compactMap { folder in
@@ -174,7 +174,7 @@ extension LocalStack {
                 guard !entryIsMissing(files.state.appending(path: "install.json")) else { return nil }
                 // A damaged journal may belong to an installed site. Send it through
                 // normal save validation so the failure is reported alongside other sites.
-                if let journal = try? RedmineContext.readLocalJournal(files), journal.stage != .complete { return nil }
+                if let journal = try? RedmineContext.readLocalJournal(files), journal.testSite == true || journal.stage != .complete { return nil }
                 if let context = try? redmineShutdownContext(id), (try? context.unregistrationStatus()) != nil { return nil }
                 return (id, name)
             }

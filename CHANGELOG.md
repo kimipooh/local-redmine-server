@@ -8,6 +8,8 @@ English · [日本語](CHANGELOG.ja.md)
 - Site details and the CLI can check for a new patch release in the installed series and verify its official SHA-256 metadata.
 - The setup guide covers Homebrew upgrades for Ruby and MariaDB and trials of Redmine upgrades across series.
 
+- Try a patch update on a separate test site restored from a verified backup. The trial shows each stage, verifies login and attachments, and keeps external integrations off.
+
 ## 1.0.0 - 2026-12-12
 
 - New sites install the latest stable Redmine from redmine.org after SHA-256 verification. Site information and generation and full-site backups record the version and distribution SHA-256; restores use the recorded version.

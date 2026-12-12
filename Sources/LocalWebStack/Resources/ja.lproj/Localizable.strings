@@ -647,3 +647,19 @@
 "redmine.restore-without-key" = "鍵なしで復元しますか？";
 "redmine.import-without-key" = "鍵なしで取り込みますか？";
 "redmine.without-key-confirmation" = "世代に暗号化済みの値がある場合、LDAP の資格情報やリポジトリのパスワードなどが使えなくなります。";
+
+"redmine.trial.action" = "テストサイトで更新を試す";
+"redmine.trial.choose-backup" = "検証済みバックアップ";
+"redmine.trial.no-backups" = "このサイトには選択できる検証済みバックアップがありません。";
+"redmine.trial.confirm" = "バックアップ %3$@ からテストサイト %1$@ を作成し、Redmine %2$@ を試します。";
+"redmine.trial.remove" = "テストサイトを削除";
+"redmine.trial.remove-confirm" = "%1$@ とそのデータベース、ファイル、添付ファイルをこの Mac から削除しますか？";
+"redmine.trial.details" = "テストサイト %1$@・元サイト %2$@・Redmine %3$@";
+"redmine.trial.backup" = "バックアップ作成日時 %1$@";
+"redmine.trial.themes" = "除外したテーマは %1$@ です。";
+"redmine.trial.counts" = "チケット %1$@ 件・ファイルを検証済みの添付 %2$@ 件";
+"redmine.trial.open" = "テストサイトを開く";
+"redmine.trial.outcome.running" = "実行中・%1$@";
+"redmine.trial.outcome.succeeded" = "完了・%1$@";
+"redmine.trial.outcome.failed" = "失敗・%1$@";
+"redmine.trial.outcome.interrupted" = "最後に記録された工程・%1$@";

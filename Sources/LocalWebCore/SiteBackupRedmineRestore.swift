@@ -47,6 +47,7 @@ extension LocalStack {
     func restoreFullRedmine(_ initial: RedmineContext, generation: UUID?, vault: BackupVault, executable: URL,
                             cache: URL?, allowGemDownload: Bool, recovery: String?, placedSettings: ([String]) -> Void) throws -> SiteBackupRecord {
         var context = initial
+        try context.requireRegularRedmineSite()
         let id = context.site.id
         let file = try backupJournal(id)
         try context.requireRedmineRegistered()

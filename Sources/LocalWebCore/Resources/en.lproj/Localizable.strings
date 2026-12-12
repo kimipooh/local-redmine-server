@@ -730,7 +730,7 @@
 "redmine.install-migrate" = "Run Redmine database migrations";
 "redmine.install-seed" = "Load initial Redmine data (%1$@)";
 
-"cli.redmine.usage" = "Use localredmine redmine <install|check-updates|import|start|stop|restart|status|save|publish|restore|recover|unregister|reattach|lan|lan-candidates|agent-register|agent-unregister|daemon-plan|logs> --site <id>. Use unregister --site <id> --cancel to cancel an unfinished unregistration.";
+"cli.redmine.usage" = "Use localredmine redmine <install|check-updates|trial-backups|try-update|import|start|stop|restart|status|save|publish|restore|recover|unregister|reattach|lan|lan-candidates|agent-register|agent-unregister|daemon-plan|logs> --site <id>. Use unregister --site <id> --cancel to cancel an unfinished unregistration.";
 "cli.redmine.invalid-generation" = "Invalid Redmine generation ID.";
 "cli.redmine.generation-required" = "Specify --generation.";
 "cli.redmine.lan-options" = "Use --auto [--interface NAME|default], --address IP --port PORT --allow IP-OR-CIDR,..., or --enable/--off.";
@@ -1009,3 +1009,29 @@
 "redmine.import.sql-comment" = "executable comment";
 "redmine.import.sql-client-command" = "client command";
 "redmine.import.sql-structure" = "statement or table layout";
+
+"redmine.trial.unavailable" = "This operation is unavailable for a test site.";
+"redmine.trial.start-unavailable" = "Start is available on the Mac where the trial completed successfully.";
+"redmine.trial.lan" = "LAN publishing is disabled for test sites.";
+"redmine.trial.id" = "No unused test site ID is available.";
+"redmine.trial.id-changed" = "The test site ID is already in use. Open the backup picker again.";
+"redmine.trial.no-candidate" = "No compatible update candidate is available.";
+"redmine.trial.invalid-candidate" = "Redmine %1$@ is no longer the selected compatible patch release. Check for updates again.";
+"redmine.trial.plugins" = "This backup requires plugins that the test site cannot restore (%1$@). Choose a backup without these plugins.";
+"redmine.trial.backup-version" = "The backup uses Redmine %1$@, which cannot be updated to %2$@ in this trial.";
+"redmine.trial.login" = "The test site login page did not return HTTP 200.";
+"redmine.trial.outbound" = "Could not verify that mail delivery, webhooks, and repository auto-fetch are off.";
+"redmine.trial.failed" = "%1$@ failed (%2$@)";
+"redmine.trial.stage.verifyBackup" = "Verify backup";
+"redmine.trial.stage.createSite" = "Create test site";
+"redmine.trial.stage.restoreBackup" = "Restore the recorded Redmine version and backup data";
+"redmine.trial.stage.disableIntegrations" = "Disable external integrations";
+"redmine.trial.stage.verifyDownload" = "Download and verify SHA-256";
+"redmine.trial.stage.checkRuby" = "Check the candidate’s Ruby requirement";
+"redmine.trial.stage.installCandidate" = "Install the candidate on the test site";
+"redmine.trial.stage.migrateDatabase" = "Migrate the test database";
+"redmine.trial.stage.start" = "Start the test site";
+"redmine.trial.stage.smokeCheck" = "Check login, issue counts, and attachment files";
+"cli.redmine.trial.progress" = "Test site %1$@ · Backup %2$@ · %3$@";
+"cli.redmine.trial.themes" = "Excluded themes: %1$@";
+"cli.redmine.trial.removed" = "Removed test site %1$@.";

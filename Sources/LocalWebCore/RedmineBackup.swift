@@ -98,6 +98,10 @@ extension LocalStack {
         return try withRedmineSaveLock(id, deadline: deadline) {
             let termination = RedmineTermination()
             let (context, registered) = try redmineLocalOrRegisteredContext(id)
+            if context.site.redmineTrial != nil || (try? RedmineContext.readLocalJournal(context.files).testSite) == true {
+                if automatic { throw RedmineAutomaticSaveSkipped() }
+                throw LocalWebError(StoredMessage("redmine.trial.unavailable"))
+            }
             var status = (try? RedmineSaveStatus.read(context)) ?? RedmineSaveStatus(creationID: context.creationId)
             if let scheduled {
                 guard !Task.isCancelled, context.creationId == scheduled.creationID,
@@ -312,6 +316,7 @@ extension LocalStack {
             let termination = RedmineTermination()
             let context = try redmineContext(id)
             try context.requireRedmineRegistered()
+            try context.requireRegularRedmineSite()
             try requireNoRedmineRestore(context)
             let journal = try requireInstalledRedmine(context)
             let store = RedmineGenerationStore(context: context)

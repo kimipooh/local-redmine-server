@@ -20,6 +20,25 @@ Cleanup runs after data has been saved, verified, and published successfully. Ch
 
 New shared archives and their receipts are stored in `redmine-backups/<site ID>/` in the Data Folder. **Open Backup Folder** opens it in Finder and creates the folder when needed. Verified older generations in `db-dumps/.redmine/<site ID>/` remain available as **Legacy backup folder** and are outside retention cleanup. When both locations contain the same generation, the current destination takes precedence.
 
+## Try a patch update on a test site
+
+In site details, choose **Check for Updates**. When a compatible patch appears, choose **Try Update on a Test Site** and select a verified generation backup by its creation date and time. Review the candidate version and test site ID before starting. If the backup needs a database cipher key, select its original key file.
+
+The app verifies a private copy of the selected backup and restores it at the recorded Redmine version. It verifies the candidate’s SHA-256 and Ruby requirement before installing it and migrating the test database. The test site has its own ID, MariaDB database and account, attachment storage, and ports. The source site's services, files, settings, and backup history stay as they were. The selected backup files are read-only throughout the trial.
+
+LAN publishing is unavailable for test sites. The app disables mail delivery, webhooks, and repository auto-fetch and checks those settings before opening the site. If plugins are recorded in the backup, the app lists them and stops before creating the test site. Generation backups contain data, so a selected theme missing from the official distribution is reset and reported by name.
+
+When the trial completes, open the displayed local URL and sign in with an account from the backup. The app reports whether the login page responded and how many issues and verified attachments it found. On failure, it reports the stage and reason. A test site already registered remains available for removal, with its services stopped. Test sites are excluded from periodic and quit-time backups and shared backup history.
+
+Use **Remove Test Site** in the test site's details on the Mac that ran the trial to remove its database and files. Applying the update to the source site is a separate operation.
+
+```sh
+localredmine redmine check-updates --site <id>
+localredmine redmine trial-backups --site <id>
+localredmine redmine try-update --site <id> --generation <uuid> --version <candidate>
+localredmine site remove --id <test-id>
+```
+
 ## Restore on the same Mac
 
 Site information, generation backups, and full-site backups record the Redmine version and distribution SHA-256. Restores on the same or another Mac use the version recorded in the backup, not the latest release. In version 1.0.0, restores using an official distribution were verified on a real system with 7.0.4; other versions were not verified on a real system. Older 7.0.4 backups without a recorded SHA-256 can also be restored. For other versions, restore downloads that version's official distribution and verifies it against both the official SHA-256 and the recorded SHA-256, so an internet connection is required. A full-site restore to the same site also restores customizations such as `config/settings.yml`, regardless of version.

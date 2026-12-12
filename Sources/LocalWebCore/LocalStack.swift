@@ -1019,7 +1019,7 @@ public extension LocalStack {
         return DashboardSite(id: site.id, name: site.name, php: nil, usesDatabase: true,
                              url: URL(fileURLWithPath: "/"), published: false, generations: nil,
                              lastError: nil, kind: .redmine, redmineVersion: site.redmine?.version,
-                             redmineCreationID: site.creationId, redmineUnregistrationStage: unregistration?.stage)
+                             redmineCreationID: site.creationId, redmineTrial: site.redmineTrial, redmineUnregistrationStage: unregistration?.stage)
     }
 
     func setPorts(site: UInt16, health: UInt16) throws {

@@ -3,6 +3,23 @@ import XCTest
 @testable import LocalRedmineServer
 
 final class RedminePresentationTests: XCTestCase {
+    func testTrialStageShowsProgressAndFailureInBothLanguages() {
+        for language in ["en", "ja"] {
+            Localization.$languageOverride.withValue(language) {
+                let stage = RedmineTrialStage.migrateDatabase
+                let running = RedmineTrialPresentation.stage(stage, outcome: .running, active: true)
+                let interrupted = RedmineTrialPresentation.stage(stage, outcome: .running, active: false)
+                let failed = RedmineTrialPresentation.stage(stage, outcome: .failed, active: false)
+                XCTAssertTrue(running.contains(stage.label))
+                XCTAssertTrue(interrupted.contains(stage.label))
+                XCTAssertTrue(failed.contains(stage.label))
+                XCTAssertNotEqual(running, interrupted)
+                XCTAssertNotEqual(running, failed)
+                XCTAssertNotEqual(stage.label, "redmine.trial.stage.migrateDatabase")
+            }
+        }
+    }
+
     func testRedmineServiceIconsMatchRegularServiceStates() {
         XCTAssertEqual(RedmineServicePresentation.running.icon, ServicePresentation.icon(.running))
         XCTAssertEqual(RedmineServicePresentation.stopped.icon, ServicePresentation.icon(.stopped))

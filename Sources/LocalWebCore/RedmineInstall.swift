@@ -45,7 +45,7 @@ struct RedmineDatabase {
                                    recordCreation: recordCreation)
         let grantSchema = schema.replacingOccurrences(of: "_", with: "\\_")
         for (user, file, privileges) in [
-            ("lw_redmine_app", "app", "ALL PRIVILEGES"),
+            (context.appDatabaseUser, "app", "ALL PRIVILEGES"),
             (RedmineDatabaseAccount.read.username, "read", "SELECT, SHOW VIEW"),
             (RedmineDatabaseAccount.maintenance.username, "maintenance", "SELECT, SHOW VIEW, INSERT, UPDATE, DELETE"),
         ] {
@@ -272,6 +272,7 @@ extension LocalStack {
         try locked {
             var context = try redmineContext(id)
             try context.requireRedmineRegistered()
+            try context.requireRegularRedmineSite()
             try requireNoRedmineRestore(context)
             if entryIsMissing(context.files.root) { try requireNoSharedRedmineGenerations(context) }
             let pending = !entryIsMissing(context.pendingCreation)
@@ -556,7 +557,7 @@ extension LocalStack {
         try publishRedmineDistribution(extracted, config: config)
     }
 
-    private func publishRedmineDistribution(_ extracted: URL, config: RedmineConfiguration) throws {
+    func publishRedmineDistribution(_ extracted: URL, config: RedmineConfiguration) throws {
         let context = config.context
         if try hasRedmineMarker(context.app, journal: config.journal) { return }
         guard let distribution = config.journal.distribution else { throw CreationMismatch() }

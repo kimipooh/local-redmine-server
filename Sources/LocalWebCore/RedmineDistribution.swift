@@ -31,6 +31,10 @@ public struct RedmineDistribution: Codable, Equatable, Sendable {
     var archiveURL: URL { Self.base.appending(path: archive) }
     fileprivate var number: RedmineVersion { RedmineVersion(version) }
 
+    func isPatchUpdate(from installed: Self) -> Bool {
+        Self.supportedSeries.contains(number.series) && number.series == installed.number.series && number > installed.number
+    }
+
     init?(recordedVersion version: String, sha256: String?) {
         guard RedmineVersion.isStable(version) else { return nil }
         let digest = sha256 ?? (version == Self.legacy.version ? Self.legacy.sha256 : "")
@@ -239,6 +243,7 @@ extension LocalStack {
             let context = try redmineContext(id)
             if let expectedCreationID, expectedCreationID != context.creationId { throw CreationMismatch() }
             try context.requireRedmineRegistered()
+            try context.requireRegularRedmineSite()
             try requireNoRedmineRestore(context)
             guard !entryIsMissing(context.journalFile) else {
                 throw LocalWebError(StoredMessage("redmine.update-version-unknown"))
@@ -282,3 +287,17 @@ extension RedmineSoftware {
         throw LocalWebError(StoredMessage("redmine.ruby-requirement-invalid"))
     }
 }
+
+#if DEBUG
+extension LocalStack {
+    // Explicit file-backed seam for the disposable CLI verifier. Stable builds omit it.
+    package func withRedmineTrialFixture<T>(_ folder: URL, run: () throws -> T) rethrows -> T {
+        let fixture = RedmineReleaseSource { url, destination, limit, _, cancelled in
+            try withoutActuallyEscaping(cancelled) {
+                try RedmineArchive.copy(folder.appending(path: url.lastPathComponent), to: destination, limit: limit, cancelled: $0)
+            }
+        }
+        return try RedmineReleaseSource.$current.withValue(fixture, operation: run)
+    }
+}
+#endif

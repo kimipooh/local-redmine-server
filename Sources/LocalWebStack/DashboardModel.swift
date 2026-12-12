@@ -314,6 +314,7 @@ final class DashboardModel: ObservableObject {
     @Published var deleteReview: DeleteReview?
     @Published var connectionInfo: ConnectionInfo?
     @Published var redmineDaemonExport: RedmineDaemonExport?
+    @Published private(set) var redmineTrialProgress: RedmineTrial?
     @Published private(set) var redmineInstallations: [String: RedmineInstallationProgress] = [:]
     @Published private var redmineRuntimeStates: [String: RedmineServiceObservation] = [:]
     @Published private var redmineServiceFailures: [String: (action: RedmineControl, message: String)] = [:]
@@ -1494,6 +1495,36 @@ extension DashboardModel {
         }
     }
 
+    func redmineTrialBackups(_ site: DashboardSite) async throws -> RedmineTrialSelection {
+        try await Self.background(stack) {
+            try $0.redmineTrialSelection(id: site.id, expectedCreationID: site.redmineCreationID)
+        }
+    }
+
+    func tryRedmineUpdate(_ site: DashboardSite, testID: String, generation: UUID,
+                          candidate: RedmineDistribution, cipherKey: URL?) {
+        guard !busy else { return }
+        redmineTrialProgress = nil
+        let executable = Self.redmineCLI
+        update(appText("redmine.trial.action"), selectOnSuccess: { $0.redmineTrialProgress?.site }) { stack, model in
+            let (events, updates) = AsyncStream<RedmineTrial>.makeStream()
+            let worker = Task.detached(priority: .userInitiated) {
+                defer { updates.finish() }
+                try stack.tryRedmineUpdate(id: site.id, generation: generation, expectedCandidate: candidate,
+                    expectedCreationID: site.redmineCreationID, expectedTestID: testID, executable: executable,
+                    cipherKey: cipherKey, handleSignals: false) { updates.yield($0) }
+            }
+            for await event in events { model.redmineTrialProgress = event }
+            try await worker.value
+        }
+    }
+
+    func removeRedmineTrial(_ site: DashboardSite) {
+        execute(appText("redmine.trial.remove")) {
+            _ = try $0.removeRedmineTrial(id: site.id, expectedCreationID: site.redmineCreationID)
+        }
+    }
+
     func migrateRedmine(_ file: URL, id: String, name: String?, key: URL?, withoutKey: Bool) async throws {
         let (imported, warnings) = try await Self.background(stack) { stack in
             var warnings: [String] = []
@@ -1684,6 +1715,7 @@ extension DashboardModel {
     }
 
     func canControlRedmine(_ site: DashboardSite, action: RedmineControl) -> Bool {
+        (site.redmineTrial == nil || site.redmineTrial?.outcome == .succeeded || action == .stop) &&
         redmineRegistryError == nil &&
         redmineRuntimeStates[site.id]?.permits(action, busy: busy, unregistering: site.redmineUnregistrationStage != nil) == true
     }
@@ -1768,7 +1800,7 @@ extension DashboardModel {
         return try await Self.background(stack) {
             let status = try $0.redmineStatusForDashboard(id: site.id, expectedCreationID: site.redmineCreationID,
                                                           sharedHistory: history, previousStatus: previous)
-            let network = status.installed && status.unregistration == nil && !status.restoreRecoveryRequired
+            let network = status.trial == nil && status.installed && status.unregistration == nil && !status.restoreRecoveryRequired
                 ? Result { try RedmineLANNetwork.current() } : nil
             return (status, network)
         }

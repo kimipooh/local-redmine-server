@@ -151,6 +151,7 @@ struct RedmineJournal: Codable, Equatable {
     var restoredGeneration: UUID?
     var restoredAt: Date?
     var requiresDatabaseCipherKey: Bool?
+    var testSite: Bool?
 
     init(_ context: RedmineContext, ports: RedminePorts, locale: String) throws {
         format = 1
@@ -166,6 +167,7 @@ struct RedmineJournal: Codable, Equatable {
         self.locale = locale
         token = randomSecret()
         self.ports = ports
+        testSite = context.site.redmineTrial == nil ? nil : true
         stage = .started
     }
 
@@ -260,6 +262,7 @@ struct RedmineContext {
     // Location of a retained copy from older installations.
     var phpMyAdmin: URL { files.root.appending(path: "phpmyadmin") }
     var secrets: URL { files.root.appending(path: "secrets") }
+    var appDatabaseUser: String { site.redmineTrial == nil ? "lw_redmine_app" : "lrs_trial_" + site.id }
     var databaseSocket: URL { socketDirectory.appending(path: "db.sock") }
     var activeLANFile: URL { files.run.appending(path: "lan.json") }
     var startupFailureFile: URL { files.state.appending(path: "startup-failure.json") }

@@ -109,6 +109,7 @@ extension LocalStack {
         try releaseFullRedmineLease(context)
         try requireRedmineMaintenanceAccess(context.site.id)
         try context.requireRedmineRegistered()
+        try context.requireRegularRedmineSite()
         try requireNoRedmineRestore(context, backupGeneration: scopeGeneration)
         let journal = try requireInstalledRedmine(context)
         guard let distribution = journal.distribution else { throw CreationMismatch() }

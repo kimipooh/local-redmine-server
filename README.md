@@ -4,7 +4,7 @@ English · [日本語](README.ja.md)
 
 Run Redmine on an Apple silicon Mac for yourself or a small team on the same LAN. Each site has its own Apache, Puma, and MariaDB. The dashboard shows service status and gives you access to logs, LAN settings, backups, and restores.
 
-New sites install the latest stable Redmine in the supported series (currently 7.0) after SHA-256 verification. Use **Check for Updates** in site details to find a newer patch release in the installed series.
+New sites install the latest stable Redmine in the supported series (currently 7.0) after SHA-256 verification. Use **Check for Updates** in site details to find a newer patch release in the installed series. When a candidate is available, **Try Update on a Test Site** uses a verified backup to try it in isolation.
 
 ![Dashboard showing Sample Tracker running and its Redmine services](docs/screenshots/dashboard-en.png)
 

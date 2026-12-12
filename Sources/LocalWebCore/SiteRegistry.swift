@@ -8,6 +8,7 @@ struct SiteRegistry {
         case add(Data)
         case setPHP(String, matching: Data)
         case setRedmine(RedmineRegistration, matching: Data)
+        case setRedmineTrial(RedmineTrial, matching: Data)
         case remove(Data)
         case restore(Data, at: Int)
     }
@@ -117,6 +118,9 @@ struct SiteRegistry {
                 case let .setRedmine(redmine, expected):
                     index = try current.requireRegistration(id, matching: expected)
                     current.rows[index]["redmine"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(redmine))
+                case let .setRedmineTrial(trial, expected):
+                    index = try current.requireRegistration(id, matching: expected)
+                    current.rows[index]["redmineTrial"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(trial))
                 case let .remove(expected):
                     index = try current.requireRegistration(id, matching: expected)
                     current.rows.remove(at: index)

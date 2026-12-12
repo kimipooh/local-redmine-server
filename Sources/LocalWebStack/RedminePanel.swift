@@ -135,6 +135,11 @@ struct RedminePanel: View {
     @State private var status: RedmineStatus?
     @State private var statusError: String?
     @State private var checkingUpdates = false
+    @State private var loadingTrialBackups = false
+    @State private var trialBackups: RedmineTrialSelection?
+    @State private var trialGeneration: UUID?
+    @State private var trialKey: URL?
+    @State private var removingTrial = false
     @State private var updateResult: RedmineUpdateCheck?
     @State private var updateError: String?
     @State private var lanInput = RedmineLANInput()
@@ -153,7 +158,7 @@ struct RedminePanel: View {
     private var progress: RedmineInstallationProgress? { model.redmineInstallations[site.id] }
 
     private var isUninstalled: Bool {
-        model.redmineServiceState(site) == .installRequired && site.redmineUnregistrationStage == nil
+        site.redmineTrial == nil && model.redmineServiceState(site) == .installRequired && site.redmineUnregistrationStage == nil
     }
 
     var body: some View {
@@ -173,11 +178,16 @@ struct RedminePanel: View {
                     Button(appText("redmine.install-empty")) { confirmingEmptyInstall = true }.disabled(model.busy)
                 }
                 if let progress, status?.unregistration == nil { installation(progress) }
-                if !isUninstalled, site.redmineUnregistrationStage == nil, status?.unregistration == nil,
+                if site.redmineTrial == nil, !isUninstalled, site.redmineUnregistrationStage == nil, status?.unregistration == nil,
                    status?.installed ?? model.redmineIsInstalled(site) {
                     updateCheck
                 }
-                if let status {
+                if let trial = status?.trial ?? site.redmineTrial {
+                    trialDetails(trial)
+                    RedmineServiceControls(site: site, model: model)
+                    Button(appText("redmine.trial.remove"), role: .destructive) { removingTrial = true }
+                        .disabled(model.busy)
+                } else if let status {
                     if !isUninstalled {
                         overview(status)
                         if !model.stack.redmineOnly { registration(status) }
@@ -199,7 +209,10 @@ struct RedminePanel: View {
                     }
                     if model.stack.redmineOnly && !isUninstalled { registration(status) }
                 }
-                if status == nil && !isUninstalled {
+                if let trial = model.redmineTrialProgress, trial.sourceSite == site.id {
+                    trialDetails(trial)
+                }
+                if status == nil && !isUninstalled && site.redmineTrial == nil {
                     Text(model.redmineStatusLabel(site)).font(.callout)
                     RedmineServiceControls(site: site, model: model)
                 }
@@ -223,6 +236,43 @@ struct RedminePanel: View {
                 do { try await Task.sleep(for: .seconds(10)) }
                 catch { return }
             }
+        }
+        .sheet(isPresented: Binding(get: { trialBackups != nil }, set: { if !$0 { closeTrialPicker() } })) {
+            if let selection = trialBackups, let candidate = updateResult?.candidate {
+                DashboardPanel(title: appText("redmine.trial.action"), close: closeTrialPicker) {
+                    if selection.backups.isEmpty {
+                        Text(appText("redmine.trial.no-backups"))
+                    } else {
+                        Picker(appText("redmine.trial.choose-backup"), selection: $trialGeneration) {
+                            ForEach(selection.backups) { backup in
+                                Text(generationLabel(backup, shortID: true)).tag(Optional(backup.id))
+                            }
+                        }
+                        if let backup = selection.backups.first(where: { $0.id == trialGeneration }) {
+                            Text(appText("redmine.trial.confirm", selection.site, candidate.version, generationLabel(backup, shortID: true)))
+                            Button(trialKey?.lastPathComponent ?? appText("redmine.select-cipher-key")) {
+                                let picker = NSOpenPanel()
+                                picker.allowsMultipleSelection = false
+                                picker.resolvesAliases = false
+                                if picker.runModal() == .OK { trialKey = picker.url }
+                            }
+                            if trialKey != nil {
+                                Button(appText("redmine.clear-cipher-key")) { trialKey = nil }
+                            }
+                            Button(appText("redmine.trial.action")) {
+                                model.tryRedmineUpdate(site, testID: selection.site, generation: backup.id,
+                                    candidate: candidate, cipherKey: trialKey)
+                                closeTrialPicker()
+                            }.disabled(model.busy)
+                        }
+                    }
+                }
+            }
+        }
+        .confirmationDialog(appText("redmine.trial.remove"), isPresented: $removingTrial, titleVisibility: .visible) {
+            Button(appText("redmine.trial.remove"), role: .destructive) { model.removeRedmineTrial(site) }
+        } message: {
+            Text(appText("redmine.trial.remove-confirm", site.id))
         }
         .sheet(isPresented: $confirmingEmptyInstall) {
             VStack(alignment: .leading, spacing: 12) {
@@ -329,30 +379,87 @@ struct RedminePanel: View {
 
     private var updateCheck: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Button(appText("redmine.check-for-updates")) {
-                checkingUpdates = true
-                updateResult = nil
-                updateError = nil
-                Task {
-                    defer { checkingUpdates = false }
-                    do {
-                        updateResult = try await model.checkRedmineUpdates(site)
-                    } catch {
-                        updateError = model.stack.redacted(error.localizedDescription)
+            WrappingRow(spacing: 8) {
+                Button(appText("redmine.check-for-updates")) {
+                    checkingUpdates = true
+                    updateResult = nil
+                    updateError = nil
+                    Task {
+                        defer { checkingUpdates = false }
+                        do {
+                            updateResult = try await model.checkRedmineUpdates(site)
+                        } catch {
+                            updateError = model.stack.redacted(error.localizedDescription)
+                        }
                     }
                 }
+                .disabled(checkingUpdates || model.busy || status?.restoreRecoveryRequired == true)
+                if updateResult?.candidate != nil, status == nil || status?.version == updateResult?.installedVersion {
+                    Button(appText("redmine.trial.action")) {
+                        loadingTrialBackups = true
+                        updateError = nil
+                        Task {
+                            defer { loadingTrialBackups = false }
+                            do {
+                                let selection = try await model.redmineTrialBackups(site)
+                                trialGeneration = selection.backups.first?.id
+                                trialBackups = selection
+                            } catch {
+                                updateError = model.stack.redacted(error.localizedDescription)
+                            }
+                        }
+                    }.disabled(model.busy || loadingTrialBackups || status?.restoreRecoveryRequired == true)
+                }
             }
-            .disabled(checkingUpdates || model.busy || status?.restoreRecoveryRequired == true)
             if checkingUpdates {
                 ProgressView(appText("redmine.checking-for-updates")).font(.callout)
             }
             if let updateResult, status == nil || status?.version == updateResult.installedVersion {
                 ForEach(updateResult.messages, id: \.self) { Text($0).font(.callout).textSelection(.enabled) }
             }
+            if loadingTrialBackups { ProgressView().controlSize(.small) }
             if let updateError {
                 Label(updateError, systemImage: "exclamationmark.triangle").textSelection(.enabled)
             }
         }
+    }
+
+    private func closeTrialPicker() {
+        trialBackups = nil
+        trialGeneration = nil
+        trialKey = nil
+    }
+
+    @ViewBuilder
+    private func trialDetails(_ trial: RedmineTrial) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(appText("redmine.trial.details", trial.site, trial.sourceSite, trial.candidateVersion)).font(.headline)
+            Text(appText("redmine.trial.backup", AppLocalization.date(trial.backupCreatedAt)))
+            let stage = RedmineTrialPresentation.stage(trial.stage, outcome: trial.outcome, active: model.busy)
+            if model.busy && trial.outcome == .running {
+                ProgressView(stage)
+            } else {
+                Text(stage)
+            }
+            if site.id == trial.site {
+                Toggle(appText("redmine.enable-lan"), isOn: .constant(false)).disabled(true)
+            }
+            if !trial.excludedThemes.isEmpty {
+                Text(appText("redmine.trial.themes", trial.excludedThemes.joined(separator: ", ")))
+            }
+            if let reason = trial.reason {
+                Label(model.stack.redacted(reason), systemImage: "exclamationmark.triangle").textSelection(.enabled)
+            }
+            if let counts = trial.counts {
+                Text(appText("redmine.trial.counts", String(counts["issues", default: 0]), String(counts["attachments", default: 0])))
+            }
+            if let url = trial.url {
+                Text(url.absoluteString).textSelection(.enabled)
+                if site.id == trial.site && status?.responding == true {
+                    Link(appText("redmine.trial.open"), destination: url)
+                }
+            }
+        }.font(.callout)
     }
 
     @ViewBuilder
@@ -915,4 +1022,11 @@ struct RedmineServiceControls: View {
 
 func redmineServiceName(_ service: RedmineLogService) -> String {
     appText("redmine.service." + service.rawValue)
+}
+
+enum RedmineTrialPresentation {
+    static func stage(_ stage: RedmineTrialStage, outcome: RedmineTrial.Outcome, active: Bool) -> String {
+        let suffix = outcome == .running && !active ? "interrupted" : outcome.rawValue
+        return appText("redmine.trial.outcome." + suffix, stage.label)
+    }
 }

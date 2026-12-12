@@ -52,6 +52,7 @@ Sources/LocalWebCore/RedmineRestore.swift
 Sources/LocalWebCore/RedmineSaveState.swift
 Sources/LocalWebCore/RedmineScope.swift
 Sources/LocalWebCore/RedmineServices.swift
+Sources/LocalWebCore/RedmineTrialUpdate.swift
 Sources/LocalWebCore/RedmineUnregistration.swift
 Sources/LocalWebCore/Resources/en.lproj/Localizable.strings
 Sources/LocalWebCore/Resources/ja.lproj/Localizable.strings
@@ -168,6 +169,7 @@ scripts/verify-redmine-import.py
 scripts/verify-redmine-latest.py
 scripts/verify-redmine-quit-window.swift
 scripts/verify-redmine-quit.py
+scripts/verify-redmine-trial.py
 scripts/verify-redmine.py
 scripts/verify-redmine.sh
 scripts/verify-stage1.sh

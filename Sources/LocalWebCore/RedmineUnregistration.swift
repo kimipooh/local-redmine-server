@@ -131,6 +131,7 @@ extension LocalStack {
     public func redmineUnregistrationPlan(id: String) throws -> RedmineUnregistrationPlan {
         // No lock file or journal is created by planning. Execution revalidates under the lock.
         let context = try redmineContext(id)
+        try context.requireRegularRedmineSite()
         try requireNoRedmineRestore(context)
         try context.requireRedmineRegistered()
         try verifyRedmineUnregistrationWorkspace(context)
@@ -149,6 +150,7 @@ extension LocalStack {
         try locked {
             try requireRedmineMaintenanceAccess(id)
             let context = try redmineContext(id)
+            try context.requireRegularRedmineSite()
             try plan?.registration.verify(context, requireSharedRoot: true)
             try requireNoRedmineRestore(context)
             var record = try context.unregistrationRecord(requireSharedRoot: true) ?? RedmineUnregistrationRecord(context)

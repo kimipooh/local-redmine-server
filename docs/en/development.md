@@ -22,6 +22,19 @@ Swift service tests use local sockets and need a short temporary path. The Pytho
 
 For GUI integration tests, use a disposable app, empty data folder, and short local runtime path. Launch with `open -n --env LOCALREDMINE_HOME=<runtime> --env LOCALREDMINE_PREFERENCES_FILE=<preferences> <app>`. Use unused ports. See [CLI and folders](setup.md#cli) and `scripts/verify-redmine.sh` for Redmine integration tests. Use the official Redmine archive and gems, or pass `--archive` and `--gem-cache` with compatible local inputs where supported.
 
+### Verify a Redmine update trial
+
+Use a fresh SwiftPM debug build and the isolated verifier. It uses the official Redmine 7.0.4 archive as the source and repackages it as mock 7.0.999. It checks both success and rejection of an archive whose SHA-256 differs from its fixture metadata. Runtime data is removed after shutdown, and command logs remain in the specified directory. The explicit file-backed release fixture is available only in debug builds. The archive SHA-256 checks still run.
+
+```sh
+export LOCALREDMINE_BUILD_ROOT="$(mktemp -d /tmp/lrs-trial-build.XXXXXXXX)"
+scripts/swiftpm.sh build
+bin="$(scripts/swiftpm.sh build --show-bin-path)"
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/verify-redmine-trial.py "$bin/localredmine" "$LOCALREDMINE_BUILD_ROOT/trial-logs"
+```
+
+Pass `--archive <file>` and `--gem-cache <directory>` to use local inputs.
+
 ## Package and verify
 
 ```sh

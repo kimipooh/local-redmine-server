@@ -19,5 +19,5 @@ class ReleaseSymbolsTests(unittest.TestCase):
                 symbols = subprocess.check_output(["nm", str(binary)])
                 names = subprocess.check_output(["swift", "demangle"], input=symbols)
                 for hook in (b"beforeWrite", b"beforeRollbackWrite", b"deletionCheckpoint", b"DeletionInterruption",
-                             b"importMAMPSiteForTesting"):
+                             b"importMAMPSiteForTesting", b"withRedmineTrialFixture"):
                     self.assertFalse(hook in names, hook.decode())

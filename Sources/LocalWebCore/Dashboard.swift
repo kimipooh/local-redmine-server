@@ -68,6 +68,7 @@ public struct DashboardSite: Sendable, Identifiable {
     public var kind: SiteKind = .php
     public var redmineVersion: String?
     public var redmineCreationID: UUID?
+    public var redmineTrial: RedmineTrial?
     public var redmineUnregistrationStage: RedmineUnregistrationStage?
 }
 

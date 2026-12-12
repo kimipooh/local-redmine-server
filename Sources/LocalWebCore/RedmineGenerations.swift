@@ -536,12 +536,13 @@ struct RedmineGenerationStore {
     }
 
     func requireRegistration(sharedIdentity: FolderIdentity? = nil) throws {
+        try context.requireRegularRedmineSite()
         try requireRealDirectory(context.settings.sharedRoot)
         if let sharedIdentity {
             guard sharedIdentity == (try FolderIdentity(context.settings.sharedRoot)) else { throw CreationMismatch() }
         }
         let site = try SiteRegistry(context.settings).sites.first { $0.id == context.site.id }
-        guard let site, site.kind == .redmine, site.creationId == context.creationId,
+        guard let site, site.kind == .redmine, site.redmineTrial == nil, site.creationId == context.creationId,
               site.database == context.database, site.redmine?.distribution == context.site.redmine?.distribution else { throw CreationMismatch() }
     }
 }

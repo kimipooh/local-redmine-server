@@ -237,6 +237,11 @@ struct RedmineConfiguration {
         try writeRedminePrivate(Data("gem 'puma', group: :production\n".utf8),
                                 to: context.app.appending(path: "Gemfile.local"), privateParent: false)
         try configureRailsSettings()
+        if context.site.redmineTrial != nil {
+            let mail = "Rails.application.config.after_initialize { ActionMailer::Base.perform_deliveries = false }\n"
+            try writeRedminePrivate(Data(mail.utf8), to: context.app.appending(path: "config/initializers/localredmine_trial_mail.rb"),
+                                    privateParent: false)
+        }
     }
 
     static var managedRailsSettings: [(String, String)] {
@@ -270,7 +275,10 @@ struct RedmineConfiguration {
 
     func configureRailsSettings() throws {
         let config = context.app.appending(path: "config")
-        for (name, content) in Self.managedRailsSettings {
+        for (name, original) in Self.managedRailsSettings {
+            let content = name == "database.yml" && context.site.redmineTrial != nil
+                ? original.replacingOccurrences(of: "username: lw_redmine_app", with: "username: " + context.appDatabaseUser)
+                : original
             try writeRedminePrivate(Data(content.utf8), to: config.appending(path: name), privateParent: false)
         }
     }

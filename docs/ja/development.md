@@ -22,6 +22,19 @@ Swift のサービス試験はローカルソケットを使うため、短い�
 
 GUI の統合試験では、試験用アプリ、空のデータ保存フォルダ、短いローカル環境パスを用意します。`open -n --env LOCALREDMINE_HOME=<環境> --env LOCALREDMINE_PREFERENCES_FILE=<設定> <アプリ>` で起動し、空いているポートを使います。Redmine の統合試験は [CLI とフォルダ](setup.md#cli) と `scripts/verify-redmine.sh` を参照してください。公式の Redmine アーカイブと gem を使い、対応する操作では `--archive` と `--gem-cache` で互換性のある手元の入力も指定できます。
 
+### Redmine の更新試行を検証する
+
+新しい SwiftPM デバッグビルドと隔離環境用の検証スクリプトを使います。公式 Redmine 7.0.4 を元サイトに使い、同じ配布物から模擬版 7.0.999 を作ります。成功と、SHA-256 が試験用の記録と一致しない配布物の拒否を確認します。サービス停止後に試験データを削除し、指定したディレクトリにコマンドのログを残します。試験用リリース情報のファイル指定はデバッグビルドに限り、配布物の SHA-256 照合も実行します。
+
+```sh
+export LOCALREDMINE_BUILD_ROOT="$(mktemp -d /tmp/lrs-trial-build.XXXXXXXX)"
+scripts/swiftpm.sh build
+bin="$(scripts/swiftpm.sh build --show-bin-path)"
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/verify-redmine-trial.py "$bin/localredmine" "$LOCALREDMINE_BUILD_ROOT/trial-logs"
+```
+
+手元の配布物と gem を使う場合は `--archive <ファイル>` と `--gem-cache <ディレクトリ>` を指定します。
+
 ## 梱包と検証
 
 ```sh

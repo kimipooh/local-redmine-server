@@ -60,6 +60,7 @@ public struct RedmineStatus: Codable, Sendable {
     public var pruningGenerations: [RedmineGeneration]? = nil
     public let restoreRecoveryRequired: Bool
     public let unregistration: RedmineUnregistrationStatus?
+    public internal(set) var trial: RedmineTrial? = nil
 }
 
 public struct RedmineDashboardRuntime: Sendable {
@@ -242,6 +243,7 @@ extension LocalStack {
         do {
             let context = try redmineContext(id)
             guard context.creationId == creationID else { throw CreationMismatch() }
+            if context.site.redmineTrial != nil { return .init(generations: [], heads: [], issues: []) }
             return try RedmineGenerationStore(context: context).sharedHistory(verifyFormat: true)
         } catch {
             return .init(generations: [], heads: [], issues: [redacted(error.localizedDescription)])
@@ -336,8 +338,13 @@ extension LocalStack {
         let store = RedmineGenerationStore(context: context)
         let pending = try previousStatus?.pendingGenerations ?? store.localRecords(in: store.pending, pending: true, toleratingInvalid: true).map(\.generation)
         let published = try previousStatus == nil ? store.localRecords(in: store.receipts, pending: false) : []
-        let history = sharedHistory ?? (registered ? try? store.sharedHistory(verifyFormat: true) : nil)
-            ?? .init(generations: [], heads: [], issues: [coreText("redmine.backup-storage-unavailable")])
+        let history: RedmineSharedHistory
+        if context.site.redmineTrial != nil {
+            history = .init(generations: [], heads: [], issues: [])
+        } else {
+            history = sharedHistory ?? (registered ? try? store.sharedHistory(verifyFormat: true) : nil)
+                ?? .init(generations: [], heads: [], issues: [coreText("redmine.backup-storage-unavailable")])
+        }
         let runtime = try redmineRuntime(context, journal: journal, inactive: inactive, recovery: recovery)
         let configuration = journal.map { RedmineConfiguration(context: context, journal: $0) }
         let connected = !inactive && !recovery && (configuration.map { RedmineDatabase(configuration: $0).ownsSchema() } ?? false)
@@ -371,6 +378,7 @@ extension LocalStack {
                              lastLocalSaveAt: previousStatus?.lastLocalSaveAt ?? (pending + published.map(\.generation)).map(\.createdAt).max(),
                              lastPublishedAt: previousStatus?.lastPublishedAt ?? published.compactMap(\.publishedAt).max(), restoreRecoveryRequired: recovery,
                              unregistration: unregistration)
+        status.trial = context.site.redmineTrial
         status.scope = runtime.scope
         status.backupKeepOverride = try? redmineBackupKeepOverride(creationID: context.creationId)
         status.prunedGenerations = history.prunedGenerations
@@ -452,6 +460,7 @@ extension LocalStack {
             let previous = journal.savedLAN
             var settings = previous
             try edit(&settings)
+            try context.checkTrialLAN(settings)
             var disabled = previous
             disabled.enabled = false
             if settings == disabled {
@@ -587,6 +596,7 @@ extension LocalStack {
             let context = try redmineContext(id)
             try context.requireRedmineRegistered()
             if let expectedCreationID, context.creationId != expectedCreationID { throw CreationMismatch() }
+            try context.requireStartableRedmineTrial()
             let active = try recoverRedmineRestoreLocked(context, executable: nil)
             try startRedmineLocked(active, executable: executable)
         }
@@ -645,6 +655,7 @@ extension LocalStack {
             let initial = try redmineContext(id)
             try initial.requireRedmineRegistered()
             if let expectedCreationID, initial.creationId != expectedCreationID { throw CreationMismatch() }
+            try initial.requireStartableRedmineTrial()
             let context = try recoverRedmineRestoreLocked(initial, executable: nil)
             if let process = try supervisorProcesses(context).first, try context.acknowledgement(for: process)?.scope == .db {
                 try startRedmineLocked(context, executable: executable)
@@ -703,6 +714,7 @@ extension LocalStack {
     }
 
     func launchRedmineDatabase(_ context: RedmineContext, executable: URL, generation: UUID) throws {
+        try context.requireRegularRedmineSite()
         let request = RedmineScopeRequest(site: context.site.id, creationId: context.creationId, generation: generation,
                                           previous: nil, scope: .db, supervisor: nil, database: nil)
         try requireRedmineStopped(context)
@@ -739,6 +751,7 @@ extension LocalStack {
         try locked {
             let context = try redmineContext(id)
             try context.requireRedmineRegistered()
+            try context.requireRegularRedmineSite()
             try requireNoRedmineRestore(context)
             let journal = try requireInstalledRedmine(context)
             if try agentLoaded(context) {
@@ -807,6 +820,7 @@ extension LocalStack {
         try locked {
             let context = try redmineContext(id)
             try context.requireRedmineRegistered()
+            try context.requireRegularRedmineSite()
             try requireNoRedmineRestore(context)
             _ = try requireInstalledRedmine(context)
             let installed = "/Library/LaunchDaemons/\(context.label).plist"
@@ -830,6 +844,7 @@ extension LocalStack {
         let context = try redmineContext(id)
         try withLocalLock(at: context.supervisorLock, wait: false) {
             try context.requireRedmineRegistered()
+            if mode != .direct { try context.requireRegularRedmineSite() }
             try requireNoRedmineRestore(context, forSupervisor: true)
             _ = try requireInstalledRedmine(context)
             guard let current = identity(getpid()) else { throw LocalWebError(StoredMessage("redmine.supervisor-identity-unverified")) }
@@ -1037,6 +1052,11 @@ extension LocalStack {
 
     private func preflightRedmineWeb(_ context: RedmineContext, journal: RedmineJournal, active: RedmineLANConfiguration? = nil) throws -> RedmineLANConfiguration {
         let reserved = try reservedRedminePorts(except: context.site.id, settings: context.settings)
+        if context.site.redmineTrial != nil || journal.testSite == true {
+            guard !journal.savedLAN.enabled, active?.binding == nil else {
+                throw LocalWebError(StoredMessage("redmine.trial.lan"))
+            }
+        }
         let resolved = try active ?? resolveRedmineLAN(journal.savedLAN)
         do {
             try validateRedminePorts(journal.ports.all + [resolved.binding?.port].compactMap { $0 }, excluding: reserved)

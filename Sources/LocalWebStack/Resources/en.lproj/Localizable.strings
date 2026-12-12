@@ -647,3 +647,19 @@
 "redmine.restore-without-key" = "Restore without a key?";
 "redmine.import-without-key" = "Import without a key?";
 "redmine.without-key-confirmation" = "Any encrypted values in the generation, including LDAP credentials and repository passwords, will be unusable.";
+
+"redmine.trial.action" = "Try Update on a Test Site";
+"redmine.trial.choose-backup" = "Verified backup";
+"redmine.trial.no-backups" = "There are no verified backups available for this site.";
+"redmine.trial.confirm" = "Create test site %1$@ from backup %3$@ and try Redmine %2$@.";
+"redmine.trial.remove" = "Remove Test Site";
+"redmine.trial.remove-confirm" = "Remove %1$@ and its database, files, and attachments from this Mac?";
+"redmine.trial.details" = "Test site %1$@ · Source %2$@ · Redmine %3$@";
+"redmine.trial.backup" = "Backup created %1$@";
+"redmine.trial.themes" = "Excluded themes: %1$@";
+"redmine.trial.counts" = "%1$@ issues · %2$@ attachments with verified files";
+"redmine.trial.open" = "Open Test Site";
+"redmine.trial.outcome.running" = "In progress · %1$@";
+"redmine.trial.outcome.succeeded" = "Completed · %1$@";
+"redmine.trial.outcome.failed" = "Failed · %1$@";
+"redmine.trial.outcome.interrupted" = "Last recorded stage · %1$@";

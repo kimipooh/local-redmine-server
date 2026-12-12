@@ -128,6 +128,10 @@ extension LocalStack {
             try requireRedmineMaintenanceAccess(id)
             let (initial, registered) = try redmineLocalOrRegisteredContext(id)
             var context = initial
+            try context.requireRegularRedmineSite()
+            if !registered, (try? RedmineContext.readLocalJournal(context.files).testSite) == true {
+                throw LocalWebError(StoredMessage("redmine.trial.unavailable"))
+            }
             let unregistration = try context.unregistrationStatus()
             if !registered {
                 // Offline restoration only replaces data in an already installed,
@@ -563,7 +567,7 @@ func importRedmineSQL(_ sql: URL, config: RedmineConfiguration, termination: Red
     let context = config.context
     let password = try readRedmineSecret("app", context: context)
     let defaults = context.files.config.appending(path: "restore-client.cnf")
-    try writeRedminePrivate(Data("[client]\nuser=lw_redmine_app\npassword=\(password)\n".utf8), to: defaults)
+    try writeRedminePrivate(Data("[client]\nuser=\(context.appDatabaseUser)\npassword=\(password)\n".utf8), to: defaults)
     defer { try? removeIfPresent(defaults) }
     let client = context.settings.client
     let arguments = ["--defaults-file=\(defaults.path)", "--protocol=socket", "--socket=\(context.databaseSocket.path)",
