@@ -1,0 +1,883 @@
+import AppKit
+import LocalWebCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct RedmineLANInput: Equatable, Sendable {
+    var address = ""
+    var port = ""
+    var allowlist = ""
+
+    init(lan: RedmineLAN? = nil) {
+        if let lan {
+            address = lan.address
+            port = String(lan.port)
+            allowlist = lan.allowed.joined(separator: ", ")
+        }
+    }
+
+    var isEmpty: Bool { address.isEmpty && port.isEmpty && allowlist.isEmpty }
+
+    func configuration() throws -> RedmineLAN {
+        let portText = port.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let port = UInt16(portText), String(port) == portText else { throw InvalidPort() }
+        return try RedmineLAN(address: address.trimmingCharacters(in: .whitespacesAndNewlines), port: port,
+                              allowed: allowlist.split(whereSeparator: { $0 == "," || $0.isNewline })
+                                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+    }
+
+    private struct InvalidPort: LocalizedError {
+        var errorDescription: String? { appText("redmine.invalid-port") }
+    }
+}
+
+struct RedmineAutomaticLANPresentation {
+    let interfaceLabel: String
+    let address: String
+    let cidr: String
+    let portText: String
+    let url: URL?
+
+    init(network: RedmineLANNetwork, settings: RedmineLANSettings) throws {
+        let candidate = try network.select(settings.interface)
+        interfaceLabel = candidate.label
+        address = candidate.address
+        // Selection only returns usable candidates, which always have a CIDR.
+        cidr = candidate.cidr ?? ""
+        if let port = settings.automaticPort {
+            portText = String(port)
+            url = try RedmineLAN(address: address, port: port, allowed: [cidr]).url
+        } else {
+            portText = appText("redmine.lan-port-assigned-on-save")
+            url = nil
+        }
+    }
+}
+
+enum RedmineRegistrationPresentation {
+    static func label(_ stage: RedmineUnregistrationStage) -> String {
+        let summary = appText(key(stage))
+        return stage == .unregistered ? summary : summary + " · " + appText("redmine.unregister-stage." + stage.rawValue)
+    }
+
+    static func key(_ stage: RedmineUnregistrationStage?) -> String {
+        switch stage {
+        case nil: "redmine.name"
+        case .unregistered: "redmine.unregister-complete"
+        default: "redmine.unregister-in-progress"
+        }
+    }
+}
+
+struct RedmineAvailability {
+    let installed: Bool
+    let running: Bool
+    let responding: Bool
+    let recovery: Bool
+    let busy: Bool
+    let passwordVerified: Bool
+    var databaseOnly = false
+    var importedFromBackup = false
+    var unregistration: RedmineUnregistrationStage? = nil
+
+    var canStart: Bool { canManage && (!running || databaseOnly) }
+    var canStop: Bool { unregistration == nil && running && !databaseOnly && !recovery && !busy }
+    var canRegisterAgent: Bool { canManage && !running }
+    var canManage: Bool { unregistration == nil && installed && !recovery && !busy }
+    var canOpen: Bool { canManage && responding }
+    var canEditLAN: Bool { canManage }
+    var showsPasswordVerified: Bool { !importedFromBackup && passwordVerified }
+    var canVerifyLAN: Bool { canEditLAN && (!running || responding) && !importedFromBackup }
+    func passwordURL(_ localURL: URL?) -> URL? {
+        canOpen ? localURL?.appending(path: "my/password") : nil
+    }
+
+    func canDisableLAN(_ saved: RedmineLANSettings?) -> Bool {
+        canEditLAN && saved?.enabled == true
+    }
+
+    func showsLANPreview(settings: RedmineLANSettings, input: RedmineLANInput, saved: RedmineLANSettings?) -> Bool {
+        // Saved values already appear under "current" or "next start"; preview only unsaved edits
+        // and what an automatic setting would publish once enabled.
+        let saved = saved ?? .init()
+        return settings != saved
+            || (settings.mode == .manual && input != RedmineLANInput(lan: saved.manual))
+            || (settings.mode == .automatic && !settings.enabled)
+    }
+}
+
+struct RedmineStateLine: View {
+    let site: DashboardSite
+    @ObservedObject var model: DashboardModel
+
+    var body: some View {
+        HStack(spacing: 14) {
+            state(appText("dashboardView.services-web"), model.redmineServiceState(site))
+            state(appText("redmine.db-status-short"), model.redmineMariaDBState(site))
+        }
+        .font(.callout)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func state(_ name: String, _ state: RedmineServicePresentation) -> some View {
+        HStack(spacing: 4) {
+            Text(name)
+            Circle().fill(state == .running ? Color.green : Color.secondary)
+                .frame(width: 7, height: 7).accessibilityHidden(true)
+            Text(state.label(canRestore: model.hasRedmineBackup(site)))
+        }
+    }
+}
+
+struct RedminePanel: View {
+    let site: DashboardSite
+    @ObservedObject var model: DashboardModel
+    @State private var status: RedmineStatus?
+    @State private var statusError: String?
+    @State private var lanInput = RedmineLANInput()
+    @State private var lanSettings = RedmineLANSettings()
+    @State private var lanNetwork: RedmineLANNetwork?
+    @State private var lanNetworkError: String?
+    @State private var lanDetails = false
+    @State private var confirmingEmptyInstall = false
+    @State private var pendingRestore: RedmineGeneration?
+    @State private var cipherKey: URL?
+    @State private var confirmRestoreWithoutKey = false
+    @State private var retryLocale: String?
+    @State private var unregistrationPlan: RedmineUnregistrationPlan?
+    @State private var planError: String?
+
+    private var progress: RedmineInstallationProgress? { model.redmineInstallations[site.id] }
+
+    private var isUninstalled: Bool {
+        model.redmineServiceState(site) == .installRequired && site.redmineUnregistrationStage == nil
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(site.name).font(.title2.bold())
+                if model.stack.redmineOnly {
+                    RedmineStateLine(site: site, model: model)
+                    if let components = model.redmineComponents(site) ?? status?.components {
+                        componentVersions(components)
+                    }
+                }
+                if isUninstalled {
+                    Text(model.redmineStatusLabel(site)).font(.callout)
+                    handoffRestore
+                    if canEditInitialLocale { initialLocaleField }
+                    Button(appText("redmine.install-empty")) { confirmingEmptyInstall = true }.disabled(model.busy)
+                }
+                if let progress, status?.unregistration == nil { installation(progress) }
+                if let status {
+                    if !isUninstalled {
+                        overview(status)
+                        if !model.stack.redmineOnly { registration(status) }
+                        if status.unregistration == nil && !status.installed && progress == nil && !status.restoreRecoveryRequired,
+                           status.installationStage != nil {
+                            if canEditInitialLocale { initialLocaleField }
+                            Button(appText("redmine.retry")) { model.retryRedmineInstallation(site.id, locale: localeForRetry) }
+                                .disabled(model.busy)
+                        }
+                    }
+                    if status.restoreRecoveryRequired {
+                        Label(appText("redmine.recovery-required"), systemImage: "exclamationmark.triangle")
+                        control(.recover, enabled: !model.busy)
+                    }
+                    if !isUninstalled { generations(status) }
+                    if status.unregistration == nil && status.installed && !status.restoreRecoveryRequired {
+                        continuousOperation(status)
+                        lan(status)
+                    }
+                    if model.stack.redmineOnly && !isUninstalled { registration(status) }
+                }
+                if status == nil && !isUninstalled {
+                    Text(model.redmineStatusLabel(site)).font(.callout)
+                    RedmineServiceControls(site: site, model: model)
+                }
+                if let statusError, statusError != model.redmineServiceError(site) {
+                    Label(statusError, systemImage: "exclamationmark.triangle")
+                }
+                Menu(appText("redmine.logs")) {
+                    ForEach(RedmineLogService.allCases, id: \.self) { service in
+                        Button(redmineServiceName(service)) { model.showRedmineLog(site.id, service: service) }
+                    }
+                }.disabled(model.busy)
+            }
+            .padding(.horizontal, 18).padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .task(id: StatusRequest(busy: model.busy, revision: model.configurationRevision)) {
+            guard !model.busy else { return }
+            var previous: RedmineStatus?
+            while !Task.isCancelled {
+                previous = await refreshStatus(previous: previous) ?? previous
+                do { try await Task.sleep(for: .seconds(10)) }
+                catch { return }
+            }
+        }
+        .sheet(isPresented: $confirmingEmptyInstall) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(appText("redmine.install-empty")).font(.headline)
+                Text(appText(model.hasRedmineBackup(site) ? "redmine.install-empty-prefer-restore" : "redmine.install-empty-explanation"))
+                HStack {
+                    Spacer()
+                    Button(appText("redmine.confirm-empty-install"), role: .destructive) {
+                        confirmingEmptyInstall = false
+                        guard isUninstalled else { return }
+                        model.retryRedmineInstallation(site.id, locale: localeForRetry)
+                    }.disabled(model.busy || !isUninstalled)
+                    Button(appText("redmine.cancel"), role: .cancel) { confirmingEmptyInstall = false }
+                        .keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(20).frame(width: 425)
+        }
+        .sheet(isPresented: Binding(get: { unregistrationPlan != nil }, set: { if !$0 { unregistrationPlan = nil } })) {
+            if let plan = unregistrationPlan {
+                DashboardPanel(title: appText("redmine.unregister-site"), close: { unregistrationPlan = nil }) {
+                    Text(appText("redmine.unregister-confirmation", plan.name, plan.site))
+                    Button(appText("redmine.unregister-site"), role: .destructive) {
+                        model.unregisterRedmine(site.id, plan: plan)
+                        unregistrationPlan = nil
+                    }.disabled(model.busy)
+                }
+            }
+        }
+        .sheet(item: $pendingRestore, onDismiss: { cipherKey = nil }) { generation in
+            DashboardPanel(title: appText("redmine.restore"), close: closeRestore) {
+                Text(appText(isUninstalled ? "redmine.restore-new-confirmation" : "redmine.restore-confirmation",
+                             generationLabel(generation)))
+                if !isUninstalled {
+                    Text(appText("redmine.restore-local-protection",
+                                 model.stack.home.appending(path: "backups/redmine").path))
+                }
+                Button(cipherKey?.lastPathComponent ?? appText("redmine.select-cipher-key")) {
+                    let picker = NSOpenPanel()
+                    picker.allowsMultipleSelection = false
+                    picker.resolvesAliases = false
+                    if picker.runModal() == .OK { cipherKey = picker.url }
+                }
+                Text(appText("redmine.generation-key-guidance")).font(.callout)
+                if cipherKey != nil {
+                    Button(appText("redmine.clear-cipher-key")) { cipherKey = nil }
+                } else {
+                    Button(appText("redmine.continue-without-key")) { confirmRestoreWithoutKey = true }
+                        .disabled(model.busy)
+                }
+                Button(appText("redmine.restore"), role: .destructive) {
+                    model.restoreRedmine(site.id, generation: generation.id, key: cipherKey)
+                    closeRestore()
+                }.disabled(model.busy)
+            }
+            .alert(appText("redmine.restore-without-key"), isPresented: $confirmRestoreWithoutKey) {
+                Button(appText("redmine.continue-without-key"), role: .destructive) {
+                    model.restoreRedmine(site.id, generation: generation.id, key: nil, withoutKey: true)
+                    closeRestore()
+                }
+                Button(appText("redmine.cancel"), role: .cancel) {}
+            } message: {
+                Text(appText("redmine.without-key-confirmation"))
+            }
+        }
+    }
+
+    private struct StatusRequest: Equatable {
+        let busy: Bool
+        let revision: UUID
+    }
+
+    @MainActor
+    private func refreshStatus(previous: RedmineStatus?) async -> RedmineStatus? {
+        do {
+            let (result, network) = try await model.readRedmineStatus(site, previous: previous)
+            guard !Task.isCancelled else { return nil }
+            if status?.lanSettings != result.lanSettings {
+                lanSettings = result.lanSettings ?? .init()
+                lanInput = RedmineLANInput(lan: lanSettings.manual)
+                if lanSettings.mode == .manual { lanDetails = true }
+            }
+            switch network {
+            case .success(let value):
+                lanNetwork = value
+                lanNetworkError = nil
+            case .failure(let error):
+                lanNetwork = nil
+                lanNetworkError = error.localizedDescription
+            case nil:
+                lanNetwork = nil
+                lanNetworkError = nil
+            }
+            status = result
+            statusError = nil
+            return result
+        } catch {
+            guard !Task.isCancelled else { return nil }
+            status = nil
+            statusError = RedmineServiceObservation.withServiceGuidance(model.stack.redacted(error.localizedDescription))
+            return nil
+        }
+    }
+
+    @ViewBuilder
+    private func installation(_ progress: RedmineInstallationProgress) -> some View {
+        Text(appText("redmine.install-progress")).font(.headline)
+        ForEach(Array(progress.stages.enumerated()), id: \.offset) { entry in
+            Text(entry.element).font(.callout).textSelection(.enabled)
+        }
+        if let failure = progress.failure {
+            Label(appText("redmine.install-failure", progress.currentStage, failure), systemImage: "exclamationmark.triangle")
+                .textSelection(.enabled)
+            if canEditInitialLocale { initialLocaleField }
+            Button(appText("redmine.retry")) { model.retryRedmineInstallation(site.id, locale: localeForRetry) }
+                .disabled(model.busy || status?.restoreRecoveryRequired == true)
+        } else if progress.complete {
+            Text(appText("redmine.install-done"))
+        } else {
+            ProgressView(progress.currentStage)
+        }
+    }
+
+    private var canEditInitialLocale: Bool {
+        status?.canChooseInitialLocale == true
+    }
+
+    private var localeForRetry: String? {
+        canEditInitialLocale ? retryLocale?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+    }
+
+    private var initialLocaleField: some View {
+        TextField(appText("redmine.initial-language"), text: Binding(
+            get: { retryLocale ?? progress?.locale ?? status?.initialLocale ?? "ja" },
+            set: { retryLocale = $0 }
+        )).disabled(model.busy)
+    }
+
+    private func availability(_ status: RedmineStatus) -> RedmineAvailability {
+        RedmineAvailability(installed: status.installed, running: status.supervisorPID != nil || status.agentLoaded || !status.services.isEmpty,
+                            responding: status.responding, recovery: status.restoreRecoveryRequired,
+                            busy: model.busy, passwordVerified: model.redmineLANVerified.contains(site.id),
+                            databaseOnly: status.scope == .db, importedFromBackup: status.importedFromBackup,
+                            unregistration: status.unregistration?.stage)
+    }
+
+    @ViewBuilder
+    private func overview(_ status: RedmineStatus) -> some View {
+        let actions = availability(status)
+        LabeledContent(appText("redmine.version"), value: status.version)
+        if let url = status.webURL {
+            LabeledContent(appText("redmine.site-url"), value: url.absoluteString).textSelection(.enabled)
+        }
+        if !model.stack.redmineOnly {
+            LabeledContent(appText("redmine.service-status"), value: model.redmineStatusLabel(site))
+        }
+        if !model.stack.redmineOnly && status.installed && status.unregistration == nil {
+            ForEach([RedmineLogService.puma, .httpd, .mariadb], id: \.self) { service in
+                let record = service == .httpd ? "apache" : service.rawValue
+                LabeledContent(redmineServiceName(service), value: appText(
+                    status.services[record] == nil ? "redmine.stopped" : "redmine.running"
+                ))
+            }
+        }
+        LabeledContent(appText("redmine.agent"), value: appText(status.agentLoaded ? "redmine.agent-loaded" :
+            status.agentInstalled ? "redmine.agent-installed" : "redmine.agent-unregistered"))
+        if let reason = status.usageReason { DatabaseAdminText(reason) }
+        RedmineServiceControls(site: site, model: model)
+        if let url = status.webURL {
+            Button(appText("dashboardView.open-site")) { NSWorkspace.shared.open(url) }
+                .disabled(!actions.canOpen)
+        }
+        if model.canFocusDatabaseAdmin(site) {
+            Button(appText("redmine.open-database-admin")) { model.focusDatabaseAdmin(site) }
+        }
+    }
+
+    private func componentVersions(_ components: RedmineComponents) -> some View {
+        let version = DashboardServiceGroups.RedmineSite.versionLabel
+        return Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 4) {
+            GridRow {
+                LabeledContent("Apache", value: version(components.apache.version))
+                LabeledContent("Puma", value: version(components.puma.version))
+            }
+            GridRow {
+                LabeledContent("MariaDB", value: version(components.mariaDB.version))
+                LabeledContent("Ruby", value: version(components.ruby))
+            }
+        }
+        .font(.callout)
+        .textSelection(.enabled)
+    }
+
+    @ViewBuilder
+    private func registration(_ status: RedmineStatus) -> some View {
+        if let state = status.unregistration {
+            Label(appText(RedmineRegistrationPresentation.key(state.stage)), systemImage: "link.badge.minus")
+            if state.stage == .unregistered {
+                Text(appText("redmine.reattach-or-restore")).foregroundStyle(.secondary)
+                Button(appText("redmine.reattach")) { model.reattachRedmine(site.id) }
+                    .disabled(model.busy || status.restoreRecoveryRequired)
+            } else {
+                if !state.completed.isEmpty {
+                    let done = state.completed.map { appText("redmine.unregister-stage." + $0.rawValue) }
+                    Text(appText("redmine.unregister-stages-completed", done.joined(separator: " / ")))
+                }
+                let stages = state.remaining.map { appText("redmine.unregister-stage." + $0.rawValue) }
+                Text(appText("redmine.unregister-remaining", stages.joined(separator: " / ")))
+                if state.waitingForDaemon {
+                    Text(appText("redmine.unregister-daemon-wait"))
+                    Text(state.daemonRemovalCommands.joined(separator: "\n")).textSelection(.enabled)
+                    Button(appText("redmine.copy-daemon-removal")) {
+                        DashboardModel.copyRedmineText(state.daemonRemovalCommands.joined(separator: "\n"))
+                    }
+                }
+                WrappingRow(spacing: 8) {
+                    Button(appText("redmine.retry")) { model.unregisterRedmine(site.id) }
+                    Button(appText("redmine.unregister-cancel")) { model.cancelRedmineUnregistration(site.id) }
+                }.disabled(model.busy)
+            }
+        } else {
+            Button(appText("redmine.unregister-site")) {
+                Task {
+                    do {
+                        unregistrationPlan = try await model.redmineUnregistrationPlan(site.id)
+                        planError = nil
+                    } catch { planError = error.localizedDescription }
+                }
+            }.disabled(model.busy || status.restoreRecoveryRequired)
+            if let planError { Text(planError).foregroundStyle(.secondary) }
+        }
+    }
+
+    private func control(_ action: RedmineControl, enabled: Bool) -> some View {
+        Button(appText(action.key)) { model.controlRedmine(site.id, action: action) }.disabled(!enabled)
+    }
+
+    @ViewBuilder
+    private var handoffRestore: some View {
+        if model.stack.redmineOnly {
+            Text(appText("redmine.generations")).font(.headline)
+            backupKeepSetting
+        }
+        if let history = model.redmineHistory(site) {
+            let candidates = history.headGenerations
+            if candidates.isEmpty {
+                Text(appText(history.issues.isEmpty ? "redmine.handoff-no-backup" : "redmine.handoff-no-candidate"))
+            } else {
+                if history.hasBranches {
+                    Label(appText("redmine.handoff-choose-head"), systemImage: "arrow.triangle.branch")
+                }
+                ForEach(candidates) { generation in
+                    generationRow(generation, state: "redmine.periodic-verified",
+                                  destination: sharedDestination(isLegacy: history.legacyGenerationIDs.contains(generation.id)))
+                    Button(appText("redmine.restore-on-this-mac")) { pendingRestore = generation }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.busy || status?.restoreRecoveryRequired == true)
+                        .accessibilityHint(generationLabel(generation))
+                }
+                Text(appText("redmine.handoff-receipt-check")).font(.callout).foregroundStyle(.secondary)
+                Text(appText("redmine.handoff-source-stop")).font(.callout).foregroundStyle(.secondary)
+            }
+            generationIssues(history.issues)
+        }
+    }
+
+    @ViewBuilder
+    private var backupKeepSetting: some View {
+        if let creationID = site.redmineCreationID {
+            let keep = Binding(get: { status?.backupKeepOverride ?? model.redmineSchedule.keep },
+                               set: { model.configureRedmineBackupKeep($0, site: site.id, creationID: creationID) })
+            Stepper(value: keep, in: RedmineBackupSchedule.keepRange) {
+                LabeledContent(appText("redmine.site-keep"), value: String(keep.wrappedValue))
+            }
+            .disabled(model.busy || status == nil || status?.unregistration != nil)
+            Text(appText("redmine.site-keep-timing")).font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func generationIssues(_ issues: [String]) -> some View {
+        ForEach(Array(issues.enumerated()), id: \.offset) { issue in
+            Label(issue.element, systemImage: "exclamationmark.triangle")
+                .font(.callout).textSelection(.enabled)
+        }
+    }
+
+    @ViewBuilder
+    private func generations(_ status: RedmineStatus) -> some View {
+        let actions = availability(status)
+        let service = model.redmineServiceState(site)
+        let stopped = status.installed && (service == .stopped || service == .databaseOnly || service == .startupFailed)
+        Divider()
+        Text(appText("redmine.generations")).font(.headline)
+        if model.stack.redmineOnly { backupKeepSetting }
+        LabeledContent(appText("redmine.last-save"), value: date(status.lastLocalSaveAt))
+        LabeledContent(appText("redmine.last-publish"), value: date(status.lastPublishedAt))
+        let backup = model.redmineBackupTimes[site.id]
+        LabeledContent(appText("redmine.last-success"), value: date(backup?.success ?? status.saveStatus?.lastSuccessAt))
+        LabeledContent(appText("redmine.periodic-next"), value: stopped ? appText("redmine.periodic-stopped")
+            : model.redmineSchedule.enabled ? date(backup?.next) : appText("redmine.periodic-disabled"))
+        if stopped, status.saveStatus?.mayHaveUnsavedChangesAtStop == true {
+            Label(appText("redmine.stop-unsaved"), systemImage: "exclamationmark.triangle").font(.callout)
+        }
+        if let failure = backup?.failure ?? status.saveStatus?.lastFailureReason {
+            LabeledContent(appText("redmine.last-failure", date(backup?.failureDate ?? status.saveStatus?.lastFailureAt))) {
+                Text(failure).textSelection(.enabled)
+            }
+        }
+        if let pruning = status.saveStatus?.pruning {
+            if pruning.overLimit, let remaining = pruning.remaining {
+                Label(appText("redmine.periodic-over-limit", String(remaining), String(pruning.limit)),
+                      systemImage: "exclamationmark.triangle")
+                let reasons = Array(Set(pruning.kept.values.flatMap { $0 })).sorted()
+                ForEach(reasons, id: \.self) { Text($0).font(.callout) }
+            }
+            generationIssues(pruning.issues.filter { !status.generationIssues.contains($0) } +
+                pruning.interrupted.keys.sorted { $0.uuidString < $1.uuidString }.compactMap { id in
+                    pruning.interrupted[id].map { appText("redmine.periodic-prune-interrupted", id.uuidString, $0) }
+                })
+        }
+        if status.hasGenerationBranches {
+            Label(appText("redmine.branched"), systemImage: "exclamationmark.triangle")
+        }
+        generationIssues(status.generationIssues)
+        let webStopped = status.components?.apache.state == .stopped && status.components?.puma.state == .stopped
+            && model.redmineServiceState(site) != .unavailable && model.redmineServiceState(site) != .scopePending
+        if let creation = site.redmineCreationID, status.installed, status.unregistration == nil {
+            Button(appText("redmine.save-to-shared")) { model.saveRedmine(site.id, handoffFrom: creation) }
+                .buttonStyle(.borderedProminent)
+                .disabled(!actions.canManage || !webStopped || status.scope == .db || status.usageReason != nil)
+            if !webStopped {
+                Text(appText("redmine.handoff-stop-web")).font(.callout)
+            } else if status.scope == .db {
+                Text(appText("redmine.release-supervisor")).font(.callout)
+            }
+            Text(appText("redmine.handoff-after-save")).font(.callout).foregroundStyle(.secondary)
+        }
+        Button(appText("redmine.save")) { model.saveRedmine(site.id) }.disabled(!actions.canManage)
+        if let creation = site.redmineCreationID, status.installed {
+            Button(appText("redmine.open-backup-folder")) { model.openRedmineBackupFolder(site.id, creationID: creation) }
+                .disabled(model.busy || model.configuration == nil || status.unregistration != nil)
+        }
+        if !status.pendingGenerations.isEmpty {
+            Text(appText("redmine.pending")).font(.subheadline.bold())
+            ForEach(status.pendingGenerations) { generation in
+                LabeledContent(generationLabel(generation)) {
+                    Button(appText("redmine.publish")) { model.publishRedmine(site.id, generation: generation.id) }
+                        .disabled(!actions.canManage)
+                }
+            }
+        }
+        if status.hasGenerationBranches, let history = model.redmineHistory(site) {
+            Text(appText("redmine.handoff-choose-head"))
+            ForEach(history.headGenerations) { generation in
+                Button {
+                    pendingRestore = generation
+                } label: {
+                    generationRow(generation, state: "redmine.periodic-verified",
+                                  destination: sharedDestination(isLegacy: history.legacyGenerationIDs.contains(generation.id)))
+                }
+                    .disabled(model.busy || status.restoreRecoveryRequired ||
+                              (status.unregistration != nil && status.unregistration?.stage != .unregistered))
+            }
+        }
+        let shared = Set(status.availableGenerations.map(\.id))
+        let local = (status.localVerifiedGenerations ?? []).filter { !shared.contains($0.id) && status.unregistration == nil }
+        let restorable = (status.availableGenerations + local).sorted { $0.createdAt > $1.createdAt }
+        if !restorable.isEmpty {
+            DisclosureGroup(appText("redmine.choose-generation")) {
+                ForEach(restorable) { generation in
+                    LabeledContent {
+                        Button(appText("redmine.restore")) { pendingRestore = generation }
+                    } label: {
+                        generationRow(generation, state: "redmine.periodic-verified",
+                                      destination: shared.contains(generation.id) ? sharedDestination(status, generation) : "redmine.periodic-local")
+                    }
+                }
+            }.disabled(model.busy || status.restoreRecoveryRequired ||
+                       (status.unregistration != nil && status.unregistration?.stage != .unregistered))
+        }
+        let pruning = status.pruningGenerations ?? []
+        let pruned = status.prunedGenerations ?? []
+        if !pruning.isEmpty || !pruned.isEmpty {
+            DisclosureGroup(appText("redmine.periodic-pruned-list")) {
+                ForEach(pruning.reversed()) { generation in
+                    generationRow(generation, state: status.legacyGenerationIDs?.contains(generation.id) == true
+                        ? "redmine.periodic-pruned" : "redmine.periodic-pruning", destination: sharedDestination(status, generation))
+                }
+                ForEach(pruned.reversed()) { generation in
+                    generationRow(generation, state: "redmine.periodic-pruned", destination: sharedDestination(status, generation))
+                }
+            }
+        }
+    }
+
+    private func sharedDestination(_ status: RedmineStatus, _ generation: RedmineGeneration) -> String {
+        sharedDestination(isLegacy: status.legacyGenerationIDs?.contains(generation.id) == true)
+    }
+
+    private func sharedDestination(isLegacy: Bool) -> String {
+        isLegacy ? "redmine.legacy-backup-folder" : "redmine.periodic-shared"
+    }
+
+    private func generationRow(_ generation: RedmineGeneration, state: String, destination: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(generationLabel(generation, shortID: true)).help(generationLabel(generation))
+            Text([appText("redmine.periodic-kind." + (generation.backupKind?.rawValue ?? "unknown")),
+                  appText(state), appText(destination)].joined(separator: " · "))
+                .font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    private func date(_ date: Date?) -> String {
+        date.map(AppLocalization.date) ?? appText("redmine.none-yet")
+    }
+
+    private func generationLabel(_ generation: RedmineGeneration, shortID: Bool = false) -> String {
+        let id = generation.id.uuidString
+        return [AppLocalization.date(generation.createdAt), generation.sourceMac, shortID ? String(id.prefix(8)) : id]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private func continuousOperation(_ status: RedmineStatus) -> some View {
+        let actions = availability(status)
+        Divider()
+        Text(appText("redmine.continuous")).font(.headline)
+        if actions.databaseOnly { Text(appText("redmine.release-supervisor")) }
+        Text(appText("redmine.agent-explanation")).foregroundStyle(.secondary)
+        WrappingRow(spacing: 8) {
+            if status.agentInstalled || status.agentLoaded {
+                control(.unregister, enabled: actions.canManage)
+            } else {
+                control(.register, enabled: actions.canRegisterAgent)
+            }
+            Button(appText("redmine.export-daemon")) {
+                let picker = NSSavePanel()
+                picker.allowedContentTypes = [.propertyList]
+                picker.nameFieldStringValue = status.launchdLabel + ".plist"
+                if picker.runModal() == .OK, let url = picker.url {
+                    model.exportRedmineDaemon(site.id, destination: url)
+                }
+            }.disabled(!actions.canManage)
+        }
+    }
+
+    @ViewBuilder
+    private func lan(_ status: RedmineStatus) -> some View {
+        let actions = availability(status)
+        let showsPreview = actions.showsLANPreview(settings: lanSettings, input: lanInput, saved: status.lanSettings)
+        Divider()
+        Text(appText("redmine.lan")).font(.headline)
+        Text(appText("redmine.lan-http")).foregroundStyle(.secondary)
+        if let url = status.activeWebURL {
+            Text(appText("redmine.lan-current")).font(.subheadline.bold())
+            LabeledContent(appText("redmine.site-url"), value: url.absoluteString).textSelection(.enabled)
+            if let active = status.activeLAN, let binding = active.binding {
+                lanBinding(binding, interface: active.interfaceLabel)
+            }
+        }
+        if let issue = status.activeLAN?.passwordIssue {
+            Text(appText("redmine.lan-not-applied")).font(.subheadline.bold())
+            Text(issue.reason).foregroundStyle(.secondary)
+        }
+        if status.lanChangesPending || !actions.running || actions.databaseOnly || status.startupFailure != nil {
+            Text(appText("redmine.lan-next")).font(.subheadline.bold())
+            if let saved = status.lanSettings {
+                Text(appText(saved.enabled ? "redmine.lan-on" : "redmine.lan-off"))
+                if saved.enabled {
+                    if let binding = saved.manual, saved.mode == .manual {
+                        lanBinding(binding, interface: nil)
+                    } else if let preview = lanNetwork?.preview(saved) {
+                        if let binding = preview.configuration?.binding {
+                            lanBinding(binding, interface: preview.configuration?.interfaceLabel)
+                        } else if let reason = preview.reason {
+                            if let port = saved.automaticPort {
+                                LabeledContent(appText("redmine.lan-port"), value: String(port))
+                            }
+                            Text(reason).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+        if !actions.importedFromBackup && (status.activeLANURL == nil || status.lanChangesPending) {
+            Text(appText("redmine.lan-password-required")).foregroundStyle(.secondary)
+            WrappingRow(spacing: 8) {
+                Button(appText("redmine.start-on-this-mac")) { model.controlRedmineSite(site, action: .start) }
+                    .disabled(!model.canControlRedmine(site, action: .start))
+                Button(appText("redmine.open-password-page")) {
+                    if let url = actions.passwordURL(status.activeWebURL) { NSWorkspace.shared.open(url) }
+                }.disabled(actions.passwordURL(status.activeWebURL) == nil)
+            }
+            Text(appText("redmine.change-password-in-browser")).foregroundStyle(.secondary)
+            Button(appText("redmine.verify-password")) { model.verifyRedmineLAN(site) }
+                .disabled(!actions.canVerifyLAN)
+            if actions.showsPasswordVerified {
+                Text(appText("redmine.password-verified")).foregroundStyle(.secondary)
+                if status.lanSettings?.enabled == true && status.lanChangesPending {
+                    Text(appText("redmine.restart-to-apply-lan")).foregroundStyle(.secondary)
+                    Button(appText("redmine.restart")) { model.controlRedmineSite(site, action: .restart) }
+                        .disabled(!model.canControlRedmine(site, action: .restart))
+                }
+            }
+        }
+        if actions.canDisableLAN(status.lanSettings) {
+            Button(appText("redmine.disable-lan")) { model.disableRedmineLAN(site) }
+        }
+        if status.startupFailure != nil && actions.running && status.lanSettings?.enabled != true {
+            Text(appText("redmine.stop-failed-agent-before-start")).foregroundStyle(.secondary)
+            Button(RedmineServicePresentation.stopLabel(site: site.name, retrying: model.redmineServiceState(site) == .stopFailed)) {
+                model.controlRedmineSite(site, action: .stop)
+            }.disabled(!model.canControlRedmine(site, action: .stop))
+        }
+        if actions.importedFromBackup && status.lanSettings?.enabled != true {
+            Button(appText("redmine.start-on-this-mac")) { model.controlRedmineSite(site, action: .start) }
+                .disabled(!model.canControlRedmine(site, action: .start))
+        }
+        VStack(alignment: .leading) {
+            Toggle(appText("redmine.enable-lan"), isOn: $lanSettings.enabled)
+            if lanSettings.mode == .automatic {
+                Text(appText("redmine.lan-auto"))
+                Picker(appText("redmine.lan-use-interface"), selection: $lanSettings.interface) {
+                    Text(appText("redmine.lan-interface-default")).tag(String?.none)
+                    ForEach(eligibleInterfaces, id: \.interface) { candidate in
+                        Text("\(candidate.label) · \(candidate.address)").tag(Optional(candidate.interface))
+                    }
+                    if let selected = lanSettings.interface, !eligibleInterfaces.contains(where: { $0.interface == selected }) {
+                        Text(selected).tag(Optional(selected))
+                    }
+                }
+                ForEach(Array((lanNetwork?.candidates ?? []).enumerated()), id: \.offset) { _, candidate in
+                    if let reason = candidate.reason {
+                        Text("\(candidate.label) · \(candidate.address) · \(reason)").foregroundStyle(.secondary)
+                    }
+                }
+                if showsPreview { automaticLANPreview }
+            }
+            DisclosureGroup(appText("redmine.lan-details"), isExpanded: $lanDetails) {
+                Picker(appText("redmine.lan-mode"), selection: $lanSettings.mode) {
+                    Text(appText("redmine.lan-auto")).tag(RedmineLANSettings.Mode.automatic)
+                    Text(appText("redmine.lan-manual")).tag(RedmineLANSettings.Mode.manual)
+                }
+                if lanSettings.mode == .manual {
+                    LabeledContent(appText("redmine.lan-address")) {
+                        TextField(appText("redmine.lan-address"), text: $lanInput.address, prompt: Text("192.168.1.10"))
+                            .labelsHidden()
+                    }
+                    LabeledContent(appText("redmine.lan-port")) {
+                        TextField(appText("redmine.lan-port"), text: $lanInput.port, prompt: Text("8081"))
+                            .labelsHidden()
+                    }
+                    LabeledContent(appText("redmine.lan-allowlist")) {
+                        TextField(appText("redmine.lan-allowlist"), text: $lanInput.allowlist, prompt: Text("192.168.1.0/24"))
+                            .labelsHidden()
+                    }
+                    if showsPreview, let binding = try? lanInput.configuration() {
+                        VStack(alignment: .leading) {
+                            lanPreviewHeading
+                            lanBinding(binding, interface: nil)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            Button(appText("redmine.update-lan")) {
+                model.configureRedmineLAN(site, settings: lanSettings, input: lanSettings.mode == .manual && !lanInput.isEmpty ? lanInput : nil)
+            }
+        }.disabled(!actions.canEditLAN)
+    }
+
+    private var lanPreviewHeading: some View {
+        Text(appText(lanSettings.enabled ? "redmine.lan-preview" : "redmine.lan-preview-disabled"))
+            .font(.subheadline.bold())
+    }
+
+    @ViewBuilder
+    private var automaticLANPreview: some View {
+        if let lanNetwork {
+            lanPreviewHeading
+            switch Result(catching: { try RedmineAutomaticLANPresentation(network: lanNetwork, settings: lanSettings) }) {
+            case .success(let preview):
+                if lanSettings.interface == nil {
+                    LabeledContent(appText("redmine.lan-interface"), value: preview.interfaceLabel)
+                }
+                LabeledContent(appText("redmine.lan-address"), value: preview.address)
+                LabeledContent(appText("redmine.lan-allowed-sources"), value: preview.cidr)
+                LabeledContent(appText("redmine.lan-port"), value: preview.portText)
+                if let url = preview.url {
+                    LabeledContent(appText("redmine.lan-url"), value: url.absoluteString).textSelection(.enabled)
+                }
+            case .failure(let error):
+                lanManualFallback(error.localizedDescription)
+            }
+        } else if let lanNetworkError {
+            lanPreviewHeading
+            lanManualFallback(lanNetworkError)
+        }
+    }
+
+    private var eligibleInterfaces: [RedmineLANCandidate] {
+        var seen: Set<String> = []
+        return (lanNetwork?.candidates ?? []).filter { $0.reason == nil && seen.insert($0.interface).inserted }
+    }
+
+    private func lanManualFallback(_ reason: String) -> some View {
+        VStack(alignment: .leading) {
+            Text(reason).foregroundStyle(.secondary)
+            Button(appText("redmine.lan-manual")) {
+                lanDetails = true
+                lanSettings.mode = .manual
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func lanBinding(_ binding: RedmineLAN, interface: String?) -> some View {
+        if let interface { LabeledContent(appText("redmine.lan-interface"), value: interface) }
+        LabeledContent(appText("redmine.lan-address"), value: binding.address)
+        LabeledContent(appText("redmine.lan-port"), value: String(binding.port))
+        LabeledContent(appText("redmine.lan-allowed-sources"), value: binding.allowed.joined(separator: ", "))
+        if let url = binding.url {
+            LabeledContent(appText("redmine.lan-url"), value: url.absoluteString).textSelection(.enabled)
+        }
+    }
+
+    private func closeRestore() {
+        pendingRestore = nil
+        cipherKey = nil
+    }
+}
+
+struct RedmineServiceControls: View {
+    let site: DashboardSite
+    @ObservedObject var model: DashboardModel
+
+    var body: some View {
+        let state = model.redmineServiceState(site)
+        VStack(alignment: .leading, spacing: 4) {
+            WrappingRow(spacing: 8) {
+                if state == .starting || state == .stopping {
+                    ProgressView().controlSize(.small).accessibilityLabel(state.label)
+                }
+                ForEach([RedmineControl.start, .stop, .restart], id: \.self) { action in
+                    let label = action == .stop
+                        ? RedmineServicePresentation.stopLabel(site: site.name, retrying: state == .stopFailed)
+                        : appText(action.key)
+                    let target = action == .stop ? label : appText("redmine.service-action-site", label, site.name)
+                    Button(label) { model.controlRedmineSite(site, action: action) }
+                        .accessibilityLabel(target)
+                        .help(target)
+                        .disabled(!model.canControlRedmine(site, action: action))
+                }
+            }
+            if let error = model.redmineServiceError(site) {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.callout).textSelection(.enabled)
+            }
+        }
+    }
+}
+
+func redmineServiceName(_ service: RedmineLogService) -> String {
+    appText("redmine.service." + service.rawValue)
+}

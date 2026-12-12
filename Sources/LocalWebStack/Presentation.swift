@@ -1,0 +1,419 @@
+import Foundation
+import LocalWebCore
+
+enum QuitState: Equatable {
+    case idle, preparing, saving, failed, confirmingDiscard, stopping, saveReport, finished
+
+    enum TerminationRequest {
+        case begin, waitForReply, terminate
+    }
+
+    var terminationRequest: TerminationRequest {
+        switch self {
+        case .idle: .begin
+        case .finished: .terminate
+        default: .waitForReply
+        }
+    }
+
+    var progressLabel: String? {
+        switch self {
+        case .preparing: appText("dashboardModel.preparing-to-quit")
+        case .saving: appText("dashboardModel.saving-before-quit")
+        case .stopping: appText("dashboardModel.stopping-services")
+        default: nil
+        }
+    }
+
+    mutating func show(_ progress: LocalStack.ShutdownProgress) {
+        switch progress {
+        case .saving, .redmine: self = .saving
+        case .stopping: self = .stopping
+        }
+    }
+
+    mutating func request() -> Bool {
+        guard self == .idle else { return false }
+        self = .preparing
+        return true
+    }
+
+    mutating func fail() { self = .failed }
+    mutating func retry() { self = .preparing }
+    mutating func confirmDiscard() { self = .confirmingDiscard }
+    mutating func discard() { self = .stopping }
+    mutating func showingSaveReport() { self = .saveReport }
+    mutating func finish() { self = .finished }
+    mutating func cancel() { self = .idle }
+}
+
+enum ServicePresentation {
+    static func label(state: ServiceState?, transition: ServiceState? = nil, failed: Bool = false) -> String {
+        (transition ?? state)?.label ?? (failed ? appText("presentation.check-failed") : appText("dashboardView.checking"))
+    }
+
+    static func icon(_ state: ServiceState?) -> String {
+        switch state {
+        case .running: "checkmark.circle.fill"
+        case .stopped: "stop.circle"
+        case .failed, .unresponsive: "exclamationmark.triangle"
+        case .starting, .stopping, nil: "clock"
+        }
+    }
+
+    static func runningSummary(_ running: [String]?) -> String {
+        if let running, !running.isEmpty {
+            return appText("dashboardView.running", running.joined(separator: Localization.listSeparator))
+        }
+        return appText(running == nil ? "dashboardView.checking-running-services" : "dashboardView.no-services-running")
+    }
+}
+
+enum LaunchPresentation {
+    static func redmineIdentity(_ site: DashboardSite) -> DatabaseAdminTargetIdentity? {
+        guard site.kind == .redmine, site.redmineUnregistrationStage == nil, let creation = site.redmineCreationID else { return nil }
+        return .init(id: "redmine:" + site.id, creationID: creation)
+    }
+
+    static func regularStart(mode: StackMode, site: String?, reapplying: Bool) -> String {
+        guard mode == .site else { return appText("dashboardView.start-htdocs") }
+        guard let site else { return appText("dashboardView.start") }
+        return appText(reapplying ? "dashboardView.reapply-site" : "dashboardView.start-site", site)
+    }
+
+    struct RedmineAction {
+        let label: String
+        let target: DatabaseAdminTargetIdentity?
+        let enabled: Bool
+
+        init(action: RedmineControl, target: DatabaseAdminTargetIdentity?, name: String?, retrying: Bool, enabled: Bool) {
+            self.target = target
+            self.enabled = enabled
+            if let name, action == .start {
+                label = appText("redmine.start-site", name)
+            } else if let name, action == .stop {
+                label = RedmineServicePresentation.stopLabel(site: name, retrying: retrying)
+            } else {
+                label = appText(action.key)
+            }
+        }
+    }
+}
+
+struct DashboardServiceGroups {
+    struct Tile: Identifiable {
+        enum ID: Hashable {
+            case regular(String)
+            case redmine(RedmineLogService)
+        }
+        let id: ID
+        let name: String
+        let owner: String
+        let state: String
+        let icon: String
+        let running: Bool
+        var version: String? = nil
+        var checkedAt: Date? = nil
+        var error: String? = nil
+        var hasDetails = true
+        var sites: [SiteDetail] = []
+        var partiallyRunning = false
+
+        var title: String { appText("dashboardView.service-title", name, owner) }
+        var accessibilityLabel: String {
+            (partiallyRunning ? [title, appText("redmine.services-partially-running"), state] : [title, state])
+                .joined(separator: ", ")
+        }
+    }
+
+    struct SiteDetail: Identifiable {
+        let site: DashboardSite
+        let component: RedmineServiceTiles.Tile
+        let state: String
+        let version: String
+        let runtime: String?
+        let summary: String?
+        let error: String?
+        var id: String { site.id }
+    }
+
+    struct RedmineSite {
+        let site: DashboardSite
+        let state: RedmineServicePresentation
+        let components: RedmineComponents?
+        let error: String?
+        var canRestore = false
+
+        func details() -> [SiteDetail] {
+            let services = RedmineServiceTiles(state: state, registration: site.redmineUnregistrationStage,
+                                               components: state == .installRequired ? nil : components)
+            return services.tiles.map { tile in
+                let puma = tile.service == .puma
+                return SiteDetail(site: site, component: tile, state: tile.state.label(canRestore: canRestore),
+                                  version: Self.versionLabel(tile.version),
+                                  runtime: puma ? appText("redmine.ruby-runtime", Self.versionLabel(tile.ruby)) : nil,
+                                  summary: puma ? "Redmine \(site.redmineVersion ?? Self.versionLabel(components?.redmine)) · \(services.heading)" : nil,
+                                  error: error)
+            }
+        }
+
+        static func versionLabel(_ version: RedmineComponentVersion?) -> String {
+            guard let version, let number = version.number else { return appText("redmine.version-unknown") }
+            switch version.source {
+            case .inUse: return appText("redmine.version-in-use", number)
+            case .planned: return appText("redmine.version-planned", number)
+            case .unknown: return appText("redmine.version-unknown")
+            }
+        }
+    }
+
+    let web: [Tile]
+    let database: [Tile]
+    let php: [Tile]
+
+    init(statuses: [ServiceStatus], transitions: [String: ServiceState], statusFailed: Bool,
+         versions: [String: BinaryVersion], phpVersions: [String: String], expectedPHP: [String], redmine: [RedmineSite]) {
+        func regular(_ service: String, name: String, version: String?) -> Tile {
+            let status = statuses.first { $0.service == service }
+            let transition = transitions[service]
+            let state = transition ?? status?.state
+            return Tile(id: .regular(service), name: name, owner: appText("dashboardView.services-websites"),
+                        state: ServicePresentation.label(state: status?.state, transition: transition, failed: statusFailed),
+                        icon: ServicePresentation.icon(state), running: state == .running, version: version,
+                        checkedAt: status?.checkedAt, error: status?.error, hasDetails: status != nil || transition != nil)
+        }
+
+        let details = Dictionary(grouping: redmine.flatMap { $0.details() }, by: { $0.component.service })
+        func dedicated(_ service: RedmineLogService) -> [Tile] {
+            guard let sites = details[service], let first = sites.first else { return [] }
+            let states = sites.map { $0.component.state }
+            let allRunning = states.allSatisfy { $0 == .running }
+            let partiallyRunning = !allRunning && states.contains(.running)
+            let state = sites.count == 1 ? first.component.state.label : Self.aggregateState(states)
+            let icon: String
+            if sites.count == 1 {
+                icon = first.component.state.icon
+            } else if allRunning {
+                icon = ServicePresentation.icon(.running)
+            } else if partiallyRunning {
+                icon = "circle.lefthalf.filled"
+            } else {
+                icon = ServicePresentation.icon(states.allSatisfy { $0 == .stopped || $0 == .installRequired } ? .stopped : nil)
+            }
+            return [Tile(id: .redmine(service), name: first.component.name, owner: appText("dashboardView.services-redmine"),
+                         state: state, icon: icon, running: allRunning, sites: sites, partiallyRunning: partiallyRunning)]
+        }
+
+        web = [regular("apache", name: "Apache", version: versions["apache"]?.label ?? appText("dashboardView.checking"))]
+            + dedicated(.httpd) + dedicated(.puma)
+        database = [regular("mariadb", name: "MariaDB", version: versions["mariadb"]?.label ?? appText("dashboardView.checking"))]
+            + dedicated(.mariadb)
+        let services = Set(expectedPHP.map { "php-fpm-" + $0 } + statuses.map(\.service).filter { $0.hasPrefix("php-fpm-") })
+        php = services.sorted { $0.compare($1, options: .numeric) == .orderedAscending }.map { service in
+            let series = String(service.dropFirst("php-fpm-".count))
+            return regular(service, name: "PHP-FPM " + series, version: phpVersions[series])
+        }
+    }
+
+    private static func aggregateState(_ states: [RedmineServicePresentation]) -> String {
+        let running = states.count { $0 == .running }
+        let stopped = states.count { $0 == .stopped }
+        let missing = states.count { $0 == .installRequired }
+        let unverified = states.count - running - stopped - missing
+        var parts = [appText("redmine.services-running", String(running), String(states.count))]
+        if stopped > 0 { parts.append(appText("redmine.services-stopped-count", String(stopped))) }
+        if missing > 0 { parts.append(appText("redmine.services-missing-count", String(missing))) }
+        if unverified > 0 { parts.append(appText("redmine.services-unverified-count", String(unverified))) }
+        return parts.joined(separator: " · ")
+    }
+}
+
+enum SitePresentation {
+    static func publication(published: Bool, apache: ServiceState?, error: String?) -> String {
+        if error != nil { return appText("presentation.needs-review") }
+        guard published else { return appText("presentation.stopped") }
+        switch apache {
+        case .running: return appText("presentation.published")
+        case .stopped, nil: return appText("presentation.stopped")
+        default: return appText("presentation.needs-review")
+        }
+    }
+
+    static func generationLabels(usesDatabase: Bool, saving: Bool, failed: Bool,
+                                 unsaved: Bool, saved: Bool, pending: Bool,
+                                 newer: Bool, branched: Bool, hasIssues: Bool, adoptedBranch: Bool = false) -> [String] {
+        guard usesDatabase else { return ["—"] }
+        if saving { return [appText("presentation.saving")] }
+        var labels: [String] = []
+        if failed { labels.append(appText("presentation.save-failed")) }
+        if unsaved || failed { labels.append(appText("presentation.unsaved")) }
+        if pending || hasIssues { labels.append(appText("presentation.review-incomplete-generations-or-history")) }
+        if adoptedBranch { labels.append(appText("presentation.adopted-branch")) }
+        if branched { labels.append(appText("presentation.branched-history")) }
+        if newer { labels.append(appText("presentation.newer-generation-available")) }
+        if labels.isEmpty { labels.append(saved ? appText("presentation.saved") : appText("presentation.no-generations")) }
+        return labels
+    }
+}
+
+enum RedmineServicePresentation {
+    case checking, unavailable, installRequired, installing, installFailed, starting, stopping
+    case running, unresponsive, startupFailed, stopped, recoveryRequired, databaseOnly, stopFailed, scopePending
+
+    static func stopLabel(site: String, retrying: Bool) -> String {
+        appText(retrying ? "redmine.retry-stop-site" : "redmine.stop-site", site)
+    }
+
+    init(runtime: RedmineDashboardRuntime) {
+        if runtime.recoveryRequired { self = .recoveryRequired }
+        else if runtime.stopFailed { self = .stopFailed }
+        else if runtime.scopeOperationState == "unconfirmed" || runtime.closureUnverified { self = .unavailable }
+        else if runtime.scopeOperationState != nil { self = .scopePending }
+        else if runtime.startupFailure != nil { self = .startupFailed }
+        else if !runtime.installed { self = .installRequired }
+        else if runtime.scope == .db { self = runtime.responding ? .unavailable : .databaseOnly }
+        else if runtime.responding { self = .running }
+        else if runtime.hasLiveProcesses || runtime.agentLoaded { self = .unresponsive }
+        else { self = .stopped }
+    }
+
+    init(component: RedmineComponent?, fallback: Self) {
+        self = switch component?.state {
+        case .running: .running
+        case .starting: .starting
+        case .stopped: .stopped
+        case .unverified: .unavailable
+        case nil: fallback
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .databaseOnly: appText("redmine.db-only")
+        case .stopFailed: appText("redmine.stop-failed")
+        case .scopePending: appText("redmine.scope-pending")
+        case .checking: appText("redmine.checking")
+        case .unavailable: appText("redmine.state-unverified")
+        case .installRequired: appText("redmine.not-installed-here")
+        case .installing: appText("redmine.install-progress")
+        case .installFailed: appText("redmine.install-failed-status")
+        case .starting: ServiceState.starting.label
+        case .stopping: ServiceState.stopping.label
+        case .running: appText("redmine.running")
+        case .unresponsive: appText("redmine.starting-or-unresponsive")
+        case .startupFailed: appText("redmine.startup-failure-title")
+        case .stopped: appText("redmine.stopped")
+        case .recoveryRequired: appText("redmine.recovery-required")
+        }
+    }
+
+    func label(canRestore: Bool) -> String {
+        self == .installRequired && canRestore ? label + " · " + appText("redmine.shared-restore-available") : label
+    }
+
+    var icon: String {
+        switch self {
+        case .running: ServicePresentation.icon(.running)
+        case .databaseOnly, .stopped, .installRequired: ServicePresentation.icon(.stopped)
+        case .stopFailed, .unavailable, .installFailed, .unresponsive, .startupFailed, .recoveryRequired:
+            ServicePresentation.icon(.failed)
+        case .scopePending, .checking, .installing, .starting, .stopping: ServicePresentation.icon(nil)
+        }
+    }
+
+}
+
+struct RedmineServiceObservation: Equatable {
+    let state: RedmineServicePresentation
+    let mariaDBState: RedmineServicePresentation
+    let components: RedmineComponents?
+    let error: String?
+    let installed: Bool
+    let supervisorRunning: Bool
+    private let hasLiveServices: Bool
+    let sitePublished: Bool
+
+    init(runtime: RedmineDashboardRuntime) {
+        state = RedmineServicePresentation(runtime: runtime)
+        mariaDBState = runtime.mariaDBRunning ? .running : .stopped
+        components = runtime.components
+        error = runtime.startupFailure.map(Self.withServiceGuidance)
+            ?? (runtime.scopeOperationState == "unconfirmed" || runtime.closureUnverified ? appText("redmine.outcome-unknown") : nil)
+        installed = runtime.installed
+        supervisorRunning = runtime.supervisorRunning
+        hasLiveServices = runtime.hasLiveProcesses || runtime.agentLoaded
+        sitePublished = runtime.responding && runtime.scope != .db
+    }
+
+    init(error: String, components: RedmineComponents? = nil) {
+        state = .unavailable
+        mariaDBState = components?.mariaDB.state == .running ? .running : .unavailable
+        self.components = components
+        self.error = error
+        installed = false
+        supervisorRunning = false
+        hasLiveServices = false
+        sitePublished = false
+    }
+
+    func permits(_ action: RedmineControl, busy: Bool, unregistering: Bool) -> Bool {
+        guard !busy, !unregistering, state != .recoveryRequired, state != .unavailable, state != .scopePending else { return false }
+        switch action {
+        case .start: return installed && !sitePublished && (!hasLiveServices || state == .databaseOnly)
+        case .stop: return hasLiveServices && state != .databaseOnly
+        case .restart: return installed && hasLiveServices && state != .databaseOnly && state != .stopFailed
+        default: return false
+        }
+    }
+
+    static func withServiceGuidance(_ reason: String) -> String {
+        // Core diagnostics and persisted startup failures can already direct users to this menu.
+        if reason.localizedCaseInsensitiveContains(appText("redmine.logs")) { return reason }
+        return appText("redmine.state-check-guidance", reason)
+    }
+
+    static func summary(_ states: [RedmineServicePresentation?]) -> String {
+        let running = states.count { $0 == .running }
+        let failures = states.count { $0 == .startupFailed }
+        let unverified = states.count { $0 == .unavailable }
+        var parts = [appText("redmine.services-running", String(running), String(states.count))]
+        if failures > 0 {
+            parts.append(appText(failures == 1 ? "redmine.services-failed-one" : "redmine.services-failed", String(failures)))
+        }
+        if unverified > 0 {
+            parts.append(appText(unverified == 1 ? "redmine.services-unverified-one" : "redmine.services-unverified", String(unverified)))
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+
+struct RedmineServiceTiles {
+    struct Tile: Identifiable {
+        let service: RedmineLogService
+        let name: String
+        let state: RedmineServicePresentation
+        let version: RedmineComponentVersion?
+        var ruby: RedmineComponentVersion?
+        var id: RedmineLogService { service }
+    }
+
+    let heading: String
+    let tiles: [Tile]
+
+    init(state: RedmineServicePresentation, registration: RedmineUnregistrationStage?, components: RedmineComponents?) {
+        heading = registration.map(RedmineRegistrationPresentation.label) ?? state.label
+        let fallback: RedmineServicePresentation = switch state {
+        case .unavailable, .installRequired, .installing, .installFailed, .starting, .stopping: state
+        default: .checking
+        }
+        func tile(_ service: RedmineLogService, _ name: String, _ component: RedmineComponent?) -> Tile {
+            Tile(service: service, name: name, state: registration == nil ? .init(component: component, fallback: fallback) : .unavailable,
+                 version: component?.version)
+        }
+        var puma = tile(.puma, "Puma", components?.puma)
+        puma.ruby = components?.ruby
+        tiles = [tile(.httpd, "Apache", components?.apache), puma,
+                 tile(.mariadb, "MariaDB", components?.mariaDB)]
+    }
+}

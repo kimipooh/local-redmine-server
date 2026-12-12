@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Local Redmine Server Help</title>
+<style>
+:root { color-scheme: light dark; }
+body { font: 15px/1.6 -apple-system, sans-serif; max-width: 48rem; padding: 0 1rem; margin: 1.5rem auto; }
+h1, h2 { line-height: 1.3; }
+nav { display: flex; flex-wrap: wrap; gap: .35rem 1rem; }
+code { overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<h1>Local Redmine Server Help</h1>
+<nav>
+<a href="#start">Set up</a>
+<a href="#sites">Sites</a>
+<a href="#backup">Save and restore</a>
+<a href="#migration">Migration</a>
+<a href="#lan">LAN access</a>
+<a href="#architecture">Where data lives</a>
+<a href="#cli">CLI and guides</a>
+</nav>
+<section id="start">
+<h2>Set up</h2>
+<p>Choose a dedicated Data Folder, then use <strong>Check Required Software…</strong>. Redmine requires Apache with mod_proxy_http, MariaDB 11.8, and Ruby 4.0.4 or later with Bundler.</p>
+</section>
+<section id="sites">
+<h2>Sites</h2>
+<p>Use <strong>Add Site…</strong> to create a site and set its initial data language. Select it to start or stop Redmine, open the site, or inspect <strong>Service logs</strong>. Use <strong>Unregister on this Mac</strong> to remove the local registration and retain the data.</p>
+<p>Each new site installs the latest stable Redmine from the official redmine.org release list. Stable versions have three numeric components, compared numerically; prereleases and development versions are excluded. The release list, the version's SHA-256 file, and the distribution must agree. A local <code>--archive</code> also requires official information and an internet connection. Official downloads use HTTPS on <code>www.redmine.org</code>; gems use the existing Bundler source (normally <code>rubygems.org</code>).</p>
+<p>Progress and the CLI show the selected version; site details show the installed version. Network, official format, checksum, Ruby requirement, dependency, or Bundler failures stop creation with a reason and leave no partial site. After interruption, resuming selects the current latest version if the version and SHA-256 were not yet recorded; otherwise it uses the recorded version. Existing sites are not automatically updated, and starting or stopping them does not change their version.</p>
+</section>
+<section id="backup">
+<h2>Save and restore</h2>
+<p>Site information, generations, and full-site backups record the Redmine version and distribution SHA-256. Restores on either Mac use the recorded version. Version 1.0.0 verified restores on a real system with the official 7.0.4 distribution; other versions were not verified on a real system. Older 7.0.4 backups without a recorded SHA-256 can be restored. Other versions require an internet connection to download the recorded version's official distribution and verify it against both the official and recorded SHA-256. A full-site restore to the same site restores customizations such as <code>config/settings.yml</code>, regardless of version.</p>
+<p>In <strong>Save and restore</strong>, use <strong>Back Up Now</strong> for a running or stopped site. <strong>Open Backup Folder</strong> opens the current destination. Choose a verified generation to restore. A generation that requires a DB cipher key asks for the original key or explicit confirmation to continue without it.</p><p>Periodic backups include running sites while the app is open. The initial interval is 24 hours. Each site can override the default of seven generations. Existing settings carry forward. Cleanup runs after successful save, verification, and publication.</p><p id="quit-behavior">Quitting backs up running sites and leaves them running. Stopped sites are skipped. Use the selected site’s <strong>Stop Redmine “&lt;site name&gt;”</strong> button to stop service.</p>
+</section>
+<section id="migration">
+<h2>Migration</h2>
+<p>Use <strong>Add Site… → Import from backup</strong> for a Local Web Stack 1.1.0 saved generation or a Hyper-V export. These imports install Redmine 7.0.4 on the destination site and check source compatibility. Unsupported SQL is rejected before replay. Use the repository’s Migration and Backup guides for the supported formats and key requirements.</p>
+</section>
+<section id="lan">
+<h2>LAN access</h2>
+<p>Enable <strong>LAN access</strong> in the site details, save the LAN settings, then restart and open the displayed URL from the other device. If the saved settings enable LAN publishing and the startup check cannot confirm that the initial administrator password has changed, Redmine runs on this Mac only. LAN access uses HTTP. Automatic ports are assigned from 39200–39999.</p>
+</section>
+<section id="architecture">
+<h2>Where data lives</h2>
+<p>The Data Folder holds the registration and shared generations in <code>redmine-backups/&lt;site ID&gt;/</code>. Older generations in <code>db-dumps/.redmine/</code> remain available for restore. The Local Environment Folder keeps this Mac’s live database, sockets, runtime files, and logs. Keep it outside synced storage.</p>
+</section>
+<section id="cli">
+<h2>CLI and guides</h2>
+<p>The bundled CLI is <code>Contents/MacOS/localredmine</code>. Run <code>localredmine --help</code> for commands. Run <code>localredmine redmine status --site &lt;id&gt; --json</code> to check a site. The Local Redmine Server GitHub repository’s README links to the Setup, LAN, Backup, Migration, and Development guides.</p>
+</section>
+</body>
+</html>

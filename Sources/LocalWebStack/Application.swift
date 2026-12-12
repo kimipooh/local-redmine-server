@@ -1,0 +1,218 @@
+import AppKit
+import Darwin
+import LocalWebCore
+import SwiftUI
+
+@main
+struct LocalRedmineServerApplication {
+    @MainActor
+    static func main() {
+        if CommandLine.arguments == [CommandLine.arguments[0], "--version"] {
+            print("Local Redmine Server \(LocalStack.version)")
+            return
+        }
+        umask(0o077)
+        signal(SIGPIPE, SIG_IGN)
+        let application = NSApplication.shared
+        let delegate = ApplicationDelegate()
+        application.delegate = delegate
+        application.setActivationPolicy(.regular)
+        withExtendedLifetime(delegate) { application.run() }
+    }
+}
+
+@MainActor
+final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private let model: DashboardModel
+
+    override init() {
+        let preferences = LocalEnvironmentPreferences()
+        let environment = preferences.prepareForLaunch()
+        model = DashboardModel(stack: LocalStack(home: environment.current, redmineOnly: true),
+                               environmentPreferences: preferences, environment: environment)
+        super.init()
+    }
+    private var window: NSWindow?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        installMenu()
+        NotificationCenter.default.addObserver(self, selector: #selector(sheetDidBecomeKey(_:)),
+                                               name: NSWindow.didBecomeKeyNotification, object: nil)
+        let dashboard = DashboardView(model: model)
+            .environment(\.locale, AppLocalization.locale)
+            .task { [model] in await model.monitor() }
+            .task { [model] in await model.monitorRedmineBackups() }
+        let window = NSWindow(contentViewController: NSHostingController(rootView: dashboard))
+        window.title = "Local Redmine Server"
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        window.setContentSize(NSSize(width: 1040, height: 640))
+        window.contentMinSize = NSSize(width: 800, height: 520)
+        window.delegate = self
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        self.window = window
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        model.dashboardBecameActive()
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        model.dashboardBecameActive()
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        NSApp.terminate(nil)
+        return false
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        quitLog.info("applicationShouldTerminate received")
+        switch model.quitState.terminationRequest {
+        case .waitForReply:
+            // AppKit has one pending termination decision. The original completion replies to it.
+            return .terminateLater
+        case .terminate:
+            return .terminateNow
+        case .begin:
+            break
+        }
+        model.requestQuit(completion: { allowed in
+            quitLog.info("AppKit termination reply: \(allowed, privacy: .public)")
+            sender.reply(toApplicationShouldTerminate: allowed)
+        }, showSaveReport: { [model] text in
+            let alert = NSAlert()
+            alert.messageText = appText(model.stack.redmineOnly ? "redmine.quit-complete" : "application.database-save-completed")
+            alert.informativeText = text
+            alert.addButton(withTitle: appText("dashboardPanels.close"))
+            alert.runModal()
+        }, displayProgress: { [weak self] in
+            self?.window?.contentView?.layoutSubtreeIfNeeded()
+            self?.window?.displayIfNeeded()
+        }, waitForPreparationFrame: { [model] in
+            let deadline = ContinuousClock.now + .milliseconds(500)
+            while !model.quitPreparationDrawn, ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+            if !model.quitPreparationDrawn { quitLog.error("DB save preparation frame was not observed") }
+        }, choose: quitChoice)
+        if sender.isHidden { sender.unhide(nil) }
+        if window?.isMiniaturized == true { window?.deminiaturize(nil) }
+        if let window { dismissSheets(on: window) }
+        window?.makeKeyAndOrderFront(nil)
+        return .terminateLater
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        quitLog.info("applicationWillTerminate received")
+    }
+
+    @objc private func sheetDidBecomeKey(_ notification: Notification) {
+        guard let sheet = notification.object as? NSWindow, sheet.isSheet else { return }
+        // Let AppKit deliver Quit to the delegate while a SwiftUI sheet is open.
+        sheet.preventsApplicationTerminationWhenModal = false
+    }
+
+    private func dismissSheets(on window: NSWindow) {
+        for sheet in window.sheets {
+            dismissSheets(on: sheet)
+            window.endSheet(sheet, returnCode: .cancel)
+        }
+    }
+
+    private func quitChoice(_ error: String) -> DashboardModel.QuitChoice {
+        let alert = NSAlert()
+        alert.messageText = appText("application.cannot-finish-before-quitting")
+        alert.informativeText = error
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: appText("application.retry"))
+        alert.addButton(withTitle: appText(model.stack.redmineOnly ? "redmine.quit-cancel" : "application.cancel"))
+        alert.addButton(withTitle: appText("application.quit-without-saving"))
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return .retry
+        case .alertThirdButtonReturn:
+            let confirm = NSAlert()
+            confirm.messageText = appText("application.quit-without-saving-2")
+            confirm.informativeText = appText("application.unsaved-changes-will-remain-this-mac-s")
+            confirm.alertStyle = .warning
+            confirm.addButton(withTitle: appText("application.cancel"))
+            confirm.addButton(withTitle: appText("application.quit-without-saving-3"))
+            return confirm.runModal() == .alertSecondButtonReturn ? .discard : .cancel
+        default:
+            return .cancel
+        }
+    }
+
+    @objc private func showHelp() {
+        guard model.quitState == .idle else { return }
+        window?.makeKeyAndOrderFront(nil)
+        model.showingHelp = true
+    }
+
+    @objc private func showSettings() {
+        guard let window else { return }
+        if NSApp.isHidden { NSApp.unhide(nil) }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        if window.attachedSheet == nil, NSApp.modalWindow == nil {
+            model.openSettings()
+        }
+    }
+
+    @objc private func showAbout() {
+        let bundle = Bundle.main
+        var options: [NSApplication.AboutPanelOptionKey: Any] = [.applicationName: "Local Redmine Server"]
+        if bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") == nil {
+            options[.applicationVersion] = appText("application.development-build")
+        }
+        if bundle.object(forInfoDictionaryKey: "NSHumanReadableCopyright") == nil {
+            options[.credits] = NSAttributedString(string: "Copyright © 2026 Kimiya Kitani")
+        }
+        NSApp.orderFrontStandardAboutPanel(options: options)
+    }
+
+    static func makeApplicationMenu(target: ApplicationDelegate?) -> NSMenu {
+        let app = NSMenu(title: "Local Redmine Server")
+        app.addItem(withTitle: appText("application.about-local-web-stack"), action: #selector(showAbout),
+                    keyEquivalent: "").target = target
+        app.addItem(.separator())
+        let settings = app.addItem(withTitle: appText("application.settings"), action: #selector(showSettings),
+                                   keyEquivalent: ",")
+        settings.target = target
+        settings.keyEquivalentModifierMask = .command
+        app.addItem(.separator())
+        // Keep the macOS Hide shortcut with the app's compact visible menu.
+        let hide = app.addItem(withTitle: "", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        hide.isHidden = true
+        hide.allowsKeyEquivalentWhenHidden = true
+        app.addItem(withTitle: appText("application.quit-local-web-stack"), action: #selector(NSApplication.terminate(_:)),
+                    keyEquivalent: "q")
+        return app
+    }
+
+    private func installMenu() {
+        let bar = NSMenu()
+        let appItem = NSMenuItem()
+        appItem.submenu = Self.makeApplicationMenu(target: self)
+        bar.addItem(appItem)
+
+        let editItem = NSMenuItem()
+        let edit = NSMenu(title: appText("application.edit"))
+        for (title, action, key) in [(appText("application.cut"), "cut:", "x"), (appText("application.copy"), "copy:", "c"),
+                                     (appText("application.paste"), "paste:", "v"), (appText("application.select-all"), "selectAll:", "a")] {
+            edit.addItem(withTitle: title, action: Selector(action), keyEquivalent: key)
+        }
+        editItem.submenu = edit
+        bar.addItem(editItem)
+        let helpItem = NSMenuItem()
+        let help = NSMenu(title: appText("application.help"))
+        help.addItem(withTitle: appText("application.local-web-stack-help"), action: #selector(showHelp), keyEquivalent: "?")
+            .target = self
+        helpItem.submenu = help
+        bar.addItem(helpItem)
+        NSApp.mainMenu = bar
+        NSApp.helpMenu = help
+    }
+}

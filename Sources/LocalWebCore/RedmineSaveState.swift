@@ -1,0 +1,218 @@
+import CryptoKit
+import Darwin
+import Foundation
+
+extension RedmineBackupManifest {
+    func digest(sql: URL, attachments: URL, paths: Set<String>, options: RedmineBackupOptions,
+                cancelled: () -> Bool) throws -> String {
+        struct Attachment: Encodable {
+            let path: String
+            let size: UInt64
+            let sha256: String
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let dump = try comparableDump(sql)
+        var hash = SHA256()
+        hash.update(data: dump.prefix)
+        hash.update(data: dump.sql)
+        let files = try paths.sorted().map { path in
+            guard !cancelled() else { throw CreationMismatch() }
+            let digest = try fileDigest(attachments.appending(path: path))
+            return Attachment(path: path, size: digest.size, sha256: digest.sha256)
+        }
+        // Hash a structured record so paths and option values cannot alias one another.
+        let configuration = try encoder.encode(options)
+        hash.update(data: Data([0]))
+        hash.update(data: try encoder.encode(files))
+        hash.update(data: configuration)
+        hash.update(data: try encoder.encode(plugins))
+        hash.update(data: try encoder.encode([charset, collation, locale, String(requiresDatabaseCipherKey)]))
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+struct RedmineStoppedFingerprint {
+    private struct FileStamp: Encodable {
+        let path: String
+        let size: Int64
+        let modifiedSeconds: Int
+        let modifiedNanoseconds: Int
+        let changedSeconds: Int
+        let changedNanoseconds: Int
+
+        init(_ path: String, _ info: stat) {
+            self.path = path
+            size = info.st_size
+            modifiedSeconds = info.st_mtimespec.tv_sec
+            modifiedNanoseconds = info.st_mtimespec.tv_nsec
+            changedSeconds = info.st_ctimespec.tv_sec
+            changedNanoseconds = info.st_ctimespec.tv_nsec
+        }
+    }
+
+    static func attachments(_ context: RedmineContext) throws -> String {
+        try tree(context.attachments)
+    }
+
+    static func settings(_ context: RedmineContext) throws -> String {
+        let files = [context.app.appending(path: "config/configuration.yml"), context.restoredOptions, context.cipherKey]
+        return try files.map { file in
+            guard !entryIsMissing(file) else { return "-" }
+            return try fileDigest(file).sha256
+        }.joined(separator: ":")
+    }
+
+    static func database(_ context: RedmineContext) throws -> String {
+        try tree(context.files.data)
+    }
+
+    private static func tree(_ root: URL) throws -> String {
+        try requireRedminePrivate(root, mode: 0o700, type: S_IFDIR)
+        // Directory enumeration can expand macOS path aliases such as /var to /private/var.
+        guard let resolved = realpath(root.path, nil) else { throw CreationMismatch() }
+        let path = String(cString: resolved)
+        free(resolved)
+        let resolvedRoot = URL(fileURLWithPath: path, isDirectory: true)
+        let prefix = path + "/"
+        var readFailed = false
+        guard let entries = fs.enumerator(at: resolvedRoot, includingPropertiesForKeys: nil, errorHandler: { _, _ in
+            readFailed = true
+            return false
+        }) else { throw CreationMismatch() }
+        var stamps: [FileStamp] = []
+        for case let url as URL in entries {
+            var info = stat()
+            guard url.path.hasPrefix(prefix), lstat(url.path, &info) == 0 else { throw CreationMismatch() }
+            let kind = info.st_mode & S_IFMT
+            if kind == S_IFDIR { continue }
+            guard kind == S_IFREG, info.st_nlink == 1 else { throw CreationMismatch() }
+            stamps.append(FileStamp(String(url.path.dropFirst(prefix.count)), info))
+        }
+        guard !readFailed else { throw CreationMismatch() }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let bytes = try encoder.encode(stamps.sorted { $0.path < $1.path })
+        return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func collect(_ context: RedmineContext) throws -> String {
+        try [database(context), attachments(context), settings(context)].joined(separator: ":")
+    }
+}
+
+public struct RedmineSaveStatus: Codable, Sendable {
+    public internal(set) var lastSuccessAt: Date?
+    public internal(set) var lastFailureAt: Date?
+    public internal(set) var lastFailureReason: String?
+    public internal(set) var lastResult: RedmineSaveResult?
+    public internal(set) var pruning: RedminePruningReport?
+    var creationID: UUID
+    package var siteCreationID: UUID { creationID }
+    var stoppedGeneration: UUID?
+    var stoppedFingerprint: String?
+    var lastWebStoppedAt: Date?
+
+    public var mayHaveUnsavedChangesAtStop: Bool {
+        (lastWebStoppedAt ?? .distantPast) > (lastSuccessAt ?? .distantPast)
+    }
+
+    static func read(_ context: RedmineContext) throws -> Self {
+        let file = url(context)
+        if entryIsMissing(file) { return Self(creationID: context.creationId) }
+        try requireRedminePrivate(file, mode: 0o600, type: S_IFREG)
+        let status = try redmineBackupJSON(Self.self, from: file)
+        guard status.creationID == context.creationId else { throw CreationMismatch() }
+        return status
+    }
+
+    func write(_ context: RedmineContext) throws {
+        try writeRedminePrivate(JSONEncoder().encode(self), to: Self.url(context))
+    }
+
+    private static func url(_ context: RedmineContext) -> URL {
+        context.files.state.appending(path: "save-status.json")
+    }
+}
+
+enum RedmineSaveProgress {
+    case checking, saving, publishing
+}
+
+public enum RedmineQuitSaveState: Sendable {
+    case checking, waiting, saving, publishing
+    case skippedStopped
+    case completed(RedmineSaveResult)
+    case failed(String, RedmineSaveResult?)
+}
+
+extension LocalStack {
+    // A readable registry remains authoritative. During a shared-folder outage
+    // use only installations previously verified against this local workspace.
+    func redmineQuitCandidates() throws -> [(id: String, name: String)] {
+        let settings = try readLocalSettings()
+        let parent = layout.root.appending(path: "redmine")
+        if entryIsMissing(parent) { return [] }
+        try requireRedminePrivate(parent, mode: 0o700, type: S_IFDIR)
+        let registered: [String: String]?
+        if entryIsMissing(settings.sharedRoot) || entryIsMissing(settings.sites) {
+            registered = nil
+        } else {
+            registered = Dictionary(uniqueKeysWithValues: try redmineSites(in: settings).map { ($0.id, $0.name) })
+        }
+        return try fs.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil)
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }.compactMap { folder in
+                let id = folder.lastPathComponent
+                if id.hasPrefix(".") { return nil }
+                var info = stat()
+                guard lstat(folder.path, &info) == 0 else { throw CreationMismatch() }
+                if info.st_mode & S_IFMT == S_IFREG { return nil }
+                if let registered, registered[id] == nil { return nil }
+                let name = registered?[id] ?? id
+                guard info.st_mode & S_IFMT == S_IFDIR else { return (id, name) }
+                let files = Layout(root: folder)
+                guard !entryIsMissing(files.state.appending(path: "install.json")) else { return nil }
+                // A damaged journal may belong to an installed site. Send it through
+                // normal save validation so the failure is reported alongside other sites.
+                if let journal = try? RedmineContext.readLocalJournal(files), journal.stage != .complete { return nil }
+                if let context = try? redmineShutdownContext(id), (try? context.unregistrationStatus()) != nil { return nil }
+                return (id, name)
+            }
+    }
+
+    @discardableResult
+    func saveRedmineForQuit(progress: (ShutdownProgress) -> Void) throws -> [(id: String, name: String, result: RedmineSaveResult)] {
+        let sites = try locked { try redmineQuitCandidates() }
+        var failures: [String] = []
+        var completed: [(String, String, RedmineSaveResult)] = []
+        for site in sites { progress(.redmine(site.id, site.name, .checking)) }
+        for site in sites {
+            func update(_ state: RedmineQuitSaveState) { progress(.redmine(site.id, site.name, state)) }
+            do {
+                let result = try saveRedmine(id: site.id, quitting: true) { phase in
+                    switch phase {
+                    case .checking: update(.waiting)
+                    case .saving: update(.saving)
+                    case .publishing: update(.publishing)
+                    }
+                }
+                if let publicationError = result.publicationError {
+                    let reason = coreText("redmine.save-publication-failed", publicationError)
+                    failures.append(site.name + " — " + reason)
+                    update(.failed(reason, result))
+                } else {
+                    completed.append((site.id, site.name, result))
+                    update(.completed(result))
+                }
+            } catch is RedmineAutomaticSaveSkipped {
+                update(.skippedStopped)
+            } catch {
+                let reason = redacted(error.localizedDescription)
+                failures.append(site.name + " — " + reason)
+                update(.failed(reason, nil))
+            }
+        }
+        if !failures.isEmpty { throw LocalWebError(failures.joined(separator: "\n")) }
+        return completed
+    }
+}

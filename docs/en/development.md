@@ -1,0 +1,46 @@
+# Build, test, and package
+
+[日本語](../ja/development.md) · [README](../../README.md)
+
+## Build and test
+
+Use an Apple silicon Mac, Xcode or Command Line Tools with Swift 6, and Python 3.9 or later. Run from the source root. Use a build root outside synced storage. The wrappers default to `~/Library/Caches/LocalRedmineServer/build/`.
+
+```sh
+export LOCALREDMINE_BUILD_ROOT="$(mktemp -d /tmp/lrs-build.XXXXXXXX)"
+export LOCALREDMINE_PREFERENCES_FILE="$LOCALREDMINE_BUILD_ROOT/test-preferences.json"
+export LOCALREDMINE_SERVICE_TEST_DIR="$(mktemp -d /tmp/lrs.XXXXXX)"
+export TMPDIR="$LOCALREDMINE_SERVICE_TEST_DIR"
+umask 077
+scripts/swiftpm.sh build
+scripts/swiftpm.sh test --no-parallel
+scripts/swiftpm.sh build -c release -debug-info-format none
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s Tests/ReleaseScriptsTests
+```
+
+Swift service tests use local sockets and need a short temporary path. The Python suite inspects release binaries and must use the release build’s root. With a writable output directory in `LOCALREDMINE_SCREENSHOTS_DIR`, the Swift screenshot tests render both GUI languages and help, including the dark appearance of help.
+
+For GUI integration tests, use a disposable app, empty data folder, and short local runtime path. Launch with `open -n --env LOCALREDMINE_HOME=<runtime> --env LOCALREDMINE_PREFERENCES_FILE=<preferences> <app>`. Use unused ports. See [CLI and folders](setup.md#cli) and `scripts/verify-redmine.sh` for Redmine integration tests. Use the official Redmine archive and gems, or pass `--archive` and `--gem-cache` with compatible local inputs where supported.
+
+## Package and verify
+
+```sh
+scripts/package-app.sh --channel stable
+scripts/verify-app-zip.sh "$LOCALREDMINE_BUILD_ROOT/dist/LocalRedmineServer-1.0.0-macos-arm64.zip"
+```
+
+The stable package is ad-hoc signed. The verifier extracts it and checks app identity, versions, arm64 executables, icon, license, signature integrity, and the English and Japanese resources. Use `--output-dir` inside `dist/` for a separate candidate. For pre-release builds use `--channel verify --verify-number N`. To change a stable build number while keeping its version and ZIP name, pass `--build-revision N`; set `LOCALREDMINE_BUILD_REVISION=N` in a separate verifier invocation.
+
+## Export a public candidate
+
+Run the exporter from the source tree. Use a path that does not exist outside synced storage and all data folders. Set `LOCALREDMINE_SHARED_ROOT` or `LOCALREDMINE_SYNC_ROOT` for custom folders.
+
+```sh
+scripts/export-public.sh /path/to/new-public-candidate
+```
+
+Review the JSON file lists and the content check. Move to the exported candidate, select a fresh build root, and repeat the build, tests, packaging, and ZIP verification there.
+
+## Development tools
+
+Anthropic’s Claude Code coordinated development and worked with OpenAI’s Codex on implementation, testing, and documentation, including the README. OpenAI’s ChatGPT helped refine the project requirements.

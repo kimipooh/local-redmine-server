@@ -1,0 +1,35 @@
+# Changelog
+
+English · [日本語](CHANGELOG.ja.md)
+
+## 1.0.0 - 2026-12-12
+
+- New sites install the latest stable Redmine from redmine.org after SHA-256 verification. Site information and generation and full-site backups record the version and distribution SHA-256; restores use the recorded version.
+
+- New installations use a 24-hour periodic backup interval. Existing settings carry forward.
+- Backup retention can be set per site, with a default of seven generations. Existing settings carry forward.
+- Retention cleanup runs only after a successful save, verification, and publication.
+- Import and restore check supported SQL before replay. Backup rejects unsupported database objects and omits triggers, routines, and events from dumps.
+- Generations that require a DB cipher key check decryption when encrypted values are present. Users can explicitly continue without a key.
+- The app includes the full MIT license.
+- The English and Japanese documentation now has a short README, task-based guides, new screenshots, and updated in-app help.
+
+## 0.2.0 - 2026-12-11
+
+- New backups go to `redmine-backups/<site ID>/` in the Data Folder. The app reads and restores verified generations in `db-dumps/.redmine/<site ID>/` in place. Retention applies only to the new folder.
+- **Open Backup Folder** in **Save and restore** opens the site's current backup folder in Finder.
+- Periodic and on-quit backups skip stopped sites. **Back Up Now** can temporarily start the database of a stopped site. After stopping a site, the app warns if changes may be unsaved.
+- With one synthetic issue and one attachment, the observed interruption to web access was 15.9–16.8 seconds with changes and 15.7–16.3 seconds when reusing a generation (three trials each).
+- Updated the English and Japanese READMEs, changelogs, and in-app help.
+
+## 0.1.0 - 2026-12-11
+
+The Redmine features were split from Local Web Stack 1.1.0 (build 5.1.20, commit `1d2dc80`).
+
+- Local Redmine Server and its `localredmine` CLI use dedicated settings, roots, and service identifiers.
+- The dashboard shows Redmine status, component versions, and site actions.
+- Redmine assigns automatic ports from `39200–39999`.
+- Quitting saves and verifies installed Redmine sites, reuses unchanged generations, and keeps the latest published generation locally. Running sites remain available after the app exits.
+- The app runs scheduled backups while open, prunes shared archives while keeping lineage receipts, and lists verified restore generations with their time, type and location. On a synthetic site, capture paused web access for about 8 seconds and database writes for about 5 seconds. Pause time depends on the data. Check cloud sync separately after publication.
+- Import a Local Web Stack 1.1.0 Redmine generation or Hyper-V export as a new site from the GUI or CLI.
+- Shared archive retention checks the receipt and outer SHA-256 without repeatedly unpacking older generations.

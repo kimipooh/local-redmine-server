@@ -1,0 +1,179 @@
+import Foundation
+
+struct RedmineDistribution: Codable, Equatable, Sendable {
+    let version: String
+    let sha256: String
+
+    static let legacy = Self(version: RedmineRelease.version, sha256: RedmineRelease.sha256)
+    static let base = URL(string: "https://www.redmine.org/releases/")!
+    var archive: String { "redmine-\(version).tar.gz" }
+    var archiveURL: URL { Self.base.appending(path: archive) }
+
+    init?(recordedVersion version: String, sha256: String?) {
+        guard matches(version, #"^[0-9]+\.[0-9]+\.[0-9]+\z"#) else { return nil }
+        let digest = sha256 ?? (version == Self.legacy.version ? Self.legacy.sha256 : "")
+        guard matches(digest, #"^[0-9a-f]{64}\z"#),
+              version != Self.legacy.version || digest == Self.legacy.sha256 else { return nil }
+        self.init(version: version, sha256: digest)
+    }
+
+    private init(version: String, sha256: String) {
+        self.version = version
+        self.sha256 = sha256
+    }
+
+    static func migrationIDs(in app: URL) throws -> Set<UInt64> {
+        let directory = app.appending(path: "db/migrate")
+        try requireRealDirectory(directory)
+        let files = try fs.contentsOfDirectory(atPath: directory.path).filter { $0.hasSuffix(".rb") }
+        let ids = Set(files.compactMap { $0.split(separator: "_", maxSplits: 1).first.flatMap { UInt64($0) } })
+        guard !ids.isEmpty, ids.count == files.count else {
+            throw LocalWebError(StoredMessage("redmine.restored-migrations-invalid"))
+        }
+        return ids
+    }
+
+    static func candidates(_ index: String) throws -> [Self] {
+        let row = try NSRegularExpression(pattern:
+            #"^\|/2\.[ \t]+redmine-([0-9]+\.[0-9]+\.[0-9]+)[ \t]+\|/2\.[ \t]+[0-9]{4}-[0-9]{2}-[0-9]{2}[ \t]+\|[ \t]+\"redmine-\1\.tar\.gz\":/releases/redmine-\1\.tar\.gz[ \t]+\|[ \t]+@([0-9a-fA-F]{64})@[ \t]+\|[ \t]*\z"#)
+        var releases: [String: Self] = [:]
+        for line in index.split(whereSeparator: \.isNewline) {
+            let string = String(line)
+            guard let found = row.firstMatch(in: string, range: NSRange(string.startIndex..., in: string)),
+                  let version = Range(found.range(at: 1), in: string),
+                  let hash = Range(found.range(at: 2), in: string) else { continue }
+            let release = Self(version: String(string[version]), sha256: string[hash].lowercased())
+            if let previous = releases[release.version], previous != release {
+                throw LocalWebError(StoredMessage("redmine.release-invalid", "released.txt"))
+            }
+            releases[release.version] = release
+        }
+        guard !releases.isEmpty else { throw LocalWebError(StoredMessage("redmine.release-invalid", "released.txt")) }
+        return releases.values.sorted { lhs, rhs in
+            // Compare decimal components without imposing a machine-integer limit.
+            for (left, right) in zip(lhs.version.split(separator: "."), rhs.version.split(separator: ".")) {
+                let a = left.drop(while: { $0 == "0" }), b = right.drop(while: { $0 == "0" })
+                if a.count != b.count { return a.count > b.count }
+                if a != b { return a > b }
+            }
+            return lhs.version > rhs.version
+        }
+    }
+}
+
+struct RedmineReleaseSource: Sendable {
+    typealias Fetch = @Sendable (URL, URL, UInt64, Double, () -> Bool) throws -> Void
+    @TaskLocal static var current = live
+    let fetch: Fetch
+
+    static let live = Self { url, destination, limit, timeout, cancelled in
+        try download(url, to: destination, limit: limit, timeout: timeout) {
+            command($0, $1, timeout: $2, captureErrors: false, cancelled: cancelled)
+        }
+    }
+
+    static func download(_ url: URL, to destination: URL, limit: UInt64, timeout: Double,
+                         run: (URL, [String], Double) -> CommandResult) throws {
+        // curl does not follow redirects without --location. Require exactly HTTP 200.
+        let response = run(URL(fileURLWithPath: "/bin/sh"),
+            ["-c", #"ulimit -f "$1" || exit 1; shift; exec /usr/bin/curl "$@""#, "redmine-download", String(limit / 1024),
+             "-q", "--proto", "=https", "--fail", "--silent", "--show-error",
+             "--max-time", String(timeout), "--max-filesize", String(limit),
+             "--output", destination.path, "--write-out", "%{http_code}", url.absoluteString],
+            timeout + 1)
+        guard response.ok, response.text == "200" else { throw URLError(.badServerResponse) }
+    }
+
+    func resolve(recorded: RedmineDistribution? = nil, in work: URL, termination: RedmineTermination) throws -> RedmineDistribution {
+        if recorded == .legacy { return .legacy }
+        let index = try metadata("released.txt", limit: 512 * 1024, in: work, termination: termination)
+        let candidates = try RedmineDistribution.candidates(index)
+        let selected: RedmineDistribution
+        if let recorded {
+            guard let exact = candidates.first(where: { $0.version == recorded.version }) else {
+                throw LocalWebError(StoredMessage("redmine.release-not-listed", recorded.version))
+            }
+            selected = exact
+        } else {
+            selected = candidates[0]
+        }
+        let name = selected.archive + ".sha256"
+        let sidecar = try metadata(name, limit: 1024, in: work, termination: termination)
+        let record = sidecar.hasSuffix("\r\n") ? String(sidecar.dropLast())
+            : sidecar.hasSuffix("\n") ? String(sidecar.dropLast()) : sidecar
+        let parts = record.components(separatedBy: "  ")
+        guard parts.count == 2, matches(parts[0], #"^[0-9a-fA-F]{64}\z"#), parts[1] == selected.archive else {
+            throw LocalWebError(StoredMessage("redmine.release-invalid", name))
+        }
+        guard parts[0].lowercased() == selected.sha256,
+              recorded == nil || recorded == selected,
+              selected.version != RedmineRelease.version || selected == .legacy else {
+            throw LocalWebError(StoredMessage("redmine.release-checksum-mismatch", selected.version))
+        }
+        return selected
+    }
+
+    private func metadata(_ name: String, limit: UInt64, in work: URL, termination: RedmineTermination) throws -> String {
+        let file = work.appending(path: name)
+        defer { try? removeIfPresent(file) }
+        do {
+            try fetch(RedmineDistribution.base.appending(path: name), file, limit, 25, { termination.requested })
+        } catch {
+            throw LocalWebError(StoredMessage("redmine.release-fetch-failed", name))
+        }
+        guard (try? RedmineArchive.regularSize(file, limit: limit)) != nil,
+              let text = try? String(contentsOf: file, encoding: .utf8) else {
+            throw LocalWebError(StoredMessage("redmine.release-invalid", name))
+        }
+        return text
+    }
+
+    func extract(_ distribution: RedmineDistribution, archive: URL?, in work: URL,
+                 termination: RedmineTermination, progress: (String) -> Void) throws -> URL {
+        progress(coreText("redmine.install-download"))
+        let tarball = work.appending(path: distribution.archive)
+        if let archive {
+            try fs.copyItem(at: archive, to: tarball)
+        } else {
+            do {
+                try fetch(distribution.archiveURL, tarball,
+                          256 * 1024 * 1024, 300, { termination.requested })
+            } catch { throw LocalWebError(StoredMessage("redmine.download-failed")) }
+        }
+        guard try fileDigest(tarball).sha256 == distribution.sha256 else {
+            throw LocalWebError(StoredMessage("redmine.download-checksum-mismatch"))
+        }
+        progress(coreText("redmine.install-extract"))
+        let result = command(URL(fileURLWithPath: "/usr/bin/tar"), ["-xzf", tarball.path, "-C", work.path], timeout: 120,
+                             cancelled: { termination.requested })
+        guard result.ok else { throw LocalWebError(StoredMessage("redmine.extraction-failed")) }
+        let app = work.appending(path: "redmine-\(distribution.version)")
+        try requireRealDirectory(app)
+        return app
+    }
+}
+
+extension RedmineSoftware {
+    func checkRubyRequirement(in verifiedApp: URL) throws {
+        let script = #"""
+            require "bundler"
+            definition = Bundler::Dsl.evaluate(ARGV.fetch(0), nil, {})
+            requirement = definition.ruby_version
+            exit 0 unless requirement
+            actual = Bundler::RubyVersion.system
+            if requirement.diff(actual)
+              puts requirement.to_s
+              puts actual.to_s
+              exit 10
+            end
+            """#
+        let result = command(ruby, ["-e", script, verifiedApp.appending(path: "Gemfile").path],
+                             timeout: 15, captureErrors: false, workingDirectory: verifiedApp)
+        if result.ok { return }
+        let lines = result.text.split(whereSeparator: \.isNewline).map(String.init)
+        if result.code == 10, lines.count == 2 {
+            throw LocalWebError(StoredMessage("redmine.ruby-version-mismatch", lines[0], lines[1]))
+        }
+        throw LocalWebError(StoredMessage("redmine.ruby-requirement-invalid"))
+    }
+}

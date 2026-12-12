@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Local Redmine Server のヘルプ</title>
+<style>
+:root { color-scheme: light dark; }
+body { font: 15px/1.6 -apple-system, sans-serif; max-width: 48rem; padding: 0 1rem; margin: 1.5rem auto; }
+h1, h2 { line-height: 1.3; }
+nav { display: flex; flex-wrap: wrap; gap: .35rem 1rem; }
+code { overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<h1>Local Redmine Server のヘルプ</h1>
+<nav>
+<a href="#start">初回設定</a>
+<a href="#sites">サイト</a>
+<a href="#backup">保存と復元</a>
+<a href="#migration">移行</a>
+<a href="#lan">LAN 公開</a>
+<a href="#architecture">保存場所</a>
+<a href="#cli">CLI とガイド</a>
+</nav>
+<section id="start">
+<h2>初回設定</h2>
+<p>専用の「データ保存フォルダ」を選び、「必要なソフトを確認…」を開きます。Apache（mod_proxy_http）、MariaDB 11.8、Ruby 4.0.4 以降と Bundler が必要です。</p>
+</section>
+<section id="sites">
+<h2>サイト</h2>
+<p>「サイトを追加…」で、初期データの言語を指定してサイトを作成します。対象サイトを選ぶと、起動・停止、サイトを開く操作、「サービスログ」の確認ができます。「この Mac で登録を解除」を使うと、データを保持したままこの Mac の登録を解除できます。</p>
+<p>新規サイトには redmine.org の公式リリース一覧から最新安定版を選んで導入します。安定版は数字 3 要素の版で、各要素を数値で比較し、プレリリースと開発版を除外します。一覧、版ごとの SHA-256 ファイル、配布物が一致する必要があります。<code>--archive</code> でローカルの配布物を渡す場合も公式情報と通信が必要です。公式情報と配布物は HTTPS の <code>www.redmine.org</code>、gem は既存の Bundler の取得先（標準では <code>rubygems.org</code>）から取得します。</p>
+<p>選んだ版は進行表示と CLI に、導入済みの版はサイト詳細に表示します。通信、公式情報の形式、SHA-256、Ruby 条件、必要なソフト、Bundler の失敗時は理由を表示して作成を中止し、作りかけのサイトを残しません。版と SHA-256 の記録前に中断した場合は、再開時にその時点の最新安定版を選び直して表示します。記録後は記録した版を使います。既存サイトは自動更新されず、起動・停止で版は変わりません。</p>
+</section>
+<section id="backup">
+<h2>保存と復元</h2>
+<p>サイト情報と世代・サイト全体のバックアップには Redmine の版と配布物の SHA-256 を記録します。同じ Mac・別の Mac の復元には記録された版を使います。1.0.0 では公式 7.0.4 配布物を使った復元を実機で確認しました。それ以外の版は実機で確認していません。SHA-256 の記録がない以前の 7.0.4 のバックアップも復元できます。ほかの版では、その版の公式配布物を取得して公式と記録済みの両方の SHA-256 で照合するため通信が必要です。同じサイトへのサイト全体の復元では、版によらず <code>config/settings.yml</code> などのカスタマイズも復元します。</p>
+<p>「保存と復元」の「今すぐバックアップ」は、稼働中でも停止中でも使えます。「保存先を開く」で現在の保存先を表示できます。復元には検証済みの世代を選びます。DB 復号鍵が必要な世代では、元の鍵を選ぶか、鍵なしで続けることを明示的に確認します。</p><p>定期バックアップは、アプリの起動中に稼働中のサイトを対象として実行されます。初期間隔は 24 時間です。保持世代数は既定で 7、サイトごとに変更できます。既存の設定値は引き継がれます。保存・検証・発行が成功したあとに整理します。</p><p id="quit-behavior">アプリの終了時には稼働中のサイトを保存し、運転は続きます。停止中のサイトは終了時の保存対象外です。サービスを止めるには対象サイトの <strong>Redmine「&lt;サイト名&gt;」を停止</strong> ボタンを使います。</p>
+</section>
+<section id="migration">
+<h2>移行</h2>
+<p>「サイトを追加…」→「バックアップから取り込む」で Local Web Stack 1.1.0 の保存世代または Hyper-V の書き出しを取り込めます。これらの取り込みでは移行先のサイトに Redmine 7.0.4 を導入し、移行元の互換性を検査します。対応外の SQL は再生前に拒否します。対応形式と鍵の扱いはリポジトリの移行ガイドとバックアップガイドを参照してください。</p>
+</section>
+<section id="lan">
+<h2>LAN 公開</h2>
+<p>サイト詳細の「LAN 公開」で有効にして設定を保存し、再起動してから表示された URL を別の端末で開きます。保存済みの設定で LAN 公開が有効で、起動時に初期管理者パスワードが未変更、または変更を確認できない場合は、この Mac でのみ稼働します。LAN 公開は HTTP を使います。ポートの自動割り当て範囲は 39200–39999 です。</p>
+</section>
+<section id="architecture">
+<h2>保存場所</h2>
+<p>データ保存フォルダには登録情報と <code>redmine-backups/&lt;サイト ID&gt;/</code> の共有世代を保持します。旧保存先 <code>db-dumps/.redmine/</code> の世代も復元できます。ローカル環境フォルダには、この Mac の稼働 DB、ソケット、実行時ファイル、ログを保持します。同期ストレージの外に置きます。</p>
+</section>
+<section id="cli">
+<h2>CLI とガイド</h2>
+<p>同梱 CLI は <code>Contents/MacOS/localredmine</code> にあります。コマンドは <code>localredmine --help</code> で確認できます。サイトの状態は <code>localredmine redmine status --site &lt;ID&gt; --json</code> で表示できます。Local Redmine Server の GitHub リポジトリの README から、初回セットアップ、LAN、バックアップ、移行、開発のガイドを参照できます。</p>
+</section>
+</body>
+</html>
