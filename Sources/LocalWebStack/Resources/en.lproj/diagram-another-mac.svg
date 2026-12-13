@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 704 352" width="100%" lang="en">
+  <title>Move a site to another Mac</title>
+  <desc>Stop Redmine and use Back Up Now. Copy the whole Data Folder by external drive or optional sync, then restore on the destination Mac. Each Mac keeps its own Local Environment Folder and live database.</desc>
+  <style>
+    text { font: 16px -apple-system, system-ui, sans-serif; fill: #192e43; text-anchor: middle }
+    .heading { font-size: 18px; font-weight: 700 }
+    rect { fill: #ecf4ff; stroke: #47729f; stroke-width: 1.5 }
+    .accent { fill: #e3f7ef; stroke: #227561 }
+    .note { fill: #fff4df; stroke: #9a6319 }
+    path { fill: none; stroke: #426180; stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #f2f7ff }
+      rect { fill: #1b334e; stroke: #8ebce9 }
+      .accent { fill: #143e39; stroke: #74d9be }
+      .note { fill: #45321c; stroke: #efbc73 }
+      path { stroke: #b2cde7 }
+    }
+  </style>
+
+  <rect x="6" y="6" width="178" height="228" rx="12"/>
+  <text class="heading" x="95" y="34">Source Mac</text>
+  <text x="95" y="66">Stop Redmine</text>
+  <path d="M95 77V94m-6-7 6 7 6-7"/>
+  <text class="heading" x="95" y="120">Back Up Now</text>
+  <text x="95" y="155">Check the saved</text>
+  <text x="95" y="177">backup files</text>
+  <text x="95" y="213">Leave it stopped</text>
+  <path d="M184 114H212m-8-6 8 6-8 6"/>
+
+  <rect class="accent" x="216" y="6" width="238" height="228" rx="12"/>
+  <text class="heading" x="335" y="34">Data Folder</text>
+  <text x="335" y="60">sites.json</text>
+  <text x="335" y="83">redmine-backups/&lt;site ID&gt;/</text>
+  <text class="heading" x="335" y="120">Copy all files</text>
+  <rect class="accent" x="227" y="132" width="216" height="33" rx="8"/>
+  <text x="335" y="154">External drive</text>
+  <text x="335" y="183">or</text>
+  <rect class="accent" x="227" y="191" width="216" height="33" rx="8"/>
+  <text x="335" y="213">Sync service (optional)</text>
+  <path d="M454 114H482m-8-6 8 6-8 6"/>
+
+  <rect x="486" y="6" width="212" height="228" rx="12"/>
+  <text class="heading" x="592" y="34">Destination Mac</text>
+  <text x="592" y="60">Install the app and</text>
+  <text x="592" y="81">required software</text>
+  <text x="592" y="107">Choose that Data Folder</text>
+  <text x="592" y="129">Reload</text>
+  <text class="heading" x="592" y="156">Restore on this Mac</text>
+  <text x="592" y="181">Watch progress</text>
+  <text x="592" y="213">Start → Check the site</text>
+
+  <path d="M95 234V254M592 234V254"/>
+  <rect class="note" x="6" y="254" width="238" height="92" rx="12"/>
+  <rect class="note" x="460" y="254" width="238" height="92" rx="12"/>
+  <text class="heading" x="125" y="280">Local Environment Folder</text>
+  <text x="125" y="306">Live database</text>
+  <text x="125" y="330">Stays on the source Mac</text>
+  <path stroke-dasharray="7 6" d="M244 310H337M367 310H460"/>
+  <path d="M343 301L361 319M361 301L343 319"/>
+  <text class="heading" x="352" y="288">Not shared</text>
+  <text class="heading" x="579" y="280">Local Environment Folder</text>
+  <text x="579" y="306">Live database</text>
+  <text x="579" y="330">Restored on this Mac</text>
+</svg>

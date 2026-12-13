@@ -2,27 +2,88 @@
 
 [日本語](../ja/backup.md) · [README](../../README.md)
 
+A generation is a saved point in the site’s history. It includes a database export, attachments, selected settings and metadata. Restrict access to backups because they contain issue data and attachments. See [what gets saved and rebuilt](architecture.md).
+
+![From saving a generation to checking, restoring and opening the site](../../Sources/LocalWebStack/Resources/en.lproj/diagram-backup-restore.svg)
+
 ## Manual, periodic, and quit backups
 
-- **Manual.** In the site’s **Save and restore** section, choose **Back Up Now**. A stopped site can be backed up with a temporary database process while its web port remains closed. Stopping the site leaves backups to these separate operations.
-- **Periodic.** In **Settings → Periodic Backups**, check **Backup interval**. New setups start with periodic backups enabled at 24 hours. Existing settings carry forward. The first backup is due at least one minute after opening the app and after the interval since the last success has elapsed. Only running sites are eligible, and the timer ends when the GUI exits. **Save and restore** shows the last success, next scheduled backup, and any failure.
-- **Quit.** Closing the window or choosing **Quit Local Redmine Server** backs up running sites and leaves them running. Stopped sites are skipped. The report shows save and publication results and gives retry, cancel, or quit-without-saving options on failure.
-
-A running site may briefly stop responding while its data is captured, including when the app ultimately reuses a verified generation. The interruption depends on the dataset and machine load. Publication can continue after the web service resumes.
+- **Manual**. In **Save and restore**, click **Back Up Now** before a change you may want to undo. A stopped site can use a temporary database process. A running site may briefly stop responding. Unchanged data may reuse a verified generation.
+- **Periodic**. In **Settings → Periodic Backups**, choose **Backup interval** (30 minutes or 1, 3, 6, 12 or 24 hours). New setups start enabled at 24 hours. The app must be open for at least a minute and the interval since the last success must have passed. Check the last result and next backup in **Save and restore**.
+- **On quit**. Closing the window or choosing **Quit Local Redmine Server** triggers a separate backup even with periodic backups off. Both automatic modes cover running regular sites only. They skip stopped sites, database-only operation and test sites. If saving fails on quit, retry or cancel quitting to investigate before leaving without a backup.
 
 ## Keep generations and open the destination
 
+**Open Backup Folder** opens `redmine-backups/<site ID>/` in Finder. Publication means the app has written the generation to the Data Folder. A pending local save is still on this Mac. **Change…** under **Periodic Backups** selects the Data Folder for registrations and backups together. There is no separate destination picker for a single site.
+
+**Generations to keep** overrides the default of 7 for a site (range 1–30). After a successful save, verification and publication, cleanup removes the oldest eligible archives in the Data Folder first. Changing the number alone deletes nothing. The latest generation in each branch, the restore source and pending saves are protected, so more may remain.
+
 ![Save and restore showing the retention stepper, Open Backup Folder, and Choose a generation to restore](../screenshots/backup-en.png)
 
-Set **Generations to keep** in the site’s **Save and restore** section, or **Generations to keep (default)** under **Settings → Periodic Backups**. The range is 1–30. A site’s setting takes precedence, and the built-in default is 7. Existing settings carry forward. You can inspect a site’s effective value with `localredmine backup schedule show --site <id>`.
+Set the default in **Settings → Periodic Backups → Generations to keep (default)**. Check the effective value with `localredmine backup schedule show --site <id>`.
 
-Cleanup runs after data has been saved, verified, and published successfully. Changing the setting alone leaves the generations in place. Protected generations, including branch tips and the current restore source, can keep the count above the setting.
+Verified older generations in `db-dumps/.redmine/<site ID>/` remain available as **Legacy backup folder** and are outside retention cleanup. When both locations contain the same generation, the current destination takes precedence.
 
-New shared archives and their receipts are stored in `redmine-backups/<site ID>/` in the Data Folder. **Open Backup Folder** opens it in Finder and creates the folder when needed. Verified older generations in `db-dumps/.redmine/<site ID>/` remain available as **Legacy backup folder** and are outside retention cleanup. When both locations contain the same generation, the current destination takes precedence.
+## Restore on the same Mac
+
+Restore uses the Redmine version and distribution SHA-256 checksum recorded at backup time. For older 7.0.4 generations without a recorded checksum the app uses its known value. Other versions require internet access for official verification. Even 7.0.4 may need downloads for the distribution and gems.
+
+### Before you confirm
+
+1. Finish editing and back up any changes you want to keep. Restore replaces the selected site’s local database and attachments with the saved versions. Later edits will be absent. The app retains the previous data locally for recovery and disables LAN access on the restored site.
+2. Allow free space for the archive copy, unpacked files, rebuilt site and previous data. Have internet access for release checks and downloads. If required, select the original key for encrypted database values with **Choose database cipher key file**. Continuing without it can make encrypted values such as two-factor authentication data unusable.
+3. Select the site. In **Save and restore → Choose a generation to restore**, compare the date, ID and source Mac if shown. Click **Restore** beside a verified generation stored locally or in the Data Folder. On a Mac without the site installed, choose **Restore on this Mac** for the intended history instead. Check the destination and confirm.
+
+Choose a generation in the app. You do not need to open either file. In this Data Folder example, the same generation ID (a UUID) names both the receipt with verification information and the compressed archive.
+
+~~~
+Data Folder/
+  sites.json
+  redmine-backups/
+    <site ID>/
+      <generation ID>.json
+      <generation ID>.redmine.tar.gz
+~~~
+
+### Read the progress display
+
+In **Restoring Redmine**, look for the running step. The list distinguishes completed, running, pending and failed steps. Only applicable steps appear.
+
+**Step N of M** shows the current step and the planned count. The overall bar counts finished steps. The plan depends on the site and can change as the app checks it. Steps take different lengths of time. A step bar shows a fraction only when the total is known, such as bytes, attachment records or components. Otherwise it shows no percentage. Elapsed times for the restore and current step cannot tell you how much remains or prove that work is advancing.
+
+1. **Preparing the restore → Checking the backup file → Unpacking the backup → Checking the data**. The app checks a copy against the saved SHA-256 checksum, a value that detects changes. It then checks the files, database export and recorded version.
+2. **Preparing Redmine → Restoring the database → Verifying the restored data**. Downloads, installing gems, loading the database and checking many attachments can take time. Watch the current task and any measured counts.
+3. **Placing the restored site** applies to a new destination. For a replacement you may see **Stopping Redmine → Switching to the restored data**. Only a site that was serving web pages before replacement goes through **Checking that Redmine responds → Starting Redmine**. **Cleaning up** removes temporary work files.
+
+**There is no cancel button.** Wait for completion. Keep the app open, leave the Mac on and do not edit the Data Folder.
+
+### Check the result
+
+After **Restore completed**, check the destination, generation and site status. A first restore leaves the site stopped. Click **Start** if stopped, then **Open Site** once it responds. Sign in, compare recent issues and open an attachment. Review settings before enabling LAN access again.
+
+On failure, open **Show Details** and note the failed step, reason and recovery status. A startup failure can happen after the data has switched. Do not assume the old data is active. If offered, use **Recover interrupted restore** in site details. Keep the recovery folder and check **Service logs** for startup errors.
+
+See [Troubleshooting](troubleshooting.md). The CLI’s full-site backup is a separate format. A full-site restore to the same site also restores customizations such as `config/settings.yml`.
+
+## Restore on another Mac
+
+Stop the source site, click **Back Up Now** and verify that the backup was published. Transfer the entire Data Folder. Follow [Move to another Mac](another-mac.md) to restore and resume there. See [Migration](migration.md) for older formats.
+
+## Generations that require a cipher key
+
+Choose **Choose database cipher key file** in the restore sheet if the generation requires its original DB cipher key. Use an owner-only regular file (mode `0600`, at most 4 KiB) containing the original key. When encrypted values exist, the app verifies that it can decrypt at least one supported value before switching databases. When there are none to compare, it reports that it could not verify the supplied key.
+
+Without the key, choose **Continue without a key** and confirm **Restore without a key?**. Review the reported number of encrypted values that will become unavailable. These can include authentication source passwords, repository passwords, and two-factor authentication data. The CLI equivalent is `localredmine redmine restore --site <id> --generation <uuid>` with `--cipher-key-file <file>` or `--without-cipher-key`.
+
+## SQL accepted for import and restore
+
+For saved generations and Hyper-V imports, the app checks SQL (database instructions) before replay. Supported dumps use standard InnoDB table definitions, literal inserts, and the expected table operations, session settings, and transaction order. The app rejects triggers, procedures, functions, events, views, definers, account or privilege changes, global settings, cross-schema names, file import or export, client commands, and executable comments outside the supported dump format. Diagnostics identify the statement type and line. Saved generations require a MariaDB client with `--sandbox` for replay.
+
+Backups reject unsupported DB objects and preserve earlier verified generations when a save fails. The current dump skips triggers and excludes routines and events. See the [Hyper-V requirements](migration.md#hyper-v-export) for its source-schema header.
 
 ## Try a patch update on a test site
 
-**Local Redmine Server 1.1.0 does not update the live site.** A trial lets you check a patch on a separate copy. To upgrade the live site, follow the [official Redmine upgrade procedure](https://www.redmine.org/projects/redmine/wiki/RedmineUpgrade) yourself or wait for an app release that supports it.
+**Local Redmine Server 1.1.0 does not update the live site.** A trial lets you check a patch on a separate copy. To upgrade the live site, follow the [official Redmine upgrade procedure](https://www.redmine.org/projects/redmine/wiki/RedmineUpgrade) yourself.
 
 ### Choose a backup and start
 
@@ -41,7 +102,7 @@ New shared archives and their receipts are stored in `redmine-backups/<site ID>/
 
 ### What happens during the trial
 
-The app locks other management operations during the trial. Running sites keep serving requests. The source site and selected backup stay unchanged. The test site has a separate ID (usually `<id>-trial`, shortened or numbered if needed), database, DB user, attachment folder and ports. LAN access, periodic backups and quit backups are disabled for test sites. They do not contribute to shared backup history.
+The app locks other management operations during the trial. Running sites keep serving requests. The source site and selected backup stay unchanged. The test site has a separate ID (usually `<id>-trial`, shortened or numbered if needed), database, DB user, attachment folder and ports. LAN access, periodic backups and quit backups are disabled for test sites. They do not add generations to the backup history in the Data Folder.
 
 Site details show the following stages.
 
@@ -74,29 +135,3 @@ localredmine site remove --id <test-id>
 ```
 
 The optional `--archive` supplies the distribution for the version recorded in the backup. The app downloads the candidate separately. Use `--gem-cache` for a local gem cache.
-
-## Restore on the same Mac
-
-Site information, generation backups, and full-site backups record the Redmine version and distribution SHA-256. Restores on the same or another Mac use the version recorded in the backup, not the latest release. In version 1.0.0, restores using an official distribution were verified on a real system with 7.0.4; other versions were not verified on a real system. Older 7.0.4 backups without a recorded SHA-256 can also be restored. For other versions, restore downloads that version's official distribution and verifies it against both the official SHA-256 and the recorded SHA-256, so an internet connection is required. A full-site restore to the same site also restores customizations such as `config/settings.yml`, regardless of version.
-
-In **Save and restore → Choose a generation to restore**, choose a verified local or shared generation and click **Restore**. Before replacing a site, review the confirmation. The app keeps the current database, attachments, secrets, and application in a local recovery folder and reports its location. LAN access is disabled on the restored site. If an interruption leaves a pending operation, use the recovery action in the site details.
-
-## Restore on another Mac
-
-1. Stop the site on the source Mac, then choose **Save to the Shared Folder** in **Save and restore**.
-2. Check the save result and let the sync client finish uploading the archive and receipt. Check that both files have downloaded on the receiving Mac.
-3. Select the same Data Folder and site on the receiving Mac. Click **Reload**, select the verified generation, and choose **Restore on this Mac**. Start the site and check the data before using it. Continue using the site on the receiving Mac after the handoff.
-
-To import into a new registration from another format, see [Migration](migration.md).
-
-## Generations that require a cipher key
-
-Choose **Choose database cipher key file** in the restore sheet if the generation requires its original DB cipher key. Use an owner-only regular file (mode `0600`, at most 4 KiB) containing the original key. When encrypted values exist, the app verifies that it can decrypt at least one supported value before switching databases. When there are none to compare, it reports that it could not verify the supplied key.
-
-Without the key, choose **Continue without a key** and confirm **Restore without a key?**. Review the reported number of encrypted values that will become unavailable. These can include authentication source passwords, repository passwords, and two-factor authentication data. The CLI equivalent is `localredmine redmine restore --site <id> --generation <uuid>` with `--cipher-key-file <file>` or `--without-cipher-key`.
-
-## SQL accepted for import and restore
-
-The app checks SQL before replay. Supported dumps use standard InnoDB table definitions, literal inserts, and the expected table operations, session settings, and transaction order. The app rejects triggers, procedures, functions, events, views, definers, account or privilege changes, global settings, cross-schema names, file import or export, client commands, and executable comments outside the supported dump format. Diagnostics identify the statement type and line. Saved generations require a MariaDB client with `--sandbox` for replay.
-
-Backups reject unsupported DB objects and preserve earlier verified generations when a save fails. The current dump skips triggers and excludes routines and events. See the [Hyper-V requirements](migration.md#hyper-v-export) for its source-schema header.

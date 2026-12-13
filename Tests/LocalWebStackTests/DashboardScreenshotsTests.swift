@@ -7,6 +7,11 @@ import XCTest
 @testable import LocalRedmineServer
 
 final class DashboardScreenshotsTests: XCTestCase {
+    private let helpDiagrams = [
+        ("architecture", "architecture"), ("backup", "data-and-backup"),
+        ("restore", "backup-restore"), ("another-mac", "another-mac"), ("lan", "lan-access")
+    ]
+
     @MainActor
     func testHelpDocumentIsBundled() throws {
         var referenceIDs: Set<String>?
@@ -21,6 +26,12 @@ final class DashboardScreenshotsTests: XCTestCase {
                 let ids = html.matches(of: /\bid="([^"]+)"/).map { String($0.1) }
                 let links = html.matches(of: /\bhref="#([^"]+)"/).map { String($0.1) }
                 let anchors = Set(ids)
+                let images = html.matches(of: /<img src="([^"]+)"/).map { String($0.1) }
+                XCTAssertEqual(images, helpDiagrams.map { "diagram-\($0.1).svg" })
+                for image in images {
+                    let url = document.deletingLastPathComponent().appending(path: image)
+                    XCTAssertTrue(FileManager.default.isReadableFile(atPath: url.path), image)
+                }
                 XCTAssertEqual(anchors.count, ids.count)
                 XCTAssertTrue(Set(links).isSubset(of: anchors))
                 if let referenceIDs { XCTAssertEqual(anchors, referenceIDs) }
@@ -441,17 +452,42 @@ final class DashboardScreenshotsTests: XCTestCase {
         }
         XCTAssertEqual(webView.title, title)
         let helpSections = try await webView.evaluateJavaScript("""
-            ['sites', 'lan', 'architecture', 'cli'].every(id =>
+            ['about', 'start', 'sites', 'architecture', 'backup', 'restore', 'another-mac',
+             'lan', 'troubleshooting', 'updates', 'migration', 'cli'].every(id =>
                 document.getElementById(id) && document.querySelector('nav a[href="#' + id + '"]'))
             """)
         XCTAssertEqual(helpSections as? Bool, true)
         let dark = try await webView.evaluateJavaScript("matchMedia('(prefers-color-scheme: dark)').matches")
         XCTAssertEqual(dark as? Bool, appearance == .darkAqua)
-        try await webView.evaluateJavaScript("document.querySelector('a[href=\"#architecture\"]').click(); undefined")
-        while webView.url?.fragment != "architecture", ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
+        let loaded = try await webView.evaluateJavaScript("""
+            document.images.length === \(helpDiagrams.count) &&
+            Array.from(document.images).every(img => img.complete && img.naturalWidth > 0)
+            """)
+        XCTAssertEqual(loaded as? Bool, true)
+        try await saveHelpSnapshot(webView, to: output)
+        for (anchor, name) in helpDiagrams {
+            try await webView.evaluateJavaScript("document.querySelector('nav a[href=\"#\(anchor)\"]').click(); undefined")
+            let until = ContinuousClock.now + .seconds(5)
+            while webView.url?.fragment != anchor, ContinuousClock.now < until {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(webView.url?.fragment, anchor)
+            let visible = try await webView.evaluateJavaScript("""
+                (() => {
+                    const img = document.querySelector('#\(anchor) img[src="diagram-\(name).svg"]');
+                    const r = img.getBoundingClientRect();
+                    return r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth;
+                })()
+                """)
+            XCTAssertEqual(visible as? Bool, true, name)
+            let mode = appearance == .darkAqua ? "dark" : "light"
+            let url = output.deletingLastPathComponent().appending(path: "help-\(name)-\(mode).png")
+            try await saveHelpSnapshot(webView, to: url)
         }
-        XCTAssertEqual(webView.url?.fragment, "architecture")
+    }
+
+    @MainActor
+    private func saveHelpSnapshot(_ webView: WKWebView, to output: URL) async throws {
         let snapshot = try await webView.takeSnapshot(configuration: nil)
         let tiff = try XCTUnwrap(snapshot.tiffRepresentation)
         let bitmap = try XCTUnwrap(NSBitmapImageRep(data: tiff))

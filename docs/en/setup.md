@@ -39,28 +39,28 @@ At startup, the app checks the installed Ruby and Bundler, then uses them to lau
 
 ![First launch with the Choose Data Folder… button in the middle of the dashboard](../screenshots/first-launch-en.png)
 
-Click **Choose Data Folder…** in the dashboard and pick a dedicated folder. The app initializes an empty folder and stores site registrations and shared backups there. For use on one Mac, a local folder is sufficient. For a handoff via synced storage, see [Restore on another Mac](backup.md#restore-on-another-mac).
+Click **Choose Data Folder…** in the dashboard and pick a dedicated folder. The app initializes an empty folder and stores site registrations and backups there. For use on one Mac, a local folder is sufficient. See [where data lives](architecture.md) and [how to move to another Mac](another-mac.md).
 
-The **Local Environment Folder** holds this Mac’s live databases, logs, sockets, and runtime configuration. It defaults to `~/Documents/LocalRedmine`. Keep it outside synced storage and separate from the data folder. To change it, use **Settings → Choose Local Environment Folder…**. Stop services and reopen the app to apply the pending switch.
+The **Local Environment Folder** holds this Mac’s live databases, logs, sockets, and runtime configuration. It defaults to `~/Documents/LocalRedmine`. Keep it outside synced storage and separate from the Data Folder. To change it, use **Settings → Choose Local Environment Folder…**. Stop services and reopen the app to apply the pending switch.
 
 ## Create and run a site
 
 ![Add Redmine site sheet with Create New selected, plus the Site ID and Display Name fields](../screenshots/add-site-en.png)
 
-1. Click **Add Site…**, enter a site ID and display name, and choose the initial data language.
+1. Click **Add Site… → Create New**, enter a site ID and the language code for the initial data. The display name is optional.
 2. Click **Create**. The details show the download, verification, installation, and HTTP check. If a stage fails, review the reason and choose **Retry**.
-3. Use the site’s **Start** button if stopped, then click **Open Site**. Sign in as the initial administrator `admin` and change the initial password.
+3. Use the site’s **Start** button if stopped, then click **Open Site**. Sign in as the initial administrator and change the initial password.
 4. To stop the site, use its **Stop Redmine “&lt;site name&gt;”** button. Back up first if you want to save the latest changes. See [Backup and restore](backup.md) and [LAN access](lan.md).
 
 ### Check for Redmine updates
 
-Select an installed site and click **Check for Updates** in its details or run `localredmine redmine check-updates --site tracker` with your site ID. The result shows the installed version and the newest available patch in the same major.minor series, or reports that the series has no update. The check verifies a candidate against the official release list and its SHA-256 file. It only fetches metadata and leaves the site as it was. Prereleases are ignored. Version 1.1.0 supports the 7.0 series. The list of supported series may change in future releases. Newer, unverified series are listed separately and are unavailable through the app.
+Select an installed site and click **Check for Updates** in its details or run `localredmine redmine check-updates --site tracker` with your site ID. The result shows the installed version and the newest available patch in the same major.minor series, or reports that the series has no update. The check verifies a candidate against the official release list and its SHA-256 file. It only fetches metadata and leaves the site as it was. Prereleases are ignored. Version 1.1.0 supports the 7.0 series. Newer, unverified series are listed separately and are unavailable through the app.
 
 ![Sample Tracker site details with Check for Updates and no newer Redmine 7.0 patch](../screenshots/update-check-en.png)
 
 Repeat the check for each site. If a patch is available, you can [try it on a test site](backup.md#try-a-patch-update-on-a-test-site) without changing the live site.
 
-To try an upgrade across series, such as 7.0 to 7.1 or 8.0, make a copy of the site data and follow the [official Redmine upgrade procedure](https://www.redmine.org/projects/redmine/wiki/RedmineUpgrade) in a separate environment. A later app release can add support for a new series after Redmine releases it and the app's maintainers verify it.
+To try an upgrade across series, such as 7.0 to 7.1 or 8.0, make a copy of the site data and follow the [official Redmine upgrade procedure](https://www.redmine.org/projects/redmine/wiki/RedmineUpgrade) in a separate environment.
 
 ### Keep a site running
 
@@ -70,15 +70,15 @@ While stopped, a site can register a LaunchAgent for your login session. It can 
 
 ### Logs and troubleshooting
 
-**Service logs** shows recent supervisor, Apache, Puma, and MariaDB logs. Files are under `redmine/<site ID>/logs/` in the local environment. Use **Check Required Software…** if installation fails. If startup reports a busy port, check which service owns it. If a socket path is too long, use a shorter local environment path. For LAN-only connection issues, see [Firewall and connection checks](lan.md#firewall-and-connection-checks). Use **Help** for the bundled guide or macOS Language & Region settings to choose the app’s English or Japanese localization.
+See [Troubleshooting](troubleshooting.md) for log locations and checks by symptom. Open **Help** for the built-in guide. Choose English or Japanese in macOS Language & Region settings.
 
 ### Unregister on this Mac
 
-Select **Unregister on this Mac** in the site details. This stops the services and removes automatic startup on this Mac. If LaunchDaemon removal requires administrator action, run the commands shown and retry. The shared registration, local data, and saved generations are retained. To use the site again, reattach the retained data or [restore a generation](backup.md#restore-on-the-same-mac).
+Select **Unregister on this Mac** in the site details. This stops the services and removes automatic startup on this Mac. If LaunchDaemon removal requires administrator action, run the commands shown and retry. The site registration in the Data Folder, local data, and saved generations are retained. To use the site again, reattach the retained data or [restore a generation](backup.md#restore-on-the-same-mac).
 
 ### Replace the app
 
-Save a backup and stop the affected sites before replacing the app in Applications. Keep both data and local environment folders. Reopen the new copy and check its version and the selected folders before starting your sites.
+Save a backup and stop the affected sites before replacing the app in Applications. Keep the Data Folder and the Local Environment Folder. Reopen the new copy and check its version and the selected folders before starting your sites.
 
 ## CLI
 
@@ -91,4 +91,4 @@ localredmine redmine check-updates --site tracker
 localredmine redmine logs --site tracker
 ```
 
-Use `--home <directory>` before the command or set `LOCALREDMINE_HOME` to select a separate local environment. `init --shared-root <directory>` selects its data folder. For an isolated GUI instance, use `open -n --env LOCALREDMINE_HOME=/path/to/local-runtime "/path/to/Local Redmine Server.app"`.
+Use `--home <directory>` before the command or set `LOCALREDMINE_HOME` to select a separate Local Environment Folder. `init --shared-root <directory>` selects its Data Folder. For an isolated GUI instance, use `open -n --env LOCALREDMINE_HOME=/path/to/local-runtime "/path/to/Local Redmine Server.app"`.

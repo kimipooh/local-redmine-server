@@ -20,7 +20,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s Tests/ReleaseScriptsTe
 
 Swift のサービス試験はローカルソケットを使うため、短い一時パスを選びます。Python 試験は Release 実行ファイルを検査するため、Release ビルドと同じルートで実行します。`LOCALREDMINE_SCREENSHOTS_DIR` に書き込み可能な出力先を指定すると、Swift の描画試験で英日 GUI とヘルプを描画し、ヘルプはダーク外観も確認します。
 
-GUI の統合試験では、試験用アプリ、空のデータ保存フォルダ、短いローカル環境パスを用意します。`open -n --env LOCALREDMINE_HOME=<環境> --env LOCALREDMINE_PREFERENCES_FILE=<設定> <アプリ>` で起動し、空いているポートを使います。Redmine の統合試験は [CLI とフォルダ](setup.md#cli) と `scripts/verify-redmine.sh` を参照してください。公式の Redmine アーカイブと gem を使い、対応する操作では `--archive` と `--gem-cache` で互換性のある手元の入力も指定できます。
+GUI の統合試験では、試験用アプリ、空のデータ保存フォルダ、パスの短いローカル環境フォルダを用意します。`open -n --env LOCALREDMINE_HOME=<環境> --env LOCALREDMINE_PREFERENCES_FILE=<設定> <アプリ>` で起動し、空いているポートを使います。Redmine の統合試験は [CLI とフォルダ](setup.md#cli) と `scripts/verify-redmine.sh` を参照してください。公式の Redmine アーカイブと gem を使い、対応する操作では `--archive` と `--gem-cache` で互換性のある手元の入力も指定できます。
 
 ### Redmine の更新試行を検証する
 
@@ -50,7 +50,7 @@ stable の成果物には ad-hoc 署名を付けます。検証スクリプト�
 
 ## 公開候補の書き出し
 
-ソースのルートで実行します。未作成のパスを、同期ストレージやデータ保存フォルダの外に指定します。任意のデータ保存・同期ルートを除外するには `LOCALREDMINE_SHARED_ROOT` または `LOCALREDMINE_SYNC_ROOT` を設定します。
+ソースのルートで実行します。未作成のパスを、同期ストレージやデータ保存フォルダの外に指定します。任意のデータ保存フォルダや同期ルートを除外するには `LOCALREDMINE_SHARED_ROOT` または `LOCALREDMINE_SYNC_ROOT` を設定します。
 
 ```sh
 scripts/export-public.sh /path/to/new-public-candidate

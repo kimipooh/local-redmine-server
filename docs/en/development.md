@@ -20,7 +20,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s Tests/ReleaseScriptsTe
 
 Swift service tests use local sockets and need a short temporary path. The Python suite inspects release binaries and must use the release build’s root. With a writable output directory in `LOCALREDMINE_SCREENSHOTS_DIR`, the Swift screenshot tests render both GUI languages and help, including the dark appearance of help.
 
-For GUI integration tests, use a disposable app, empty data folder, and short local runtime path. Launch with `open -n --env LOCALREDMINE_HOME=<runtime> --env LOCALREDMINE_PREFERENCES_FILE=<preferences> <app>`. Use unused ports. See [CLI and folders](setup.md#cli) and `scripts/verify-redmine.sh` for Redmine integration tests. Use the official Redmine archive and gems, or pass `--archive` and `--gem-cache` with compatible local inputs where supported.
+For GUI integration tests, use a disposable app, an empty Data Folder, and a short path for the Local Environment Folder. Launch with `open -n --env LOCALREDMINE_HOME=<runtime> --env LOCALREDMINE_PREFERENCES_FILE=<preferences> <app>`. Use unused ports. See [CLI and folders](setup.md#cli) and `scripts/verify-redmine.sh` for Redmine integration tests. Use the official Redmine archive and gems, or pass `--archive` and `--gem-cache` with compatible local inputs where supported.
 
 ### Verify a Redmine update trial
 
@@ -50,7 +50,7 @@ The stable package is ad-hoc signed. The verifier extracts it and checks app ide
 
 ## Export a public candidate
 
-Run the exporter from the source tree. Use a path that does not exist outside synced storage and all data folders. Set `LOCALREDMINE_SHARED_ROOT` or `LOCALREDMINE_SYNC_ROOT` for custom folders.
+Run the exporter from the source tree. Choose a new path outside synced storage and all Data Folders. Set `LOCALREDMINE_SHARED_ROOT` or `LOCALREDMINE_SYNC_ROOT` for custom folders.
 
 ```sh
 scripts/export-public.sh /path/to/new-public-candidate

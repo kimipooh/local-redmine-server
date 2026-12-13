@@ -1,10 +1,10 @@
-# Migrate Redmine
+# Import from Local Web Stack or Hyper-V
 
 [日本語](../ja/migration.md) · [README](../../README.md)
 
-Use **Add Site… → Import from backup** to create a new registration from either source below. Choose an unused site ID. To replace the data in an existing registration, use [Backup and restore](backup.md#restore-on-the-same-mac).
+Use **Add Site… → Import from backup** to create a new registration from either source below. Choose an unused site ID. To replace the data in an existing registration, use [Backup and restore](backup.md#restore-on-the-same-mac). For a transfer between two Macs using this app, see [Move to another Mac](another-mac.md).
 
-Imports from Local Web Stack 1.1.0 and Hyper-V install Redmine 7.0.4 on the destination site and accept only source data compatible with 7.0.4. Each section below lists what the import accepts and what was verified on a real system for 1.0.0.
+The verified migration procedure uses Redmine 7.0.4 on the destination and source data compatible with 7.0.4. Each section describes what was tested with version 1.0.0.
 
 ![Import from backup showing the backup format choices and the original database cipher key field](../screenshots/import-en.png)
 
@@ -29,6 +29,6 @@ The check accepts compatible MariaDB 11.x dumps, GNU tar, and Redmine 7.0.x data
 
 ## After import
 
-The app checks the local login page and registers the site stopped, with its own ports, DB credentials, and Rails secret. LAN access and automatic startup are off. Start the site and sign in with a migrated account. Review email, webhooks, and automatic repository fetching before re-enabling them. These integrations start disabled.
+Hyper-V import checks the local login page. A saved-generation import shows [restore progress](backup.md#read-the-progress-display) and skips the HTTP check. Both register a stopped site with its own ports, DB credentials and Rails secret. LAN access and automatic startup are off. Choose **Start**, then **Open Site** and sign in with a migrated account. Review email, webhooks and repository auto-fetch before enabling them.
 
 For an interrupted Hyper-V import, use **Unfinished imports** to retry the attempt or discard it. For CLI checks, run `localredmine redmine import --from <folder> --site <id> --check-only` or `localredmine redmine import-generation --from <archive> --site <id> --check-only`. The saved-generation command also accepts `--cipher-key-file <file>` or `--without-cipher-key`. Decryption is checked during the actual import.

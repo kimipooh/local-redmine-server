@@ -1,0 +1,22 @@
+# Move to another Mac
+
+[日本語](../ja/another-mac.md) · [README](../../README.md)
+
+![Stop and save, transfer the Data Folder, then restore and start on the receiving Mac](../../Sources/LocalWebStack/Resources/en.lproj/diagram-another-mac.svg)
+
+You are transferring backup files. Each Mac has its own running database. Changes made on both Macs create separate histories that the app cannot merge. For simultaneous use, connect to one site over the LAN.
+
+## On the source Mac
+
+1. Ask everyone to finish editing. Stop the site with **Stop Redmine “&lt;site name&gt;”**. End any database administration session.
+2. Choose **Save and restore → Back Up Now**. Check that the backup was published to the Data Folder. Use **Open Backup Folder** to check the receipt and archive for that generation. Leave the source site stopped.
+3. Copy the **entire Data Folder**, including `sites.json`, via an external drive, or use a sync service of your choice such as a cloud drive. Wait for upload and download to finish. Make sure both generation files are available locally. Never transfer or sync the Local Environment Folder.
+
+## On the destination Mac
+
+1. Install the app and required software. Check free space and have the original database cipher key ready if needed. Use a separate, unsynced Local Environment Folder.
+2. Use **Choose Data Folder…** to select the transferred folder containing `sites.json`. Click **Reload** and select the existing site. Do not create an empty site.
+3. Compare the date, ID and source Mac if shown. If the history has branches, check which branch has the intended changes. Choose **Restore on this Mac** beside its latest generation. Confirm and watch the restore steps.
+4. After completion, click **Start** and **Open Site**. Sign in with an account from the backup. Compare projects, issues, users, settings and last update times. Download and open an attachment. Resume work on this Mac only.
+
+[Install the app](setup.md) · [Restore and read progress](backup.md#restore-on-the-same-mac) · [Troubleshooting](troubleshooting.md) · [LAN access](lan.md)

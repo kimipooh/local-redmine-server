@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 348" width="100%" lang="ja">
+  <title>データの保存場所</title>
+  <desc>アプリは交換可能です。稼働データは Mac 内に置き、データ保存フォルダの世代からサイトを復元します。</desc>
+  <style>
+    text { font: 16px -apple-system, system-ui, sans-serif; fill: #192e43; text-anchor: middle }
+    .heading { font-size: 18px; font-weight: 700 }
+    rect { fill: #ecf4ff; stroke: #47729f; stroke-width: 1.5 }
+    .accent { fill: #e3f7ef; stroke: #227561 }
+    .note { fill: #fff4df; stroke: #9a6319 }
+    path { fill: none; stroke: #426180; stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #f2f7ff }
+      rect { fill: #1b334e; stroke: #8ebce9 }
+      .accent { fill: #143e39; stroke: #74d9be }
+      .note { fill: #45321c; stroke: #efbc73 }
+      path { stroke: #b2cde7 }
+    }
+  </style>
+  <rect x="6" y="5" width="668" height="44" rx="10"/>
+  <text class="heading" x="340" y="33">アプリ本体　交換可能・サイトのデータは含まない</text>
+  <rect x="6" y="68" width="270" height="152" rx="12"/>
+  <text class="heading" x="141" y="94">ローカル環境フォルダ</text>
+  <text x="141" y="118">~/Documents/LocalRedmine</text>
+  <text x="141" y="141">Redmine と Ruby の gem</text>
+  <text x="141" y="163">稼働中の MariaDB データ・添付</text>
+  <text x="141" y="185">設定・ログ</text>
+  <text class="heading" x="141" y="209">この Mac 専用・同期しない</text>
+  <text class="heading" x="340" y="135">バックアップ</text>
+  <path d="M276 148H400m-8-6 8 6-8 6"/>
+  <rect class="accent" x="404" y="68" width="270" height="152" rx="12"/>
+  <text class="heading" x="539" y="94">データ保存フォルダ</text>
+  <text x="539" y="118">sites.json</text>
+  <text x="539" y="141">redmine-backups/&lt;サイト ID&gt;/</text>
+  <text class="heading" x="539" y="165">世代バックアップ</text>
+  <text x="539" y="187">DB の書き出し・添付</text>
+  <text x="539" y="209">対象の設定・管理情報</text>
+  <path d="M539 220V260m-6-8 6 8 6-8"/>
+  <text class="heading" x="478" y="248">復元</text>
+  <path d="M141 264V224m-6 8 6-8 6 8"/>
+  <rect class="note" x="6" y="264" width="668" height="80" rx="12"/>
+  <text class="heading" x="340" y="288">この Mac に復元</text>
+  <text x="340" y="311">MariaDB のデータ領域を作り直し、サービス用の秘密情報を再生成</text>
+  <text x="340" y="333">記録された版の Redmine と gem は導入または再利用</text>
+</svg>

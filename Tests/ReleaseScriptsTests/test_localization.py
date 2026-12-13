@@ -30,6 +30,8 @@ class LocalizationTests(unittest.TestCase):
             for language in ("en", "ja"):
                 localized = resources / f"{language}.lproj"
                 localized.mkdir(parents=True)
+                if resources == self.resources:
+                    (localized / "index.html").write_text("<html></html>", encoding="utf-8")
                 (localized / "Localizable.strings").write_text('"help" = "%1$@";', encoding="utf-8")
             (resources / "notes.lproj").write_text("Notes", encoding="utf-8")
 
@@ -96,10 +98,19 @@ class LocalizationTests(unittest.TestCase):
     def copy_gui_source(self):
         gui_source = ROOT / "Sources/LocalWebStack/Resources"
         for language in release.SUPPORTED_LANGUAGES:
-            for name in ("Localizable.strings", "index.html"):
-                relative = Path(f"{language}.lproj") / name
-                shutil.copyfile(gui_source / relative, self.resources / relative)
+            folder = f"{language}.lproj"
+            shutil.copytree(gui_source / folder, self.resources / folder, dirs_exist_ok=True)
         return gui_source
+
+    def test_help_images_must_be_bundled_and_match_source(self):
+        gui_source = self.copy_gui_source()
+        image = self.resources / "ja.lproj" / "diagram-architecture.svg"
+        image.write_bytes(b"<svg/>")
+        with self.assertRaisesRegex(ValueError, "diagram-architecture.svg differs"):
+            release.verify_localizations(self.contents, gui_source)
+        image.unlink()
+        with self.assertRaisesRegex(ValueError, "Missing GUI resource"):
+            release.verify_localizations(self.contents)
 
     def test_source_validation_rejects_both_gui_catalogs_replaced_with_core(self):
         gui_source = self.copy_gui_source()

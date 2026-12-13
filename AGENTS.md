@@ -7,6 +7,7 @@ Shared rules for people and coding agents working in this repository.
 - Local Redmine Server is a macOS (Apple silicon) app and `localredmine` CLI written in Swift (SwiftPM), with Python scripts for release checks and verification.
 - Keep changes minimal. Follow the existing structure and naming, and avoid unrelated refactoring.
 - When behavior changes, update the English and Japanese README, CHANGELOG, and guides under `docs/` together.
+- Keep help and guides in sync and reference the same diagrams in `Sources/LocalWebStack/Resources/{en,ja}.lproj/diagram-*.svg`. Update both languages together.
 - Build and test as described in [docs/en/development.md](docs/en/development.md). Keep build roots outside synced storage.
 
 ## Redmine versions
