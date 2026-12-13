@@ -6,7 +6,8 @@ enum ProductRoot {
         let product: String
     }
 
-    private static let marker = Marker(product: "org.localredmineserver.app")
+    static let identifier = "org.localredmineserver.app"
+    private static let marker = Marker(product: identifier)
     private static let legacyEntries = [
         "config/local.json", "sites.json", "db-dumps", "redmine-backups", "config/apache.conf", "config/php.ini",
         "redmine", "mariadb", "run",

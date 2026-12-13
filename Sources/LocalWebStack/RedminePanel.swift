@@ -1025,6 +1025,10 @@ func redmineServiceName(_ service: RedmineLogService) -> String {
 }
 
 enum RedmineTrialPresentation {
+    static func progress(_ current: RedmineTrial?, afterRemoving site: String) -> RedmineTrial? {
+        current?.site == site ? nil : current
+    }
+
     static func stage(_ stage: RedmineTrialStage, outcome: RedmineTrial.Outcome, active: Bool) -> String {
         let suffix = outcome == .running && !active ? "interrupted" : outcome.rawValue
         return appText("redmine.trial.outcome." + suffix, stage.label)

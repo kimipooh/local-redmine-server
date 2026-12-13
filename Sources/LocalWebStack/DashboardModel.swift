@@ -1528,8 +1528,13 @@ extension DashboardModel {
     }
 
     func removeRedmineTrial(_ site: DashboardSite) {
-        execute(appText("redmine.trial.remove")) {
-            _ = try $0.removeRedmineTrial(id: site.id, expectedCreationID: site.redmineCreationID)
+        update(appText("redmine.trial.remove")) { stack, model in
+            let removed = try await Self.background(stack) {
+                try $0.removeRedmineTrial(id: site.id, expectedCreationID: site.redmineCreationID)
+            }
+            if removed {
+                model.redmineTrialProgress = RedmineTrialPresentation.progress(model.redmineTrialProgress, afterRemoving: site.id)
+            }
         }
     }
 

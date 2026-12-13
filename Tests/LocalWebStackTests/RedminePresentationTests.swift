@@ -3,6 +3,18 @@ import XCTest
 @testable import LocalRedmineServer
 
 final class RedminePresentationTests: XCTestCase {
+    func testRemovingTrialClearsOnlyItsOwnResult() throws {
+        let identity = #"{"device":1,"inode":2,"birthSeconds":3,"birthNanoseconds":4}"#
+        let json = """
+        {"site":"tracker-trial","sourceSite":"tracker","generation":"\(UUID())","backupCreatedAt":0,
+         "candidateVersion":"7.0.10","owner":\(identity),"workName":"full-\(UUID())","workIdentity":\(identity),
+         "stage":"smokeCheck","outcome":"succeeded","excludedThemes":[],"url":"http://127.0.0.1:39401/"}
+        """
+        let progress = try JSONDecoder().decode(RedmineTrial.self, from: Data(json.utf8))
+        XCTAssertNil(RedmineTrialPresentation.progress(progress, afterRemoving: "tracker-trial"))
+        XCTAssertEqual(RedmineTrialPresentation.progress(progress, afterRemoving: "tracker-trial-2"), progress)
+    }
+
     func testTrialStageShowsProgressAndFailureInBothLanguages() {
         for language in ["en", "ja"] {
             Localization.$languageOverride.withValue(language) {

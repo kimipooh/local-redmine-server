@@ -3289,7 +3289,35 @@ extension RedmineTests {
         }
     }
 
-    private func fullRestoreFixture(_ stack: LocalStack, context: RedmineContext, release: RedmineDistribution) throws -> (BackupVault, SiteBackupRecord) {
+    func testFullBackupProductImport() throws {
+        for version in ["1.1.0", "1.0.0", nil] {
+            try withFixture(markProduct: true) { fixture, _ in
+                let stack = LocalStack(home: fixture.home, redmineOnly: true)
+                let (context, _) = try workspace(stack, installed: true)
+                let (_, record) = try fullRestoreFixture(stack, context: context, release: .legacy, oldVersion: version)
+                let file = stack.home.deletingLastPathComponent().appending(path: "export.lwsb")
+                _ = try stack.siteBackup(action: "export", generation: record.generation, file: file)
+                let (manifest, hash) = try SiteBackupArchive.read(file)
+                XCTAssertEqual(hash, record.manifestSHA256)
+                XCTAssertEqual(manifest.appVersion, version ?? LocalStack.version)
+                XCTAssertEqual(manifest.product, version == nil ? ProductRoot.identifier : nil)
+                if version == "1.1.0" {
+                    XCTAssertThrowsError(try stack.siteBackup(action: "import", site: "copy", file: file)) {
+                        XCTAssertEqual(($0 as? LocalWebError)?.message, StoredMessage("redmine.migration.legacy-full"))
+                    }
+                } else {
+                    let result = try stack.siteBackup(action: "import", site: "copy", file: file)
+                    XCTAssertEqual(result.dryRun, true)
+                    XCTAssertEqual(result.schema, "lw_copy")
+                    XCTAssertNotNil(result.redmineImport)
+                    XCTAssertNil(result.conflicts)
+                }
+            }
+        }
+    }
+
+    private func fullRestoreFixture(_ stack: LocalStack, context: RedmineContext, release: RedmineDistribution,
+                                    oldVersion: String? = nil) throws -> (BackupVault, SiteBackupRecord) {
         let vault = try BackupVault(stack: stack, settings: context.settings, location: nil, allowShared: false)
         let source = stack.layout.staging.appending(path: "capture")
         for name in ["app/config/initializers", "app/plugins/fixture", "files", "secrets"] {
@@ -3318,12 +3346,13 @@ extension RedmineTests {
         let counts = Dictionary(uniqueKeysWithValues: RedmineBackupManifest.tables.map { ($0, UInt64(0)) })
         let info = FullRedmineMetadata(version: release.version, ruby: "4.0.10", bundler: "4.0.0", platform: "arm64-darwin",
             distributionSHA256: release == .legacy ? nil : release.sha256, locale: "ja", lanEnabled: false, counts: counts)
-        let manifest = try SiteBackupManifest(formatVersion: 1, generation: UUID(), createdAt: "2026-12-12T00:00:00Z",
-            appVersion: LocalStack.version, siteID: context.site.id, creationId: context.creationId, name: context.site.name,
+        var manifest = try SiteBackupManifest(formatVersion: 1, generation: UUID(), createdAt: "2026-12-12T00:00:00Z",
+            appVersion: oldVersion ?? LocalStack.version, siteID: context.site.id, creationId: context.creationId, name: context.site.name,
             kind: .redmine, originalURL: "http://127.0.0.1:58472/", path: context.site.path, php: nil, hasDatabase: true, database: database,
             members: SiteBackupArchive.inventory(source) + SiteBackupArchive.inventory(sql, named: "database.sql"),
             exclusions: FullRedmineMetadata.exclusions, acquisition: "site-quiesced", checks: ["sha256"],
             secretTypes: FullRedmineMetadata.secretTypes(cipherKey: false), purpose: "manual", redmine: info)
+        if oldVersion != nil { manifest.product = nil }
         return (vault, try vault.publish(manifest, source: source, sql: sql))
     }
 
@@ -4065,6 +4094,14 @@ extension RedmineTests {
         try trialUpdateFixture(failing: .checkRuby)
     }
 
+    func testTrialUpdateBundlerFailureKeepsLocalLogOnly() throws {
+        try trialUpdateFixture(failing: .installCandidate)
+    }
+
+    func testTrialUpdateRestoreFailureDoesNotShareLocalPaths() throws {
+        try trialUpdateFixture(failing: .restoreBackup)
+    }
+
     func testTrialUpdateMigrationFailurePreservesSourceAndBackup() throws {
         try trialUpdateFixture(failing: .migrateDatabase)
     }
@@ -4108,6 +4145,15 @@ extension RedmineTests {
             let version = "7.0.55"
             let root = settings.sharedRoot.appending(path: "redmine-" + version)
             try directory(root)
+            if failedStage == .installCandidate {
+                try directory(root.appending(path: "config/initializers"))
+                try directory(root.appending(path: "config/locales"))
+                try save("ja: {}", to: root.appending(path: "config/locales/ja.yml"))
+                try releaseTestSoftware(settings)
+                let ruby = RedmineSoftware(settings: settings).ruby
+                try save("#!/bin/sh\necho 'fixture bundler failure'\nexit 1\n", to: ruby)
+                XCTAssertEqual(chmod(ruby.path, 0o700), 0)
+            }
             try save("source fixture", to: root.appending(path: "Gemfile"))
             let candidate = stack.home.appending(path: "redmine-" + version + ".tar.gz")
             try RedmineArchive.pack([root.lastPathComponent], in: settings.sharedRoot, to: candidate)
@@ -4133,6 +4179,9 @@ extension RedmineTests {
             commands.restore = { stack, context, contents, _, _, ports, _, _, _, _ in
                 XCTAssertEqual(context.site.redmine?.version, contents.manifest.versions.redmine)
                 try stack.createRedmineWorkspace(context, ports: ports, locale: "ja", workspaceCreated: { _ in })
+                if failedStage == .restoreBackup {
+                    throw LocalWebError(StoredMessage("redmine.file-ownership", context.app.path))
+                }
                 var journal = try context.journal()
                 try directory(context.app, privateAccess: true)
                 try writeRedminePrivate(Data(journal.token.utf8), to: context.app.appending(path: ".localweb-install"))
@@ -4153,9 +4202,11 @@ extension RedmineTests {
                 XCTAssertEqual(try String(contentsOf: app.appending(path: "Gemfile"), encoding: .utf8), "source fixture")
                 if failedStage == .checkRuby { throw LocalWebError(StoredMessage("redmine.ruby-version-mismatch", "5.0", "4.0")) }
             }
-            commands.install = { _, config, _, _, _ in
-                XCTAssertEqual(config.journal.version, version)
-                XCTAssertTrue(entryIsMissing(stack.home.appending(path: "redmine/tracker-trial")))
+            if failedStage != .installCandidate {
+                commands.install = { _, config, _, _, _ in
+                    XCTAssertEqual(config.journal.version, version)
+                    XCTAssertTrue(entryIsMissing(stack.home.appending(path: "redmine/tracker-trial")))
+                }
             }
             commands.migrate = { config, _ in
                 XCTAssertEqual(config.journal.version, version)
@@ -4206,6 +4257,13 @@ extension RedmineTests {
                 let test = try stack.redmineContext(selection.site)
                 XCTAssertEqual(test.site.redmineTrial?.outcome, .failed)
                 XCTAssertNotNil(test.site.redmineTrial?.reason)
+                XCTAssertFalse(try XCTUnwrap(test.site.redmineTrial?.reason).contains(stack.home.path))
+                if failedStage == .installCandidate {
+                    let log = stack.layout.log("redmine-\(test.site.id)-\(test.creationId)-bundler")
+                    XCTAssertTrue(progress.last?.reason?.contains(log.path) == true)
+                    XCTAssertTrue(test.site.redmineTrial?.reason?.contains("logs/" + log.lastPathComponent) == true)
+                    XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), "fixture bundler failure\n")
+                }
                 XCTAssertThrowsError(try test.requireStartableRedmineTrial())
                 if failedStage == .start || failedStage == .smokeCheck {
                     XCTAssertEqual(calls.values, ["start:tracker-trial", "stop:tracker-trial"])

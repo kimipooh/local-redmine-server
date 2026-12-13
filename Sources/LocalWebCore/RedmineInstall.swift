@@ -349,6 +349,13 @@ extension LocalStack {
         try removeIfPresent(context.pendingCreation)
     }
 
+    func redmineBundlerLog(_ context: RedmineContext) -> URL {
+        if context.site.redmineTrial != nil || !entryIsMissing(context.pendingCreation) {
+            return layout.log("redmine-\(context.site.id)-\(context.creationId)-bundler")
+        }
+        return context.files.log("bundler")
+    }
+
     func installRedmineLocked(_ context: RedmineContext, locale: String?, ports: RedminePorts?,
                               archive: URL?, gemCache: URL?, termination: RedmineTermination,
                               verifiedApp: URL? = nil,
@@ -468,8 +475,7 @@ extension LocalStack {
                         preparingImport: preparingImport)
         }
         if journal.stage == .extracted {
-            let log = entryIsMissing(context.pendingCreation) ? context.files.log("bundler")
-                : layout.log("redmine-\(context.site.id)-\(context.creationId)-bundler")
+            let log = redmineBundlerLog(context)
             progress(coreText("redmine.install-bundler", log.path))
             try config.configureApplication()
             let local = try prepareGemCache(gemCache, context: context)

@@ -121,6 +121,7 @@ Tests/ReleaseScriptsTests/test_export_public.py
 Tests/ReleaseScriptsTests/test_localization.py
 Tests/ReleaseScriptsTests/test_migration_registration.py
 Tests/ReleaseScriptsTests/test_release_symbols.py
+Tests/ReleaseScriptsTests/test_verify_redmine_latest.py
 Tests/ScopeVerification/backup-interrupt.swift
 Tests/ScopeVerification/cli_diagnostics.py
 Tests/ScopeVerification/quit.swift

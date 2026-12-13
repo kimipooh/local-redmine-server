@@ -2,11 +2,13 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import unicodedata
 import unittest
+import zlib
 from unittest.mock import patch
 
 
@@ -175,6 +177,39 @@ class PublicExportTests(unittest.TestCase):
         self.assertEqual(result.stderr.splitlines(),
                          [f"docs/guide.md:{number}" for number in range(2, len(samples) + 2)])
         self.assertFalse(self.destination.exists())
+
+    def test_only_exact_shared_directory_is_public(self):
+        self.write("docs/guide.md", 'Use `/Users/Shared` or "/Users/Shared"')
+        result = self.export()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for suffix in ("someone/data", "SharedUser/data", "Shared-name", "shared/data", "Shared/../someone"):
+            self.assertTrue(export_public.sensitive("/" + "Users/" + suffix), suffix)
+        self.assertTrue(export_public.sensitive("/" + "Users/Shared " + "user@" + "test.invalid"))
+
+    def test_png_checks_metadata_but_skips_pixels(self):
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+        sample = b"user@" + b"test.invalid"
+        header = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", len(sample), 1, 8, 0, 0, 0, 0))
+        pixels = chunk(b"IDAT", zlib.compress(b"\0" + sample, 0)) + chunk(b"IEND", b"")
+        name = "docs/test.png"
+        path = self.source / name
+        self.write_manifest(self.public_files | {name})
+        path.write_bytes(header + chunk(b"iTXt", b"Title\0\0\0\0\0Example") + pixels)
+        result = self.export()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for data in (chunk(b"tEXt", b"Title\0" + sample), chunk(b"eXIf", sample),
+                     chunk(b"iTXt", b"Title\0\0\0\0\0" + sample),
+                     chunk(b"iTXt", b"Title\0\1\0\0\0" + zlib.compress(sample)),
+                     chunk(b"zTXt", b"Title\0\0" + zlib.compress(sample)),
+                     chunk(b"zTXt", b"Title\0\0invalid"), b"truncated"):
+            with self.subTest(kind=data[4:8]):
+                path.write_bytes(header + data + pixels)
+                result = self.export(self.root / "invalid")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(name, result.stderr)
+                self.assertNotIn(sample.decode(), result.stderr)
 
     def test_refuses_source_data_folders_and_sync_destinations(self):
         data = self.root / "data"

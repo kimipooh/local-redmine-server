@@ -10,6 +10,7 @@ import stat
 import sys
 import tempfile
 import unicodedata
+import zlib
 
 from release_metadata import rename_exclusive
 
@@ -45,7 +46,8 @@ EXCLUDED_SUFFIXES = (
     ".xcresult", ".dmg", ".pkg", ".dsym", ".key", ".pem", ".ppk", ".p12", ".pfx",
 )
 PRIVATE_CONTENT = re.compile(
-    r"(?:/Users|/home)(?:/|%2f)[^\s/]+|[A-Z]:[\\/]Users[\\/][^\s\\/]+|/var/" + r"root(?:/|\b)|"
+    r"""(?!(?-i:/Users[/]Shared)(?=$|[\s`"']))(?:/Users|/home)(?:/|%2f)[^\s/]+|"""
+    r"[A-Z]:[\\/]Users[\\/][^\s\\/]+|/var/" + r"root(?:/|\b)|"
     + "|".join(map(re.escape, DRIVE_NAMES))
     + r"|(?<![\w.])\.(?:" + "|".join(name[1:] for name in INTERNAL_NAMES) + r")(?![\w.])"
     + r"|-{4,5}\s*BEGIN [A-Z0-9 ]*PRIVATE" + r" KEY(?: BLOCK)?\s*-{4,5}"
@@ -186,6 +188,41 @@ def sensitive_source_line(relative, line):
     return sensitive(line)
 
 
+def safe_png(path):
+    # Check chunk boundaries and CRCs before skipping pixel data.
+    # Reject compressed text to avoid inflating unbounded metadata.
+    with path.open("rb") as file:
+        if file.read(8) != b"\x89PNG\r\n\x1a\n":
+            return False
+        length = os.fstat(file.fileno()).st_size
+        first = True
+        pixels = False
+        while True:
+            header = file.read(8)
+            kind = header[4:]
+            if len(header) != 8 or (first and kind != b"IHDR"):
+                return False
+            first = False
+            size = int.from_bytes(header[:4], "big")
+            if size > length - file.tell() - 4:
+                return False
+            data = file.read(size)
+            if file.read(4) != zlib.crc32(kind + data).to_bytes(4, "big"):
+                return False
+            if kind == b"IEND":
+                return pixels and not data and not file.read(1)
+            if kind == b"IDAT":
+                pixels = True
+                continue
+            if kind == b"zTXt" or (kind == b"iTXt" and not data.partition(b"\0")[2].startswith(b"\0\0")):
+                return False
+            text = data.decode("latin-1" if kind == b"tEXt" else "utf-8", errors="replace")
+            if sensitive(unicodedata.normalize("NFC", text)):
+                return False
+            if kind == b"eXIf" and sensitive(text.replace("\0", "")):
+                return False
+
+
 def stage_and_check(staged, paths):
     found = False
     for source in paths:
@@ -197,6 +234,11 @@ def stage_and_check(staged, paths):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
         target.chmod(0o755 if source.stat().st_mode & 0o111 else 0o644)
+        if target.suffix.lower() == ".png":
+            if not safe_png(target):
+                print(f"{relative}: PNG", file=sys.stderr)
+                found = True
+            continue
         with target.open(encoding="utf-8", errors="replace") as file:
             for number, line in enumerate(file, 1):
                 if sensitive_source_line(relative.as_posix(), unicodedata.normalize("NFC", line)):

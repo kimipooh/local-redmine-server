@@ -16,6 +16,7 @@ import urllib.parse
 
 
 OFFICIAL = "https://www.redmine.org/releases/"
+SUPPORTED_SERIES = {(7, 0)}  # RedmineDistribution.supportedSeries
 LEGACY_ZIP = "fd064c62b5489bb4409b2f795e03b5d550502f1ea4d29c0c5c2a4fba76699338"
 LEGACY_SHA = "0dbe5ecee80f68df2719e4c46f8cc956000c158ef609e56cde408eddeee533a5"
 SITE = "latest-verification"
@@ -51,8 +52,9 @@ def official_release(root):
     pattern = re.compile(r'^\|/2\.\s+redmine-(\d+\.\d+\.\d+)\s+\|/2\.\s+\d{4}-\d\d-\d\d\s+'
                          r'\|\s+"redmine-\1\.tar\.gz":/releases/redmine-\1\.tar\.gz\s+\|\s+@([0-9a-f]{64})@\s+\|$')
     rows = [(match.group(1), match.group(2), line) for line in index.read_text().splitlines()
-            if (match := pattern.fullmatch(line))]
-    version, digest, line = max(rows, key=lambda row: tuple(map(int, row[0].split("."))))
+            if (match := pattern.fullmatch(line)) and tuple(map(int, match[1].split(".")[:2])) in SUPPORTED_SERIES]
+    check(rows, "対応系列の安定版が公式一覧にありません")
+    version, digest, line = max(rows, key=lambda row: (tuple(map(int, row[0].split("."))), row[0]))
     name = f"redmine-{version}.tar.gz"
     sidecar = root / (name + ".sha256")
     download(sidecar.name, sidecar, 1024, 25)
@@ -117,9 +119,11 @@ class TestSite:
         output = self.redmine("install", "--puma-port", str(self.puma), "--web-port", str(self.web),
                               *options, timeout=3800)
         for line in output.stderr.splitlines():
-            if "redmine.org" in line and ("Installing Redmine" in line or "を導入します" in line):
+            selected = (re.fullmatch(r"Installing Redmine ([0-9]+\.[0-9]+\.[0-9]+)\.", line)
+                        or re.fullmatch(r"Redmine ([0-9]+\.[0-9]+\.[0-9]+) を導入します。", line))
+            if selected:
                 log("CLI 選択表示 " + line)
-                return line
+                return selected[1]
         return ""
 
     def status(self):
@@ -309,7 +313,7 @@ def main():
         latest = TestSite(slot / "latest", cli)
         stages.append(latest)
         progress = latest.install()
-        check(version in progress, "新規作成の CLI に選択版の表示がありません")
+        check(version == progress, "新規作成の CLI に選択版の表示がありません")
         registration = json.loads((latest.shared / "sites.json").read_text())[0]["redmine"]
         journal = json.loads((latest.local / "redmine" / SITE / "state/install.json").read_text())
         check(all(record["version"] == version and record["distributionSHA256"] == digest for record in (registration, journal)),

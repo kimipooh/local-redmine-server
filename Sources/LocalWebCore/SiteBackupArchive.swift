@@ -34,6 +34,8 @@ struct SiteBackupManifest: Codable {
     let generation: UUID
     let createdAt: String
     let appVersion: String
+    // New captures identify the product. Decoding older manifests leaves this nil.
+    var product: String? = ProductRoot.identifier
     let siteID: String
     let creationId: UUID?
     let name: String

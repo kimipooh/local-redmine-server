@@ -40,6 +40,20 @@ struct RedmineTrialFailure: MessageError {
     var message: StoredMessage { .localized("redmine.trial.failed", [StoredMessage("redmine.trial.stage." + stage.rawValue), reason]) }
 }
 
+private extension StoredMessage {
+    func forSharedTrial(log: URL) -> Self {
+        switch self {
+        case .text(let value):
+            if value == log.path { return .text("logs/" + log.lastPathComponent) }
+            return value.contains("/") ? StoredMessage("stack.redacted") : self
+        case .localized(let key, let arguments):
+            return .localized(key, arguments.map { $0.forSharedTrial(log: log) })
+        case .joined(let parts, let separator):
+            return .joined(parts.map { $0.forSharedTrial(log: log) }, separator: separator)
+        }
+    }
+}
+
 extension RedmineContext {
     func requireRegularRedmineSite() throws {
         guard site.redmineTrial == nil else { throw LocalWebError(StoredMessage("redmine.trial.unavailable")) }
@@ -273,8 +287,8 @@ extension LocalStack {
             }
             do { try removeRedmineTrialWork(trial, context: active) }
             catch { reason = .localized("operation.cleanup-also-failed", [reason, StoredMessage(error)]) }
-            trial.failure = reason
             if registered {
+                trial.failure = reason.forSharedTrial(log: redmineBundlerLog(active))
                 do { try recordRedmineTrial(trial, context: active) }
                 catch { reason = .localized("operation.cleanup-also-failed", [reason, StoredMessage(error)]) }
             }
@@ -397,7 +411,7 @@ struct RedmineTrialCommands: Sendable {
         }
         try config.configureApplication()
         let local = try stack.prepareGemCache(gemCache, context: context)
-        let log = context.files.log("bundler")
+        let log = stack.redmineBundlerLog(context)
         let result = command(config.software.ruby, [config.software.bundle.path, "install"] + local,
             environment: config.bundleInstallEnvironment, timeout: 3600, workingDirectory: context.app,
             progressLog: log, cancelled: { termination.requested })

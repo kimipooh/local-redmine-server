@@ -196,7 +196,7 @@ extension LocalStack {
         try directory(content, privateAccess: true)
         let (manifest, _) = try SiteBackupArchive.read(file.standardizedFileURL, into: content, admit: { manifest in
             guard !redmineOnly || manifest.kind == .redmine else { throw LocalWebError(StoredMessage("product.redmine-only")) }
-            if redmineOnly && manifest.appVersion == "1.1.0" {
+            if redmineOnly && manifest.appVersion == "1.1.0" && manifest.product != ProductRoot.identifier {
                 throw LocalWebError(StoredMessage("redmine.migration.legacy-full"))
             }
         })
