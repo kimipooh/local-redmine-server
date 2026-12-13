@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 332" width="100%" lang="en">
+  <title>From a backup to a working site</title>
+  <desc>Save a generation, select it, check the backup, restore and verify the data, then start the site if stopped and sign in.</desc>
+  <style>
+    text { font: 16px -apple-system, system-ui, sans-serif; fill: #192e43; text-anchor: middle }
+    .heading { font-size: 18px; font-weight: 700 }
+    rect { fill: #ecf4ff; stroke: #47729f; stroke-width: 1.5 }
+    .accent { fill: #e3f7ef; stroke: #227561 }
+    .note { fill: #fff4df; stroke: #9a6319 }
+    path { fill: none; stroke: #426180; stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #f2f7ff }
+      rect { fill: #1b334e; stroke: #8ebce9 }
+      .accent { fill: #143e39; stroke: #74d9be }
+      .note { fill: #45321c; stroke: #efbc73 }
+      path { stroke: #b2cde7 }
+    }
+  </style>
+  <rect x="6" y="6" width="180" height="68" rx="10"/>
+  <text class="heading" x="96" y="34">Redmine data</text>
+  <text x="96" y="57">Issues · Files</text>
+  <path d="M186 40H209m-7-6 7 6-7 6"/>
+  <rect x="212" y="6" width="422" height="68" rx="10"/>
+  <text class="heading" x="423" y="34">Back up</text>
+  <text x="423" y="57">Back Up Now · Periodically · On quit</text>
+  <path d="M423 74V99m-6-7 6 7 6-7"/>
+  <rect class="accent" x="6" y="102" width="628" height="47" rx="10"/>
+  <text class="heading" x="320" y="132">Data Folder · Choose a saved generation in the app</text>
+  <path d="M102 149V174m-6-7 6 7 6-7"/>
+  <rect x="6" y="177" width="192" height="78" rx="10"/>
+  <text class="heading" x="102" y="202">Check the backup</text>
+  <text x="102" y="225">Unpack and</text>
+  <text x="102" y="245">check the data</text>
+  <path d="M198 216H221m-7-6 7 6-7 6"/>
+  <rect x="224" y="177" width="198" height="78" rx="10"/>
+  <text class="heading" x="323" y="202">Prepare Redmine</text>
+  <text x="323" y="225">Restore the database</text>
+  <text x="323" y="245">and verify the data</text>
+  <path d="M422 216H445m-7-6 7 6-7 6"/>
+  <rect x="448" y="177" width="186" height="78" rx="10"/>
+  <text class="heading" x="541" y="202">Place the site</text>
+  <text x="541" y="225">or switch data</text>
+  <text x="541" y="245">Then clean up</text>
+  <path d="M541 255V278m-6-7 6 7 6-7"/>
+  <rect class="accent" x="6" y="281" width="628" height="46" rx="10"/>
+  <text class="heading" x="320" y="311">Start if stopped → Open Site → Sign in and check issues and files</text>
+</svg>

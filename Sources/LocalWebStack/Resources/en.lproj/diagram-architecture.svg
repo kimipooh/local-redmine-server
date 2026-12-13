@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 346" width="100%" lang="en">
+  <title>Using and managing a Redmine site</title>
+  <desc>The browser reaches Redmine through Apache. Redmine uses a private database and files. Dashed arrows show how the app or CLI controls services.</desc>
+  <style>
+    text { font: 16px -apple-system, system-ui, sans-serif; fill: #192e43; text-anchor: middle }
+    .heading { font-size: 18px; font-weight: 700 }
+    rect { fill: #ecf4ff; stroke: #47729f; stroke-width: 1.5 }
+    .accent { fill: #e3f7ef; stroke: #227561 }
+    .note { fill: #fff4df; stroke: #9a6319 }
+    path { fill: none; stroke: #426180; stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #f2f7ff }
+      rect { fill: #1b334e; stroke: #8ebce9 }
+      .accent { fill: #143e39; stroke: #74d9be }
+      .note { fill: #45321c; stroke: #efbc73 }
+      path { stroke: #b2cde7 }
+    }
+  </style>
+  <text class="heading" x="74" y="24">Web access</text>
+  <rect x="6" y="38" width="84" height="68" rx="12"/>
+  <text class="heading" x="48" y="78">User</text>
+  <path d="M90 72H115m-7-6 7 6-7 6"/>
+  <rect x="118" y="38" width="138" height="68" rx="12"/>
+  <text class="heading" x="187" y="78">Web browser</text>
+  <path d="M256 72H281m-7-6 7 6-7 6"/>
+  <rect x="284" y="38" width="350" height="68" rx="12"/>
+  <text class="heading" x="459" y="65">Apache · HTTP</text>
+  <text x="459" y="89">Loopback on this Mac · Optional LAN</text>
+  <path d="M459 106V132m-6-7 6 7 6-7"/>
+  <rect x="284" y="135" width="350" height="74" rx="12"/>
+  <text class="heading" x="459" y="165">Puma runs Redmine</text>
+  <text x="459" y="190">Ruby / Rails</text>
+  <path d="M284 172H259m7-6-7 6 7 6 M459 209V230m-6-7 6 7 6-7"/>
+  <rect class="accent" x="6" y="135" width="250" height="74" rx="12"/>
+  <text class="heading" x="131" y="165">Site’s own MariaDB</text>
+  <text x="131" y="190">Local socket only</text>
+  <rect class="accent" x="340" y="233" width="238" height="38" rx="10"/>
+  <text class="heading" x="459" y="258">Attachment files</text>
+  <text class="heading" x="79" y="252">Management</text>
+  <rect class="note" x="6" y="282" width="218" height="58" rx="10"/>
+  <text x="115" y="305">Local Redmine Server</text>
+  <text x="115" y="327">app or localredmine CLI</text>
+  <path stroke-dasharray="5 5" d="M224 311H253 M386 311H416"/>
+  <path d="M246 305l7 6-7 6 M409 305l7 6-7 6"/>
+  <rect class="note" x="256" y="282" width="130" height="58" rx="10"/>
+  <text x="321" y="317">Supervisor</text>
+  <rect class="note" x="419" y="282" width="215" height="58" rx="10"/>
+  <text class="heading" x="526" y="305">Start / stop</text>
+  <text x="526" y="327">MariaDB · Puma · Apache</text>
+</svg>

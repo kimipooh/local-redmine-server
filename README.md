@@ -4,26 +4,39 @@ English · [日本語](README.ja.md)
 
 Run Redmine on an Apple silicon Mac for yourself or a small team on the same LAN. Each site has its own Apache, Puma, and MariaDB. The dashboard shows service status and gives you access to logs, LAN settings, backups, and restores.
 
-In site details, [check for a Redmine patch update](docs/en/setup.md#check-for-redmine-updates) and [try it on a separate test site](docs/en/backup.md#try-a-patch-update-on-a-test-site) using a verified backup. The live site stays unchanged.
-
 ![Dashboard showing Sample Tracker running and its Redmine services](docs/screenshots/dashboard-en.png)
+
+## How it works
+
+![Browser to Apache, Puma, MariaDB and files, with a separate supervisor for startup and shutdown](Sources/LocalWebStack/Resources/en.lproj/diagram-architecture.svg)
+
+When you open an issue, Apache passes the request to Redmine running on Puma. Each site keeps issues in its own MariaDB database and stores attachments as files. See [how it works and where data lives](docs/en/architecture.md).
 
 ## Requirements
 
 Use macOS 13 or later and Homebrew. Install `httpd` (with `mod_proxy_http`), `mariadb@11.8`, and `ruby` (4.0.4 or later with Bundler). PHP and phpMyAdmin are optional for web-based database administration.
 
-## Get started
+## Install and use
 
-Download the 1.1.0 Apple silicon ZIP and its matching SHA-256 file from **Releases** in the GitHub repository. Follow the [setup guide](docs/en/setup.md#download-and-open) to verify the checksum and open the app.
+1. Download the 1.1.0 Apple silicon ZIP and its matching SHA-256 file from **Releases** in the GitHub repository. Follow the [setup guide](docs/en/setup.md#download-and-open) to verify the checksum and open the app. The app is ad-hoc signed and has no Apple notarization. Check the source and checksum before opening it.
+2. Click **Choose Data Folder…** and select a dedicated folder. Run **Check Required Software…**. Choose **Add Site… → Create New**, enter an ID and the initial language code and click **Create**. Internet access is required to fetch the latest stable Redmine in the supported 7.0 series.
+3. Click **Start** if stopped, then **Open Site** and change the initial administrator password. Closing the app leaves Redmine running. Use **Stop Redmine “&lt;site name&gt;”** to stop it.
 
-Redmine keeps running when you close the GUI. Use the selected site’s **Stop Redmine “&lt;site name&gt;”** button to stop its services. Periodic backups run only while the GUI is open. Quitting triggers a separate backup of running sites. [Backup guide](docs/en/backup.md)
+In site details, [check for a Redmine patch update](docs/en/setup.md#check-for-redmine-updates) and [try it on a separate test site](docs/en/backup.md#try-a-patch-update-on-a-test-site) using a verified backup. The live site stays unchanged.
+
+## Backup, restore and moving to another Mac
+
+Use **Save and restore → Back Up Now** to save a point in time called a generation. Periodic backups run while the app is open. Quitting separately backs up running regular sites. [Restoring a generation](docs/en/backup.md) replaces local site data with the saved data.
+
+To [move to another Mac](docs/en/another-mac.md), stop the source site, save it and transfer the Data Folder. Never sync the Local Environment Folder containing the live database.
 
 ## Guides
 
 - [Setup and everyday use](docs/en/setup.md)
 - [LAN access](docs/en/lan.md)
 - [Backup and restore](docs/en/backup.md)
-- [Migration](docs/en/migration.md)
+- [Import from Local Web Stack or Hyper-V](docs/en/migration.md)
+- [Troubleshooting](docs/en/troubleshooting.md)
 - [Build, test, and package](docs/en/development.md)
 
 ## License

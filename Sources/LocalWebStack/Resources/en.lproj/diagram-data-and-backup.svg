@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 348" width="100%" lang="en">
+  <title>Where your data lives</title>
+  <desc>Replace the app separately. Keep live files on this Mac. A generation in the Data Folder supplies the data for a rebuilt site.</desc>
+  <style>
+    text { font: 16px -apple-system, system-ui, sans-serif; fill: #192e43; text-anchor: middle }
+    .heading { font-size: 18px; font-weight: 700 }
+    rect { fill: #ecf4ff; stroke: #47729f; stroke-width: 1.5 }
+    .accent { fill: #e3f7ef; stroke: #227561 }
+    .note { fill: #fff4df; stroke: #9a6319 }
+    path { fill: none; stroke: #426180; stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #f2f7ff }
+      rect { fill: #1b334e; stroke: #8ebce9 }
+      .accent { fill: #143e39; stroke: #74d9be }
+      .note { fill: #45321c; stroke: #efbc73 }
+      path { stroke: #b2cde7 }
+    }
+  </style>
+  <rect x="6" y="5" width="668" height="44" rx="10"/>
+  <text class="heading" x="340" y="33">App · Replaceable · Stores no site data</text>
+  <rect x="6" y="68" width="270" height="152" rx="12"/>
+  <text class="heading" x="141" y="94">Local Environment Folder</text>
+  <text x="141" y="118">~/Documents/LocalRedmine</text>
+  <text x="141" y="141">Redmine and Ruby gems</text>
+  <text x="141" y="163">Live MariaDB data · Attachments</text>
+  <text x="141" y="185">Settings and logs</text>
+  <text class="heading" x="141" y="209">This Mac only · Never sync</text>
+  <text class="heading" x="340" y="135">Back up</text>
+  <path d="M276 148H400m-8-6 8 6-8 6"/>
+  <rect class="accent" x="404" y="68" width="270" height="152" rx="12"/>
+  <text class="heading" x="539" y="94">Data Folder</text>
+  <text x="539" y="118">sites.json</text>
+  <text x="539" y="141">redmine-backups/&lt;site ID&gt;/</text>
+  <text class="heading" x="539" y="165">Generation backup</text>
+  <text x="539" y="187">Database dump · Attachments</text>
+  <text x="539" y="209">Allowed settings · Metadata</text>
+  <path d="M539 220V260m-6-8 6 8 6-8"/>
+  <text class="heading" x="478" y="248">Restore</text>
+  <path d="M141 264V224m-6 8 6-8 6 8"/>
+  <rect class="note" x="6" y="264" width="668" height="80" rx="12"/>
+  <text class="heading" x="340" y="288">Restore on this Mac</text>
+  <text x="340" y="311">Rebuild the MariaDB data directory and generate new service secrets.</text>
+  <text x="340" y="333">Install or reuse the recorded Redmine version and its gems.</text>
+</svg>

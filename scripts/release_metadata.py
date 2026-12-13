@@ -4,6 +4,7 @@ import base64
 from collections import Counter
 import ctypes
 import hashlib
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
@@ -187,6 +188,19 @@ def verify_catalogs(resources):
                 raise ValueError(f"{resources}: {language} format specifiers differ from en for {key}")
 
 
+class HelpImages(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.names = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "img":
+            name = dict(attrs).get("src") or ""
+            if not re.fullmatch(r"diagram-[a-z-]+\.svg", name):
+                raise ValueError(f"Invalid help image: {name}")
+            self.names.append(name)
+
+
 def verify_localizations(contents, gui_source=None):
     expected = set(SUPPORTED_LANGUAGES)
     plist = plistlib.loads((contents / "Info.plist").read_bytes())
@@ -205,10 +219,17 @@ def verify_localizations(contents, gui_source=None):
         if {entry.stem for entry in localized_resources.glob("*.lproj") if entry.is_dir()} != expected:
             raise ValueError(f"{localized_resources}: .lproj directories must match CFBundleLocalizations")
         verify_catalogs(localized_resources)
-    if gui_source is not None:
-        for language in SUPPORTED_LANGUAGES:
-            for name in ("Localizable.strings", "index.html"):
-                relative = Path(f"{language}.lproj") / name
+    for language in SUPPORTED_LANGUAGES:
+        folder = resources / f"{language}.lproj"
+        images = HelpImages()
+        images.feed((folder / "index.html").read_text(encoding="utf-8"))
+        images.close()
+        entries = {item.name for item in folder.iterdir() if item.is_file() and not item.is_symlink()}
+        for name in ("Localizable.strings", "index.html", *images.names):
+            relative = Path(folder.name) / name
+            if name not in entries:
+                raise ValueError(f"Missing GUI resource: {relative}")
+            if gui_source is not None:
                 if (resources / relative).read_bytes() != (gui_source / relative).read_bytes():
                     raise ValueError(f"{relative} differs from GUI source")
 

@@ -71,7 +71,7 @@ gui_source="$source_dir/Sources/LocalWebStack/Resources"
 for localization in "$gui_source/"*.lproj; do
     destination="$contents/Resources/$(basename "$localization")"
     mkdir "$destination"
-    install -m 644 "$localization/Localizable.strings" "$localization/index.html" "$destination/"
+    install -m 644 "$localization/Localizable.strings" "$localization/index.html" "$localization"/diagram-*.svg "$destination/"
 done
 swift "$source_dir/scripts/app-icon.swift" "$contents/Resources/AppIcon.icns"
 

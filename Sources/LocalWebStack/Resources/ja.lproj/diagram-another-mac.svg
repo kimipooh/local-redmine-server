@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 704 352" width="100%" lang="ja">
+  <title>別の Mac にサイトを移す</title>
+  <desc>Redmine を停止して「今すぐバックアップ」を実行します。外付けドライブか任意の同期サービスでデータ保存フォルダ全体をコピーし、移行先の Mac に復元します。ローカル環境フォルダと稼働中のデータベースは共有しません。</desc>
+  <style>
+    text { font: 16px -apple-system, system-ui, sans-serif; fill: #192e43; text-anchor: middle }
+    .heading { font-size: 18px; font-weight: 700 }
+    rect { fill: #ecf4ff; stroke: #47729f; stroke-width: 1.5 }
+    .accent { fill: #e3f7ef; stroke: #227561 }
+    .note { fill: #fff4df; stroke: #9a6319 }
+    path { fill: none; stroke: #426180; stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #f2f7ff }
+      rect { fill: #1b334e; stroke: #8ebce9 }
+      .accent { fill: #143e39; stroke: #74d9be }
+      .note { fill: #45321c; stroke: #efbc73 }
+      path { stroke: #b2cde7 }
+    }
+  </style>
+
+  <rect x="6" y="6" width="178" height="228" rx="12"/>
+  <text class="heading" x="95" y="34">移行元の Mac</text>
+  <text x="95" y="66">Redmine を停止</text>
+  <path d="M95 77V94m-6-7 6 7 6-7"/>
+  <text class="heading" x="95" y="120">今すぐバックアップ</text>
+  <text x="95" y="155">保存した世代の</text>
+  <text x="95" y="177">ファイルを確認</text>
+  <text x="95" y="213">停止したままにする</text>
+  <path d="M184 114H212m-8-6 8 6-8 6"/>
+
+  <rect class="accent" x="216" y="6" width="238" height="228" rx="12"/>
+  <text class="heading" x="335" y="34">データ保存フォルダ</text>
+  <text x="335" y="60">sites.json</text>
+  <text x="335" y="83">redmine-backups/&lt;サイト ID&gt;/</text>
+  <text class="heading" x="335" y="120">全ファイルをコピー</text>
+  <rect class="accent" x="227" y="132" width="216" height="33" rx="8"/>
+  <text x="335" y="154">外付けドライブ</text>
+  <text x="335" y="183">または</text>
+  <rect class="accent" x="227" y="191" width="216" height="33" rx="8"/>
+  <text x="335" y="213">任意の同期サービス</text>
+  <path d="M454 114H482m-8-6 8 6-8 6"/>
+
+  <rect x="486" y="6" width="212" height="228" rx="12"/>
+  <text class="heading" x="592" y="34">移行先の Mac</text>
+  <text x="592" y="60">アプリと必要な</text>
+  <text x="592" y="81">ソフトを導入</text>
+  <text x="592" y="107">データ保存フォルダを選択</text>
+  <text x="592" y="129">再読込</text>
+  <text class="heading" x="592" y="156">この Mac に復元</text>
+  <text x="592" y="181">進捗を確認</text>
+  <text x="592" y="213">起動 → サイトを確認</text>
+
+  <path d="M95 234V254M592 234V254"/>
+  <rect class="note" x="6" y="254" width="238" height="92" rx="12"/>
+  <rect class="note" x="460" y="254" width="238" height="92" rx="12"/>
+  <text class="heading" x="125" y="280">ローカル環境フォルダ</text>
+  <text x="125" y="306">稼働用データベース</text>
+  <text x="125" y="330">移行元の Mac に残す</text>
+  <path stroke-dasharray="7 6" d="M244 310H337M367 310H460"/>
+  <path d="M343 301L361 319M361 301L343 319"/>
+  <text class="heading" x="352" y="288">共有しない</text>
+  <text class="heading" x="579" y="280">ローカル環境フォルダ</text>
+  <text x="579" y="306">稼働用データベース</text>
+  <text x="579" y="330">移行先の Mac で復元</text>
+</svg>
