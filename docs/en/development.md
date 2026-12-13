@@ -24,11 +24,13 @@ For GUI integration tests, use a disposable app, empty data folder, and short lo
 
 ### Verify a Redmine update trial
 
-Use a fresh SwiftPM debug build and the isolated verifier. It uses the official Redmine 7.0.4 archive as the source and repackages it as mock 7.0.999. It checks both success and rejection of an archive whose SHA-256 differs from its fixture metadata. Runtime data is removed after shutdown, and command logs remain in the specified directory. The explicit file-backed release fixture is available only in debug builds. The archive SHA-256 checks still run.
+Use a fresh SwiftPM debug build and the isolated verifier. The verifier needs write access to `/Users/Shared` to create a private temporary directory (mode `0700`) for the runtime. This avoids the `/tmp` alias when checking attachment paths during backup. After shutdown, the verifier removes the runtime and keeps the command logs in the specified directory.
+
+The verifier repackages the official Redmine 7.0.4 archive as mock 7.0.999 with a test migration. It checks automatic candidate selection, verifies that only the trial database records the migration, and tests rejection of an archive with a mismatched SHA-256. Only debug builds support the file-backed release fixture. Archive SHA-256 checks still run.
 
 ```sh
 export LOCALREDMINE_BUILD_ROOT="$(mktemp -d /tmp/lrs-trial-build.XXXXXXXX)"
-scripts/swiftpm.sh build
+scripts/swiftpm.sh build -j 4
 bin="$(scripts/swiftpm.sh build --show-bin-path)"
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/verify-redmine-trial.py "$bin/localredmine" "$LOCALREDMINE_BUILD_ROOT/trial-logs"
 ```

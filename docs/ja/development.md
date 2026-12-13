@@ -24,11 +24,13 @@ GUI の統合試験では、試験用アプリ、空のデータ保存フォル�
 
 ### Redmine の更新試行を検証する
 
-新しい SwiftPM デバッグビルドと隔離環境用の検証スクリプトを使います。公式 Redmine 7.0.4 を元サイトに使い、同じ配布物から模擬版 7.0.999 を作ります。成功と、SHA-256 が試験用の記録と一致しない配布物の拒否を確認します。サービス停止後に試験データを削除し、指定したディレクトリにコマンドのログを残します。試験用リリース情報のファイル指定はデバッグビルドに限り、配布物の SHA-256 照合も実行します。
+新しい SwiftPM デバッグビルドと隔離環境用の検証スクリプトを使います。実行データ用に本人だけがアクセスできる一時ディレクトリ（権限 `0700`）を作るため、`/Users/Shared` への書き込み権限が必要です。これにより、バックアップ時の添付ファイルのパス照合で `/tmp` の別名による不一致を避けます。サービス停止後に試験データを削除し、指定したディレクトリにコマンドのログを残します。
+
+公式 Redmine 7.0.4 の配布物に試験用の DB 移行を加えて模擬版 7.0.999 を作ります。更新候補の自動検出、試行先の DB だけに移行が記録されること、SHA-256 が一致しない配布物の拒否を確認します。試験用リリース情報のファイル指定はデバッグビルドに限り、配布物の SHA-256 照合も実行します。
 
 ```sh
 export LOCALREDMINE_BUILD_ROOT="$(mktemp -d /tmp/lrs-trial-build.XXXXXXXX)"
-scripts/swiftpm.sh build
+scripts/swiftpm.sh build -j 4
 bin="$(scripts/swiftpm.sh build --show-bin-path)"
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/verify-redmine-trial.py "$bin/localredmine" "$LOCALREDMINE_BUILD_ROOT/trial-logs"
 ```

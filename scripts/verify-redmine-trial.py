@@ -24,6 +24,7 @@ SITE = support["SITE"]
 BINARY = support["BINARY"]
 BASE = "7.0.4"
 MOCK = "7.0.999"
+MOCK_MIGRATION = "20260601000001"
 OFFICIAL_SHA = support["LEGACY_SHA"]
 BREW = Path("/opt/homebrew/opt")
 
@@ -71,6 +72,11 @@ def mock_archive(official, destination):
             if entry.islnk() and entry.linkname.startswith(original + "/"):
                 entry.linkname = mock + entry.linkname[len(original):]
             output.addfile(entry, data)
+        # A version-only patch would pass even if db:migrate never ran.
+        migration = b"class TrialProbe < ActiveRecord::Migration[7.2]\n  def change\n  end\nend\n"
+        entry = tarfile.TarInfo(f"{mock}/db/migrate/{MOCK_MIGRATION}_trial_probe.rb")
+        entry.size = len(migration)
+        output.addfile(entry, io.BytesIO(migration))
     check(changed, "模擬候補にバージョンファイルがありません")
 
 
@@ -142,6 +148,24 @@ class TrialVerifier:
             return []
         return [row["id"] for row in json.loads(registry.read_text()) if row.get("redmineTrial", {}).get("sourceSite") == SITE]
 
+    def check_removed(self, state):
+        workspace = self.site.local / "redmine" / state["site"]
+        work = self.site.local / "dumps-staging" / state["trial"]["workName"]
+        label = state["launchdLabel"]
+        for path in (workspace, work, state["databaseSocket"], Path.home() / "Library/LaunchAgents" / (label + ".plist")):
+            check(not os.path.lexists(path), f"削除後に残っています: {path}")
+        job = subprocess.run(["/bin/launchctl", "print", f"gui/{os.getuid()}/{label}"],
+                             capture_output=True, text=True, timeout=10)
+        check(job.returncode != 0 and f'Could not find service "{label}"' in job.stderr,
+              f"LaunchAgent の削除を確認できません: {label}")
+        for pid in [state.get("supervisorPID"), *state["services"].values()]:
+            if pid:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    continue
+                raise RuntimeError(f"削除後も PID {pid} が存在します")
+
     def cleanup(self):
         errors = []
         for index, id in enumerate(self.trial_ids()):
@@ -190,7 +214,8 @@ class TrialVerifier:
         choices = json.loads(self.redmine("list-backups", "trial-backups"))
         check(any(item["id"] == generation and item["createdAt"] for item in choices["backups"]),
               "検証済みバックアップの日時が一覧にありません")
-        common = ("--generation", generation, "--version", MOCK, "--archive", official / f"redmine-{BASE}.tar.gz",
+        # Omit --version so the CLI must discover the candidate in the fixture.
+        common = ("--generation", generation, "--archive", official / f"redmine-{BASE}.tar.gz",
                   *install_options)
 
         trial = json.loads(self.redmine("mock-success", "try-update", SITE, *common, "--trial-fixture", mock, timeout=7800))
@@ -206,8 +231,14 @@ class TrialVerifier:
         self.redmine("mock-lan-refused", "lan", id, "--auto", "--enable", expected=1)
         check(not trial_ports.intersection({self.site.puma, self.site.web}), "ポートが元サイトと衝突")
         check(state["databaseSocket"] != source["databaseSocket"] and state["database"] != source["database"], "DB が独立していません")
+        base = self.site.local / "redmine"
+        for name in ("mariadb", "attachments", "app", "config", "secrets"):
+            check(not (base / SITE / name).samefile(base / id / name), f"{name} が元サイトと共用されています")
+        probe = f"SELECT COUNT(*) FROM schema_migrations WHERE version='{MOCK_MIGRATION}'"
+        check(self.sql(source, probe) == "0" and self.sql(state, probe) == "1", "試行先だけに適用されるはずの DB 移行が不一致")
         check("lrs_trial_" + id in self.sql(state, "SELECT User FROM mysql.global_priv WHERE host='localhost';"), "専用 DB ユーザーがありません")
-        self.check_rails(id, state, MOCK + ",false,false,false,3,1")
+        # VERSION.to_s includes the official 7.0.4 archive's BRANCH suffix.
+        self.check_rails(id, state, MOCK + ".stable,false,false,false,3,1")
         trial_web = TestSite(self.site.directory / "unused", self.cli)
         trial_web.web, trial_web.password = state["ports"]["web"], self.site.password
         trial_web.request("GET", "/login", 200)
@@ -222,9 +253,9 @@ class TrialVerifier:
               "アーカイブ不一致が SHA-256 照合の段階で拒否されませんでした")
         check(not failed["services"] and not failed["responding"], "失敗したテストサイトが動作中です")
         check(self.source_state(self.status("source-after-failure")) == before, "失敗後に元サイトまたはバックアップが変化しました")
-        for index, trial_id in enumerate(self.trial_ids()):
-            self.command(f"remove-trial-{index}", "site", "remove", "--id", trial_id)
-            check(not (self.site.local / "redmine" / trial_id).exists(), "試行の DB またはファイルが残っています")
+        for index, target in enumerate((state, failed)):
+            self.command(f"remove-trial-{index}", "site", "remove", "--id", target["site"])
+            self.check_removed(target)
         check(not self.trial_ids(), "試行の登録が残っています")
         check(self.source_state(self.status("source-after-removal")) == before, "削除後に元サイトまたはバックアップが変化しました")
         print("PASS mock success and SHA-256 failure, unchanged source and backup, both trial sites removed", flush=True)
@@ -245,7 +276,10 @@ def main():
     os.umask(0o077)
     logs.mkdir()
     result = {"redmineSource": BASE, "mockCandidate": MOCK, "outcome": "running"}
-    root = Path(tempfile.mkdtemp(prefix="lrt-", dir="/private/tmp"))
+    # Under /tmp Foundation enumerates attachments as /private/tmp/...,
+    # which fails the backup's strict path prefix check. Use a private (0700)
+    # temporary directory on a short, unaliased path for the runtime.
+    root = Path(tempfile.mkdtemp(prefix="lrt-", dir="/Users/Shared"))
     verifier = None
     try:
         result["macOS"] = run("/usr/bin/sw_vers").stdout.strip()

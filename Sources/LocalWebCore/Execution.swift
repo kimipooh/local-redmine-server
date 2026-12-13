@@ -180,7 +180,13 @@ func changedSupervisorPath(_ process: ProcessIdentity, home: URL, site: String, 
 func spawn(_ service: String, executable: URL, arguments: [String], layout: Layout,
            environment: [String: String], launcher: (URL, [String])? = nil,
            dataDirectory: FolderIdentity? = nil, databaseAdminIntent: UUID? = nil, reapOnExit: Bool = false) throws -> ProcessIdentity {
-    let executable = canonical(executable)
+    // Foundation shortens /private/tmp to /tmp. Use the physical path for
+    // both exec and the exact identity comparison with proc_pidpath.
+    let path = canonical(executable).path
+    let resolved = realpath(path, nil)
+    defer { free(resolved) }
+    // Keep the original exec failure status for a missing executable.
+    let executable = URL(fileURLWithPath: resolved.map { String(cString: $0) } ?? path)
     let program = launcher?.0 ?? executable
     let prefix = launcher.map { [$0.0.path] + $0.1 } ?? []
     let output = open(layout.log(service).path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0o600)

@@ -499,6 +499,32 @@ final class RedmineTests: XCTestCase {
         }
     }
 
+    func testDirectSupervisorFromTemporaryBuildMatchesScopeReceipt() throws {
+        try withFixture { stack, _ in
+            let (context, _) = try workspace(stack, installed: true)
+            try directory(context.files.run, privateAccess: true)
+            try directory(context.files.logs, privateAccess: true)
+            let program = try fixtureExecutable(context, source: "#include <unistd.h>\nint main(void) { sleep(5); }")
+            let request = RedmineScopeRequest(site: context.site.id, creationId: context.creationId,
+                generation: UUID(), previous: nil, scope: .full, supervisor: nil, database: nil)
+            try context.writeScope(request, to: context.scopeRequest)
+            let child = try spawn(RedmineSupervisorMode.direct.record, executable: program,
+                arguments: ["--home", context.home.path, "redmine", "supervise", "--site", context.site.id, "--mode", "direct"],
+                layout: context.files, environment: commandEnvironment, databaseAdminIntent: request.generation)
+            defer { _ = waitpid(child.pid, nil, 0) }
+            XCTAssertTrue(eventually(seconds: 3) {
+                guard let current = identity(child.pid) else { return false }
+                return checkRecordedSupervisor(current, home: context.home, site: context.site.id, mode: "direct") == .running
+            })
+            let live = try XCTUnwrap(identity(child.pid))
+            defer { _ = signalOwned(live, SIGTERM) }
+            XCTAssertEqual(child, live)
+            let initial = try stack.initialRedmineScope(context, mode: .direct, process: live)
+            XCTAssertEqual(initial.scope, .full)
+            XCTAssertEqual(initial.generation, request.generation)
+        }
+    }
+
     func testMissingDirectReceiptCannotSelectFull() throws {
         try withFixture { stack, _ in
             let (context, _) = try workspace(stack, installed: true)
