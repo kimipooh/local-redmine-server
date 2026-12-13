@@ -974,7 +974,7 @@
 "cli.redmine-only.command" = "The command %1$@ is unavailable in Local Redmine Server. Use localredmine --help for Redmine commands.";
 "softwareCheck.redmine-database" = "Stores each Redmine site’s data";
 "product.relink-with-workspaces" = "This local environment has Redmine workspaces. Reconnect its original data folder, or choose a new local environment.";
-"cli.redmine-only.remove" = "Unregister Redmine on this Mac and retain its data.";
+"cli.redmine-only.remove" = "Unregister a regular site on this Mac and keep its data. For a test site, omit --cancel to delete the site and its data.";
 
 "redmine.save-publication-failed" = "Saved locally. Writing to the shared folder failed: %1$@";
 

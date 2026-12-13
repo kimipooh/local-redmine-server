@@ -701,6 +701,7 @@ struct CLI {
           redmine check-updates --site <id>
           redmine trial-backups --site <id>
           redmine try-update --site <id> --generation <uuid> [--version <version>] [--cipher-key-file <path>]
+              [--archive <tar.gz>] [--gem-cache <directory>]
           redmine <start|stop|restart|status|agent-register|agent-unregister> --site <id>
           redmine save --site <id>
           backup schedule show [--site <id>]

@@ -37,11 +37,13 @@ PYTHONDONTWRITEBYTECODE=1 python3 scripts/verify-redmine-trial.py "$bin/localred
 
 Pass `--archive <file>` and `--gem-cache <directory>` to use local inputs.
 
+For screenshots, launch a disposable debug app with `LOCALREDMINE_SCREENSHOT_RELEASES` set to the folder containing the mock release list and SHA-256 file. This affects only **Check for Updates** and lets you open the backup picker. To show a completed trial, run the debug CLI trial with the fixture in the same isolated environment, then select its test site in the app. Use a release build and the official list for the actual update status. Identify mock versions in both the caption and alt text.
+
 ## Package and verify
 
 ```sh
 scripts/package-app.sh --channel stable
-scripts/verify-app-zip.sh "$LOCALREDMINE_BUILD_ROOT/dist/LocalRedmineServer-1.0.0-macos-arm64.zip"
+scripts/verify-app-zip.sh "$LOCALREDMINE_BUILD_ROOT/dist/LocalRedmineServer-1.1.0-macos-arm64.zip"
 ```
 
 The stable package is ad-hoc signed. The verifier extracts it and checks app identity, versions, arm64 executables, icon, license, signature integrity, and the English and Japanese resources. Use `--output-dir` inside `dist/` for a separate candidate. For pre-release builds use `--channel verify --verify-number N`. To change a stable build number while keeping its version and ZIP name, pass `--build-revision N`; set `LOCALREDMINE_BUILD_REVISION=N` in a separate verifier invocation.

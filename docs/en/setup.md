@@ -4,10 +4,10 @@
 
 ## Download and open
 
-Download `LocalRedmineServer-1.0.0-macos-arm64.zip` and `LocalRedmineServer-1.0.0-macos-arm64.zip.sha256` from **Releases** in the GitHub repository. Open Terminal in the download folder and run:
+Download `LocalRedmineServer-1.1.0-macos-arm64.zip` and `LocalRedmineServer-1.1.0-macos-arm64.zip.sha256` from **Releases** in the GitHub repository. Open Terminal in the download folder and run:
 
 ```sh
-shasum -a 256 -c LocalRedmineServer-1.0.0-macos-arm64.zip.sha256
+shasum -a 256 -c LocalRedmineServer-1.1.0-macos-arm64.zip.sha256
 ```
 
 After the check reports `OK`, extract the ZIP and move **Local Redmine Server.app** to Applications. The app is ad-hoc signed and has no Apple notarization. If macOS blocks the first launch, confirm the source and checksum. Then try opening the app once and use **System Settings → Privacy & Security → Open Anyway** when available. [Apple’s instructions](https://support.apple.com/en-us/102445)
@@ -28,7 +28,7 @@ The progress display and CLI show the selected version and report newer, unverif
 
 ### Update Ruby and MariaDB
 
-Stop your sites and make a backup of each site before updating either dependency. Run Homebrew installation and upgrade commands yourself in Terminal. The app's software check can query Homebrew for version and formula information.
+Stop your sites and make a backup of each site before updating either dependency. Run Homebrew installation and upgrade commands yourself in Terminal. The app does not install or upgrade Homebrew packages. The app's software check can query Homebrew for version and formula information.
 
 - Keep MariaDB on the `mariadb@11.8` formula by running `brew upgrade mariadb@11.8`.
 - Before upgrading Ruby, check whether the version Homebrew would install is supported by every Redmine series you have installed. Check the [official Redmine installation guide](https://www.redmine.org/projects/redmine/wiki/RedmineInstall#Ruby-interpreter-and-supported-databases). The app uses the `ruby` formula. When the offered version is compatible, run `brew upgrade ruby`. If the offered version is incompatible, defer the upgrade.
@@ -37,7 +37,7 @@ At startup, the app checks the installed Ruby and Bundler, then uses them to lau
 
 ## Choose the folders
 
-![First launch with the Choose Data Folder button in the middle of the dashboard](../screenshots/first-launch-en.png)
+![First launch with the Choose Data Folder… button in the middle of the dashboard](../screenshots/first-launch-en.png)
 
 Click **Choose Data Folder…** in the dashboard and pick a dedicated folder. The app initializes an empty folder and stores site registrations and shared backups there. For use on one Mac, a local folder is sufficient. For a handoff via synced storage, see [Restore on another Mac](backup.md#restore-on-another-mac).
 
@@ -54,7 +54,11 @@ The **Local Environment Folder** holds this Mac’s live databases, logs, socket
 
 ### Check for Redmine updates
 
-Click **Check for Updates** in site details or run `localredmine redmine check-updates --site tracker` with your site ID. The result shows the installed version and the newest available patch in the same major.minor series, or reports that the series has no update. The check verifies a candidate against the official release list and its SHA-256 file. It only fetches metadata and leaves the site as it was. Newer, unverified series are listed separately and are unavailable through the app.
+Select an installed site and click **Check for Updates** in its details or run `localredmine redmine check-updates --site tracker` with your site ID. The result shows the installed version and the newest available patch in the same major.minor series, or reports that the series has no update. The check verifies a candidate against the official release list and its SHA-256 file. It only fetches metadata and leaves the site as it was. Prereleases are ignored. Version 1.1.0 supports the 7.0 series. The list of supported series may change in future releases. Newer, unverified series are listed separately and are unavailable through the app.
+
+![Sample Tracker site details with Check for Updates and no newer Redmine 7.0 patch](../screenshots/update-check-en.png)
+
+Repeat the check for each site. If a patch is available, you can [try it on a test site](backup.md#try-a-patch-update-on-a-test-site) without changing the live site.
 
 To try an upgrade across series, such as 7.0 to 7.1 or 8.0, make a copy of the site data and follow the [official Redmine upgrade procedure](https://www.redmine.org/projects/redmine/wiki/RedmineUpgrade) in a separate environment. A later app release can add support for a new series after Redmine releases it and the app's maintainers verify it.
 

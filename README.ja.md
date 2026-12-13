@@ -4,7 +4,7 @@
 
 Apple Silicon Mac で Redmine を動かし、個人や同じ LAN 内の小規模チームで使えます。サイトごとに Apache・Puma・MariaDB が動きます。ダッシュボードで稼働状況、ログ、LAN 設定、バックアップと復元を確認できます。
 
-新規サイトには、対応系列（現在は 7.0）の最新安定版 Redmine を SHA-256 で照合して導入します。サイト詳細の「更新を確認」で、導入済みの系列に新しいパッチ版があるか確認できます。候補があれば「テストサイトで更新を試す」で、検証済みバックアップから作った隔離サイトで試せます。
+サイト詳細で [Redmine のパッチ更新を確認](docs/ja/setup.md#redmine-の更新を確認する)し、検証済みバックアップを使って [別のテストサイトで更新を試せます](docs/ja/backup.md#テストサイトでパッチ更新を試す)。本番サイトは変わりません。
 
 ![サイト Sample と稼働中のサービスを表示したダッシュボード](docs/screenshots/dashboard-ja.png)
 
@@ -14,7 +14,7 @@ macOS 13 以降と Homebrew が必要です。Homebrew で `httpd`（`mod_proxy_
 
 ## はじめる
 
-GitHub リポジトリの「Releases」から 1.0.0 の Apple Silicon 用 ZIP と対応する SHA-256 ファイルを入手します。照合と初回起動は [セットアップガイド](docs/ja/setup.md#入手と初回起動) を参照してください。
+GitHub リポジトリの「Releases」から 1.1.0 の Apple Silicon 用 ZIP と対応する SHA-256 ファイルを入手します。照合と初回起動は [セットアップガイド](docs/ja/setup.md#入手と初回起動) を参照してください。
 
 GUI を閉じても、稼働中の Redmine は動き続けます。サービスを止めるには対象サイトの **Redmine「&lt;サイト名&gt;」を停止** ボタンを使います。定期バックアップは GUI の起動中に実行されます。終了時には稼働中のサイトを別途バックアップします。[バックアップガイド](docs/ja/backup.md)
 

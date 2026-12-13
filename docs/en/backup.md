@@ -6,7 +6,7 @@
 
 - **Manual.** In the site’s **Save and restore** section, choose **Back Up Now**. A stopped site can be backed up with a temporary database process while its web port remains closed. Stopping the site leaves backups to these separate operations.
 - **Periodic.** In **Settings → Periodic Backups**, check **Backup interval**. New setups start with periodic backups enabled at 24 hours. Existing settings carry forward. The first backup is due at least one minute after opening the app and after the interval since the last success has elapsed. Only running sites are eligible, and the timer ends when the GUI exits. **Save and restore** shows the last success, next scheduled backup, and any failure.
-- **Quit.** Closing the window or choosing **Quit** backs up running sites and leaves them running. Stopped sites are skipped. The report shows save and publication results and gives retry, cancel, or quit-without-saving options on failure.
+- **Quit.** Closing the window or choosing **Quit Local Redmine Server** backs up running sites and leaves them running. Stopped sites are skipped. The report shows save and publication results and gives retry, cancel, or quit-without-saving options on failure.
 
 A running site may briefly stop responding while its data is captured, including when the app ultimately reuses a verified generation. The interruption depends on the dataset and machine load. Publication can continue after the web service resumes.
 
@@ -22,22 +22,58 @@ New shared archives and their receipts are stored in `redmine-backups/<site ID>/
 
 ## Try a patch update on a test site
 
-In site details, choose **Check for Updates**. When a compatible patch appears, choose **Try Update on a Test Site** and select a verified generation backup by its creation date and time. Review the candidate version and test site ID before starting. If the backup needs a database cipher key, select its original key file.
+**Local Redmine Server 1.1.0 does not update the live site.** A trial lets you check a patch on a separate copy. To upgrade the live site, follow the [official Redmine upgrade procedure](https://www.redmine.org/projects/redmine/wiki/RedmineUpgrade) yourself or wait for an app release that supports it.
 
-The app verifies a private copy of the selected backup and restores it at the recorded Redmine version. It verifies the candidate’s SHA-256 and Ruby requirement before installing it and migrating the test database. The test site has its own ID, MariaDB database and account, attachment storage, and ports. The source site's services, files, settings, and backup history stay as they were. The selected backup files are read-only throughout the trial.
+### Choose a backup and start
 
-LAN publishing is unavailable for test sites. The app disables mail delivery, webhooks, and repository auto-fetch and checks those settings before opening the site. If plugins are recorded in the backup, the app lists them and stops before creating the test site. Generation backups contain data, so a selected theme missing from the official distribution is reset and reported by name.
+1. Select the source site and [check for Redmine updates](setup.md#check-for-redmine-updates). If a patch is available, click **Try Update on a Test Site**.
 
-When the trial completes, open the displayed local URL and sign in with an account from the backup. The app reports whether the login page responded and how many issues and verified attachments it found. On failure, it reports the stage and reason. A test site already registered remains available for removal, with its services stopped. Test sites are excluded from periodic and quit-time backups and shared backup history.
+   ![Try Update on a Test Site in site details, illustrated with mock Redmine 7.0.999](../screenshots/update-candidate-en.png)
 
-Use **Remove Test Site** in the test site's details on the Mac that ran the trial to remove its database and files. Applying the update to the source site is a separate operation.
+   This example uses mock version 7.0.999 for illustration. It is not a Redmine release.
+
+2. Under **Verified backup**, choose a generation by its creation date and time. If the list is empty, use **Back Up Now** on the source site first. If the backup requires a key, click **Choose database cipher key file** and select the original key.
+3. Check the proposed site ID, backup and candidate version. Click **Try Update on a Test Site** again to start.
+
+   ![Verified backup picker with creation time and test site ID, illustrated with mock Redmine 7.0.999](../screenshots/trial-backup-en.png)
+
+   The backup selection example uses mock version 7.0.999 for illustration.
+
+### What happens during the trial
+
+The app locks other management operations during the trial. Running sites keep serving requests. The source site and selected backup stay unchanged. The test site has a separate ID (usually `<id>-trial`, shortened or numbered if needed), database, DB user, attachment folder and ports. LAN access, periodic backups and quit backups are disabled for test sites. They do not contribute to shared backup history.
+
+Site details show the following stages.
+
+1. The app verifies a copy of the backup, creates the test site and restores the recorded Redmine version and data. If the backup lists plugins, the app names them and stops before creating the site.
+2. It disables mail delivery, webhooks and repository auto-fetch. If the selected theme is missing from the official distribution, the test site uses the default theme and the app lists the excluded theme by name.
+3. It downloads the candidate, verifies its SHA-256, checks the Ruby requirement, installs the patch and migrates the test database.
+4. It starts the test site, checks that the login page returns HTTP 200, compares issue and attachment counts with the backup and verifies the attachment files.
+
+### Review and remove the test site
+
+**On success**, the test site’s details show the version, backup time, completed stage, counts and local URL. Choose **Open Test Site**, sign in with an account from the backup and check your usual workflows.
+
+![Completed trial with counts, Open Test Site and Remove Test Site, illustrated with mock Redmine 7.0.999](../screenshots/trial-result-en.png)
+
+This result illustrates a trial with mock version 7.0.999. It does not establish compatibility with any future release.
+
+**On failure**, check the reported stage and reason. If the app already registered a test site, it stays stopped. Remove it and address the reported cause before trying again. The live site and backup are unchanged.
+
+**To clean up**, select the test site on the Mac that ran the trial, click **Remove Test Site**, check the ID and confirm. This deletes the test site’s database, files and attachments.
+
+### Run a trial from the CLI
+
+Use the source ID for the first three commands. Choose a backup UUID from `trial-backups` by its `createdAt` time. By default, `try-update` finds the latest eligible patch. Use `--version <candidate>` to specify a patch and `--cipher-key-file <path>` if required. For removal, use the **test site ID** returned by the trial.
 
 ```sh
 localredmine redmine check-updates --site <id>
 localredmine redmine trial-backups --site <id>
-localredmine redmine try-update --site <id> --generation <uuid> --version <candidate>
+localredmine redmine try-update --site <id> --generation <uuid>
 localredmine site remove --id <test-id>
 ```
+
+The optional `--archive` supplies the distribution for the version recorded in the backup. The app downloads the candidate separately. Use `--gem-cache` for a local gem cache.
 
 ## Restore on the same Mac
 

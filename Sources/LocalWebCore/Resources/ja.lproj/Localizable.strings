@@ -974,7 +974,7 @@
 "cli.redmine-only.command" = "%1$@ は Local Redmine Server で使用できません。Redmine のコマンドは localredmine --help で確認できます。";
 "softwareCheck.redmine-database" = "Redmine サイトのデータを保存します";
 "product.relink-with-workspaces" = "現在のローカル環境に Redmine の作業領域があります。元のデータ保存フォルダを接続し直すか、新しいローカル環境を指定してください。";
-"cli.redmine-only.remove" = "この Mac の Redmine を登録解除します。データは保持します。";
+"cli.redmine-only.remove" = "通常のサイトはこの Mac での登録を解除し、データを保持します。テストサイトは --cancel を付けずに実行するとデータごと削除します。";
 
 "redmine.save-publication-failed" = "ローカルに保存済み。共有先への書き出しに失敗：%1$@";
 

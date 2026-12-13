@@ -17,6 +17,7 @@ code { overflow-wrap: anywhere; }
 <nav>
 <a href="#start">Set up</a>
 <a href="#sites">Sites</a>
+<a href="#updates">Redmine updates</a>
 <a href="#backup">Save and restore</a>
 <a href="#migration">Migration</a>
 <a href="#lan">LAN access</a>
@@ -32,9 +33,18 @@ code { overflow-wrap: anywhere; }
 <p>Use <strong>Add Site…</strong> to create a site and set its initial data language. Select it to start or stop Redmine, open the site, or inspect <strong>Service logs</strong>. Use <strong>Unregister on this Mac</strong> to remove the local registration and retain the data.</p>
 <p>Each new site installs the latest stable Redmine in the supported series (currently 7.0) from the official redmine.org release list. Creation stops if the list has no stable release in a supported series. Stable versions have three numeric components, compared numerically; prereleases and development versions are excluded. The release list, the version's SHA-256 file, and the distribution must agree. A local <code>--archive</code> also requires official information and an internet connection. Official downloads use HTTPS on <code>www.redmine.org</code>; gems use the existing Bundler source (normally <code>rubygems.org</code>).</p>
 <p>Progress and the CLI show the selected version and report newer, unverified series that the app does not offer. Site details show the installed version. Network, official format, checksum, Ruby requirement, dependency, or Bundler failures stop creation with a reason and leave no partial site. After interruption, resuming selects the latest stable release in the supported series if the version and SHA-256 were not yet recorded; otherwise it uses the recorded version. Existing sites are not automatically updated, and starting or stopping them does not change their version.</p>
-<p>In site details, use <strong>Check for Updates</strong> to see the installed version and the newest patch release in the same series, if one is available. The app checks the official SHA-256 metadata for the candidate and lists unverified newer series separately. This check leaves the site as it was.</p>
-<p>With an update candidate available, choose <strong>Try Update on a Test Site</strong> and select a verified generation by its creation date and time. The trial restores it into a site with its own database, files, and ports and applies the candidate there. The source and backup stay as they were. LAN publishing, mail, webhooks, and repository auto-fetch are disabled. The app names unsupported plugins before it stops and reports any selected theme it had to reset.</p>
-<p>After the login and attachment checks, use the displayed local URL to sign in with an account from the backup. Test sites are excluded from shared, periodic, and quit-time backups. Use <strong>Remove Test Site</strong> to remove its data. Updating the source is a separate operation.</p>
+</section>
+<section id="updates">
+<h2>Redmine updates</h2>
+<p>Choose <strong>Check for Updates</strong> in each site’s details to see the installed version and any newer stable patch in the same series. The app checks official SHA-256 metadata and lists newer, unverified series separately. Version 1.1.0 supports 7.0. Supported series may change in future releases.</p>
+<p><strong>1.1.0 does not update the live site.</strong> To upgrade it yourself, follow the official Redmine upgrade procedure or wait for a release that supports this.</p>
+<ol>
+<li>When a patch is available, choose <strong>Try Update on a Test Site</strong>. Under <strong>Verified backup</strong>, select by creation time. If needed, use <strong>Choose database cipher key file</strong>. Check the version and site ID, then click <strong>Try Update on a Test Site</strong> again.</li>
+<li>The app verifies and restores a copy, disables external integrations, verifies the download and Ruby requirements, installs the patch, migrates the test database and starts the site. Plugins are listed and stop the trial before site creation. A theme missing from the official distribution is named and reset to the default.</li>
+<li>After the login page check, review issue and verified attachment counts. In the test site’s details, choose <strong>Open Test Site</strong> and sign in with an account from the backup. On failure, check the stage and reason. Any registered test site stays stopped. Use <strong>Remove Test Site</strong> on this Mac to delete the test site and its data.</li>
+</ol>
+<p>The test site (usually <code>&lt;id&gt;-trial</code>) has its own database, DB user, attachments and ports. LAN access, mail delivery, webhooks, repository auto-fetch, periodic and quit backups are disabled. The trial locks other management operations. Live services keep running and the source site and backup stay unchanged.</p>
+<p>Back up and stop sites before upgrading dependencies yourself with Homebrew. Keep MariaDB on <code>mariadb@11.8</code> and check Ruby compatibility with all installed Redmine versions. The app does not install or upgrade Homebrew packages.</p>
 </section>
 <section id="backup">
 <h2>Save and restore</h2>

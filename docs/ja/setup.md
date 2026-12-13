@@ -4,10 +4,10 @@
 
 ## 入手と初回起動
 
-GitHub リポジトリの「Releases」から `LocalRedmineServer-1.0.0-macos-arm64.zip` と `LocalRedmineServer-1.0.0-macos-arm64.zip.sha256` を入手します。ターミナルでダウンロード先に移動し、次を実行します。
+GitHub リポジトリの「Releases」から `LocalRedmineServer-1.1.0-macos-arm64.zip` と `LocalRedmineServer-1.1.0-macos-arm64.zip.sha256` を入手します。ターミナルでダウンロード先に移動し、次を実行します。
 
 ```sh
-shasum -a 256 -c LocalRedmineServer-1.0.0-macos-arm64.zip.sha256
+shasum -a 256 -c LocalRedmineServer-1.1.0-macos-arm64.zip.sha256
 ```
 
 `OK` を確認して ZIP を展開し、**Local Redmine Server.app** を「アプリケーション」に移します。アプリは ad-hoc 署名で、Apple の公証を受けていません。macOS が起動を止めた場合は、入手元とチェックサムを確認します。一度アプリを開こうとしたあと、「システム設定」→「プライバシーとセキュリティ」で「このまま開く」が表示されていれば選びます。[Apple の手順](https://support.apple.com/ja-jp/102445)
@@ -28,7 +28,7 @@ brew install httpd mariadb@11.8 ruby
 
 ### Ruby と MariaDB を更新する
 
-更新前にサイトを停止し、各サイトのバックアップを取ります。Homebrew での導入や更新は利用者がターミナルで実行します。アプリの「必要なソフトを確認…」では、バージョンや formula の情報を Homebrew に問い合わせることがあります。
+更新前にサイトを停止し、各サイトのバックアップを取ります。Homebrew での導入や更新は利用者がターミナルで実行します。アプリは導入や更新を実行しません。アプリの「必要なソフトを確認…」では、バージョンや formula の情報を Homebrew に問い合わせることがあります。
 
 - MariaDB は `mariadb@11.8` のまま `brew upgrade mariadb@11.8` で更新します。
 - Ruby を更新する前に、Homebrew が導入する予定のバージョンを確認し、導入済みのすべての Redmine 系列がその Ruby に対応しているかを [Redmine 公式のインストールガイド](https://www.redmine.org/projects/redmine/wiki/RedmineInstall#Ruby-interpreter-and-supported-databases)で確認します。アプリが使う formula は `ruby` です。対応している場合は `brew upgrade ruby` を実行し、対応していない場合は更新を見送ります。
@@ -37,7 +37,7 @@ brew install httpd mariadb@11.8 ruby
 
 ## フォルダを選ぶ
 
-![初回起動時のダッシュボード中央にある「データ保存フォルダを選択」ボタン](../screenshots/first-launch-ja.png)
+![初回起動時のダッシュボード中央にある「データ保存フォルダを選択…」ボタン](../screenshots/first-launch-ja.png)
 
 ダッシュボードの「データ保存フォルダを選択…」で、専用のフォルダを選びます。空のフォルダはアプリが初期化し、サイトの登録情報と共有バックアップを保存します。1 台で使う場合はローカルのフォルダで構いません。同期ストレージを使った引き継ぎは [別の Mac に復元する](backup.md#別の-mac-に復元する) を参照してください。
 
@@ -54,9 +54,13 @@ brew install httpd mariadb@11.8 ruby
 
 ### Redmine の更新を確認する
 
-サイト詳細の「更新を確認」をクリックするか、サイト ID を指定して `localredmine redmine check-updates --site tracker` を実行します。導入済みの版と、同じ系列（メジャー・マイナー番号が同じ）で利用できる最新パッチ版を表示します。候補がなければ、その系列に更新がないことを表示します。候補の SHA-256 は公式一覧と版ごとの SHA-256 ファイルで照合します。確認時に取得するのは公式のリリース情報だけで、サイトは変更しません。未検証の新しい系列は別に表示し、このアプリからは導入できません。
+導入済みのサイトを選び、詳細の「更新を確認」をクリックするか、サイト ID を指定して `localredmine redmine check-updates --site tracker` を実行します。導入済みの版と、同じ系列（メジャー・マイナー番号が同じ）で利用できる最新パッチ版を表示します。候補がなければ、その系列に更新がないことを表示します。候補の SHA-256 は公式一覧と版ごとの SHA-256 ファイルで照合します。確認時に取得するのは公式のリリース情報だけで、サイトは変更しません。プレリリースは対象外です。1.1.0 の対応系列は 7.0 です。対応系列は今後のリリースで変わることがあります。未検証の新しい系列は別に表示し、このアプリからは導入できません。
 
-7.0 から 7.1 や 8.0 など、系列をまたぐアップグレードを試す場合は、サイトデータのコピーを用意し、別環境で [Redmine 公式のアップグレード手順](https://www.redmine.org/projects/redmine/wiki/RedmineUpgrade)に従います。新しい系列への対応は、Redmine の正式リリース後にアプリの保守担当者が検証し、以降のアプリのリリースで追加します。
+![Sample Tracker のサイト詳細にある「更新を確認」と Redmine 7.0 系列に更新がないことを示す結果](../screenshots/update-check-ja.png)
+
+更新の確認はサイトごとに行います。候補があれば、本番サイトを変更せずに[テストサイトで更新を試せます](backup.md#テストサイトでパッチ更新を試す)。
+
+7.0 から 7.1 や 8.0 など、系列をまたぐアップグレードを試す場合は、サイトデータのコピーを用意し、別環境で [Redmine 公式のアップグレード手順](https://www.redmine.org/projects/redmine/wiki/RedmineUpgrade)に従います。新しい系列は、Redmine の正式リリース後に保守担当者が検証を済ませてから、今後のアプリのリリースで対応する場合があります。
 
 ### 常時運転する
 

@@ -37,11 +37,13 @@ PYTHONDONTWRITEBYTECODE=1 python3 scripts/verify-redmine-trial.py "$bin/localred
 
 手元の配布物と gem を使う場合は `--archive <ファイル>` と `--gem-cache <ディレクトリ>` を指定します。
 
+撮影時は、模擬リリース一覧と SHA-256 ファイルを置いたフォルダを `LOCALREDMINE_SCREENSHOT_RELEASES` に指定し、使い捨てのデバッグ版アプリを起動します。この指定は「更新を確認」にだけ作用し、バックアップ選択画面まで確認できます。完了画面を撮るには、同じ隔離環境でデバッグ版 CLI から模擬版の試行を実行し、アプリでそのテストサイトを選びます。実際の更新状況はリリース版と公式一覧で確認します。模擬版の画像には、説明文と代替テキストの両方にその旨を明記します。
+
 ## 梱包と検証
 
 ```sh
 scripts/package-app.sh --channel stable
-scripts/verify-app-zip.sh "$LOCALREDMINE_BUILD_ROOT/dist/LocalRedmineServer-1.0.0-macos-arm64.zip"
+scripts/verify-app-zip.sh "$LOCALREDMINE_BUILD_ROOT/dist/LocalRedmineServer-1.1.0-macos-arm64.zip"
 ```
 
 stable の成果物には ad-hoc 署名を付けます。検証スクリプトは ZIP を展開し、アプリ識別子、版、arm64 実行ファイル、アイコン、LICENSE、署名の整合性、英日リソースを確認します。別の候補は `dist/` 配下を `--output-dir` に指定します。試験版は `--channel verify --verify-number N` を使います。版と ZIP 名を維持して stable のビルド番号を変更する場合は `--build-revision N` を指定し、別途検証する際は `LOCALREDMINE_BUILD_REVISION=N` を設定します。

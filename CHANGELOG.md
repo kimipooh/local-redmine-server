@@ -2,13 +2,12 @@
 
 English · [日本語](CHANGELOG.ja.md)
 
-## 1.1.0 - Unreleased
+## 1.1.0 - 2026-12-13
 
-- New sites install the latest stable Redmine in the supported 7.0 series. Installation progress reports newer, unverified series.
-- Site details and the CLI can check for a new patch release in the installed series and verify its official SHA-256 metadata.
-- The setup guide covers Homebrew upgrades for Ruby and MariaDB and trials of Redmine upgrades across series.
-
-- Try a patch update on a separate test site restored from a verified backup. The trial shows each stage, verifies login and attachments, and keeps external integrations off.
+- New sites install the latest stable Redmine in the supported series (7.0), verified against the official SHA-256.
+- Check each site for a newer patch in the same series from site details or the CLI. Newer, unverified series are listed separately and cannot be selected.
+- Try a patch on a separate test site restored from a verified backup. Review progress, the login page check, issue and attachment counts, or the stage and reason for failure. You can remove the test site afterward. The live site and backup stay unchanged.
+- Fixed a startup failure when the app or CLI ran from a path such as `/tmp`. The supervisor check now uses the physical executable path so that `/tmp` and `/private/tmp` resolve to the same file.
 
 ## 1.0.0 - 2026-12-12
 
