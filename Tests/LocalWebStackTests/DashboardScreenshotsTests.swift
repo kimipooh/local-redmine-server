@@ -239,7 +239,7 @@ final class DashboardScreenshotsTests: XCTestCase {
                 try store.checkSharedDirectories(create: true)
                 let generation = RedmineGeneration(context, parent: nil)
                 let archive = store.archive(store.shared, generation.id)
-                try save("Synthetic receipt and size example", to: archive)
+                try makeHandoffArchive(generation, in: root.appending(path: "fixture"), to: archive)
                 let receipt = try RedmineGenerationReceipt(generation: generation, archive: RedminePayload(archive),
                                                            sourceMac: "Demo Mac")
                 try encode(receipt, to: store.metadata(store.shared, generation.id))
@@ -255,6 +255,30 @@ final class DashboardScreenshotsTests: XCTestCase {
 
     private enum XCTUnwrapFailure: Error {
         case reload
+    }
+
+    // The dashboard validates the archive inventory and manifest before listing a backup.
+    private func makeHandoffArchive(_ generation: RedmineGeneration, in folder: URL, to archive: URL) throws {
+        let attachments = folder.appending(path: "attachments")
+        try directory(attachments, privateAccess: true)
+        try directory(folder.appending(path: "config"), privateAccess: true)
+        let sql = folder.appending(path: "db.sql")
+        try save("-- Empty screenshot fixture\n", to: sql)
+        XCTAssertTrue(command(URL(fileURLWithPath: "/usr/bin/gzip"), ["-cn", sql.path],
+                              outputFile: folder.appending(path: "db.sql.gz")).ok)
+        try RedmineArchive.pack(["."], in: attachments, to: folder.appending(path: "files.tar.gz"))
+        try encode(RedmineBackupOptions(production: [:]), to: folder.appending(path: RedmineBackupManifest.configuration))
+        let files = try Dictionary(uniqueKeysWithValues: RedmineBackupManifest.members.map {
+            ($0, try RedminePayload(folder.appending(path: $0)))
+        })
+        let manifest = RedmineBackupManifest(generation: generation,
+            versions: .init(redmine: RedmineRelease.version, ruby: "4.0.4", mariaDB: "11.8.10", bundler: "4.0.0",
+                            application: LocalStack.version),
+            charset: "utf8mb4", collation: "utf8mb4_unicode_ci", plugins: [:], locale: "ja",
+            sourceRoot: String(repeating: "a", count: 24), sourceMac: "Demo Mac", requiresDatabaseCipherKey: false,
+            files: files, counts: Dictionary(uniqueKeysWithValues: RedmineBackupManifest.tables.map { ($0, 0) }))
+        try encode(manifest, to: folder.appending(path: "manifest.json"))
+        try RedmineArchive.pack(["manifest.json", "db.sql.gz", "files.tar.gz", "config"], in: folder, to: archive)
     }
 
     private func installRedmineFixture(in stack: LocalStack, id: String, name: String? = nil, firstPort: UInt16 = 58471) throws {

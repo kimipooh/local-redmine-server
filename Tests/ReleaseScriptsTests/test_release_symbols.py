@@ -16,6 +16,9 @@ class ReleaseSymbolsTests(unittest.TestCase):
                 if not binary.is_file():
                     binary = scratch / "release" / product
                 self.assertTrue(binary.is_file(), str(binary))
+                contents = binary.read_bytes()
+                for marker in (b"LOCALREDMINE_SCREENSHOT_RELEASES", b"--trial-fixture"):
+                    self.assertNotIn(marker, contents, marker.decode())
                 symbols = subprocess.check_output(["nm", str(binary)])
                 names = subprocess.check_output(["swift", "demangle"], input=symbols)
                 for hook in (b"beforeWrite", b"beforeRollbackWrite", b"deletionCheckpoint", b"DeletionInterruption",

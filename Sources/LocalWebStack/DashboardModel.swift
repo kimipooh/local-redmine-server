@@ -1490,8 +1490,16 @@ extension DashboardModel {
     }
 
     func checkRedmineUpdates(_ site: DashboardSite) async throws -> RedmineUpdateCheck {
-        try await Self.background(stack) {
-            try $0.checkRedmineUpdates(id: site.id, expectedCreationID: site.redmineCreationID)
+        try await Self.background(stack) { stack in
+            #if DEBUG
+            // Preview the candidate and backup picker only. Trials still verify their own source.
+            if let path = ProcessInfo.processInfo.environment["LOCALREDMINE_SCREENSHOT_RELEASES"], !path.isEmpty {
+                return try stack.withRedmineTrialFixture(URL(fileURLWithPath: path)) {
+                    try stack.checkRedmineUpdates(id: site.id, expectedCreationID: site.redmineCreationID)
+                }
+            }
+            #endif
+            return try stack.checkRedmineUpdates(id: site.id, expectedCreationID: site.redmineCreationID)
         }
     }
 
