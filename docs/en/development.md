@@ -46,7 +46,16 @@ scripts/package-app.sh --channel stable
 scripts/verify-app-zip.sh "$LOCALREDMINE_BUILD_ROOT/dist/LocalRedmineServer-1.1.0-macos-arm64.zip"
 ```
 
-The stable package is ad-hoc signed. The verifier extracts it and checks app identity, versions, arm64 executables, icon, license, signature integrity, and the English and Japanese resources. Use `--output-dir` inside `dist/` for a separate candidate. For pre-release builds use `--channel verify --verify-number N`. To change a stable build number while keeping its version and ZIP name, pass `--build-revision N`; set `LOCALREDMINE_BUILD_REVISION=N` in a separate verifier invocation.
+The stable package is ad-hoc signed. The verifier extracts it and checks app identity, versions, arm64 executables, icon, license, signature integrity, and the English and Japanese resources. The verified ZIP stays in the build root’s `dist/`. Use `--output-dir` only within `dist/`. This changes only the build copy.
+
+The packager also places the ZIP and its `<zip>.sha256` file in the repository according to the release metadata. Run `shasum -a 256 -c <zip>.sha256` in the destination directory, substituting the ZIP filename for `<zip>`.
+
+- **Stable** — keep official artifacts directly in `releases/`. To change the build number without changing the version or ZIP name, pass `--build-revision N` and set `LOCALREDMINE_BUILD_REVISION=N` when running the verifier separately.
+- **Verify** — use `--channel verify --verify-number N`. These artifacts go in `releases/tests/`. Never mix the two channels or attach verify artifacts to a GitHub Release.
+
+Packaging stops if the destination ZIP or checksum already exists. Never delete earlier artifacts without the maintainer’s instruction. When replacing an official build, move the previous ZIP and checksum together to `releases/superseded/<version>-<first 8 hex of SHA-256>/` using the previous ZIP’s digest, as for 1.0.0.
+
+For isolated packaging tests, set `LOCALREDMINE_RELEASE_ROOT` to an absolute temporary directory outside the source tree. It replaces `releases/` for that run. Verify builds still go in its `tests/` subdirectory.
 
 ## Export a public candidate
 

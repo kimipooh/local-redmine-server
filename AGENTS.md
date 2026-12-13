@@ -22,6 +22,11 @@ Shared rules for people and coding agents working in this repository.
 - Use synthetic data only.
 - Afterwards, record what was run and the results (versions, commands, outcome), stop the services you started, and remove test data that is no longer needed.
 
+## Release artifacts
+
+- Keep official ZIPs and checksums directly in `releases/` and verify builds in `releases/tests/`. Never mix them or attach verify artifacts to a GitHub Release.
+- Never delete earlier artifacts without the maintainer's instruction. Archive superseded official builds in `releases/superseded/<version>-<first 8 hex of SHA-256>/` using the ZIP's digest.
+
 ## Public candidates
 
 - Create public candidates only with `scripts/export-public.sh`. It copies the files listed in `scripts/public-files.txt`; add new public files there.

@@ -84,9 +84,9 @@ def require_legacy_release(metadata):
         raise ValueError("0.9.0 以降は scripts/package-app.sh で手動導入用 ZIP を作成してください")
 
 
-def ensure_available(directory, metadata):
+def ensure_available(directory, metadata, *, sidecar_suffix=".json"):
     archive = directory / metadata["archive"]
-    info = archive.with_suffix(".json")
+    info = archive.with_suffix(sidecar_suffix)
     for path in (archive, info):
         if path.exists() or path.is_symlink():
             raise FileExistsError(f"既存の配布ファイルがあります: {path}")
@@ -101,6 +101,45 @@ def rename_exclusive(source, target):
     if rename(os.fsencode(source), os.fsencode(target), 0x00000004) != 0:
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error), str(target))
+
+
+def package_paths(tag):
+    metadata = describe(tag)
+    root = SOURCE / "releases"
+    if "LOCALREDMINE_RELEASE_ROOT" in os.environ:
+        root = Path(os.environ["LOCALREDMINE_RELEASE_ROOT"])
+        if not root.is_absolute() or root.resolve().is_relative_to(SOURCE):
+            raise ValueError("試験用の配布先はソースの外の絶対パスで指定してください")
+    directory = root / "tests" if metadata["channel"] == "verify" else root
+    for folder in {root, directory}:
+        if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+            raise ValueError(f"配布先には通常のディレクトリが必要です: {folder}")
+    return ensure_available(directory, metadata, sidecar_suffix=".zip.sha256")
+
+
+def place_package(tag, source):
+    archive, checksum = package_paths(tag)
+    if source.name != archive.name:
+        raise ValueError("ZIP の名前が版と一致しません")
+    length, sha256 = digest(source)
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".release-", dir=archive.parent) as temporary:
+        staged_archive = Path(temporary) / archive.name
+        staged_checksum = Path(temporary) / checksum.name
+        shutil.copyfile(source, staged_archive)
+        if digest(staged_archive) != (length, sha256):
+            raise ValueError("コピー先の ZIP が元の ZIP と一致しません")
+        staged_checksum.write_text(f"{sha256}  {archive.name}\n", encoding="ascii")
+        identity = staged_archive.stat()
+        rename_exclusive(staged_archive, archive)
+        try:
+            rename_exclusive(staged_checksum, checksum)
+        except OSError:
+            # Roll back only the ZIP we published, never a replacement.
+            if os.path.samestat(identity, archive.lstat()):
+                archive.unlink()
+            raise
+    return archive
 
 
 def publish(directory, source, metadata, signature):
@@ -247,6 +286,10 @@ def main():
     localizations = commands.add_parser("verify-localizations")
     localizations.add_argument("contents", type=Path)
     localizations.add_argument("--gui-source", type=Path)
+    commands.add_parser("package-preflight").add_argument("tag")
+    place = commands.add_parser("place")
+    place.add_argument("tag")
+    place.add_argument("archive", type=Path)
     for name in ("preflight", "publish"):
         command = commands.add_parser(name)
         command.add_argument("directory", type=Path)
@@ -269,6 +312,10 @@ def main():
             print(data)
         elif args.command == "verify-localizations":
             verify_localizations(args.contents, args.gui_source)
+        elif args.command == "package-preflight":
+            package_paths(args.tag)
+        elif args.command == "place":
+            print(f"配布用 ZIP と SHA-256: {place_package(args.tag, args.archive)}")
         elif args.command == "preflight":
             metadata = describe(args.tag)
             require_legacy_release(metadata)

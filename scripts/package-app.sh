@@ -54,6 +54,7 @@ if [[ -e "$target" || -L "$target" ]]; then
     echo "既存の ZIP があります: $target" >&2
     exit 1
 fi
+python3 "$metadata" package-preflight "$tag"
 
 "$source_dir/scripts/swiftpm.sh" build -c release -debug-info-format none
 bin="$("$source_dir/scripts/swiftpm.sh" build -c release -debug-info-format none --show-bin-path)"
@@ -115,3 +116,4 @@ except FileExistsError:
 PY
 echo "検証済み ZIP: $target"
 shasum -a 256 "$target"
+python3 "$metadata" place "$tag" "$target"

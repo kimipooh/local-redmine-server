@@ -46,7 +46,16 @@ scripts/package-app.sh --channel stable
 scripts/verify-app-zip.sh "$LOCALREDMINE_BUILD_ROOT/dist/LocalRedmineServer-1.1.0-macos-arm64.zip"
 ```
 
-stable の成果物には ad-hoc 署名を付けます。検証スクリプトは ZIP を展開し、アプリ識別子、版、arm64 実行ファイル、アイコン、LICENSE、署名の整合性、英日リソースを確認します。別の候補は `dist/` 配下を `--output-dir` に指定します。試験版は `--channel verify --verify-number N` を使います。版と ZIP 名を維持して stable のビルド番号を変更する場合は `--build-revision N` を指定し、別途検証する際は `LOCALREDMINE_BUILD_REVISION=N` を設定します。
+stable の成果物には ad-hoc 署名を付けます。検証スクリプトは ZIP を展開し、アプリ識別子、版、arm64 実行ファイル、アイコン、LICENSE、署名の整合性、英日リソースを確認します。検証済み ZIP はビルドルートの `dist/` に残ります。`--output-dir` で変更できるのはビルド側の保存先だけで、指定できる範囲は `dist/` 配下です。
+
+梱包スクリプトはリリース情報に従って、ZIP と `<zip>.sha256` をリポジトリにも配置します。配置先で `<zip>` を ZIP のファイル名に置き換え、`shasum -a 256 -c <zip>.sha256` で照合します。
+
+- **正式版（stable）** は `releases/` 直下に置きます。版と ZIP 名を維持してビルド番号を変更する場合は `--build-revision N` を指定し、別途検証する際は `LOCALREDMINE_BUILD_REVISION=N` を設定します。
+- **試験版（verify）** は `--channel verify --verify-number N` で作成し、`releases/tests/` に置きます。正式版と試験版を混在させず、試験版の成果物は GitHub Release に添付しません。
+
+配置先に同名の ZIP またはチェックサムファイルがあると梱包は停止します。管理者の指示なしに過去の成果物を削除しません。正式版を差し替える際は 1.0.0 と同様に、旧 ZIP とチェックサムファイルをまとめて `releases/superseded/<版>-<旧 ZIP の SHA-256 の先頭 8 桁>/` に移します。
+
+梱包試験では `LOCALREDMINE_RELEASE_ROOT` にソースツリー外の一時ディレクトリを絶対パスで指定します。その実行ではここが `releases/` に相当し、試験版はその下の `tests/` に入ります。
 
 ## 公開候補の書き出し
 

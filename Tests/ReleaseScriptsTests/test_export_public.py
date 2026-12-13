@@ -122,7 +122,8 @@ class PublicExportTests(unittest.TestCase):
                          "config/signing.ppk", "config/signing.p12", "config/signing.pfx",
                          "config/id_ed25519")
         paths = [f"docs/{name}" for name in (*names, "STAGE5-private.md", "HANDOFF.md")]
-        paths += ["scripts/release.sh", "config/sparkle-public-ed-key.txt"]
+        paths += ["scripts/release.sh", "config/sparkle-public-ed-key.txt",
+                  "releases/stable.zip.sha256", "releases/tests/verify.zip", "releases/tests/verify.zip.sha256"]
         for path in paths:
             with self.subTest(path=path):
                 self.write(path, "Synthetic site data")
