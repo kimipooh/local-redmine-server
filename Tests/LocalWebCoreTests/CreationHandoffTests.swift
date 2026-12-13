@@ -293,7 +293,9 @@ final class CreationHandoffTests: XCTestCase {
     func testExplicitRestoreProtectsUnsavedBackupBeyondRetentionLimit() throws {
         try withRecoveryFixture { stack, _, store, old, latest in
             let id = store.site.id
-            try stack.setRetentionLimits(site: id, shared: 7, backups: 1)
+            // Each restore prunes ordinary backups automatically. Accumulate three
+            // before lowering the limit so the manual preview has two candidates.
+            try stack.setRetentionLimits(site: id, shared: 7, backups: 3)
             let original = try stack.inode(stack.layout.data)
             XCTAssertTrue(try store.state().unsaved)
             try stack.restore(site: id, generation: latest)
@@ -307,6 +309,7 @@ final class CreationHandoffTests: XCTestCase {
             for generation in [old, latest, old] {
                 try stack.restore(site: id, generation: generation)
             }
+            try stack.setRetentionLimits(site: id, shared: 7, backups: 1)
             let preview = try XCTUnwrap(stack.retentionOverview().sites.first)
             XCTAssertEqual(preview.backups, 4)
             XCTAssertEqual(preview.protectedBackups, [protected])
@@ -317,6 +320,13 @@ final class CreationHandoffTests: XCTestCase {
             XCTAssertEqual(remaining.backups, 2)
             XCTAssertEqual(remaining.protectedBackups, [protected])
             XCTAssertTrue(remaining.backupCandidates.isEmpty)
+            XCTAssertEqual(try stack.inode(backup), original)
+
+            try stack.restore(site: id, generation: latest)
+            let automatic = try XCTUnwrap(stack.retentionOverview().sites.first)
+            XCTAssertEqual(automatic.backups, 2)
+            XCTAssertEqual(automatic.protectedBackups, [protected])
+            XCTAssertTrue(automatic.backupCandidates.isEmpty)
             XCTAssertEqual(try stack.inode(backup), original)
         }
     }
