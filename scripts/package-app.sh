@@ -105,6 +105,8 @@ codesign --force --sign - "$app"
 zip="$work/$(basename "$target")"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
 LOCALREDMINE_BUILD_REVISION="$revision" "$source_dir/scripts/verify-app-zip.sh" "$zip" --tag "$tag"
+sha256="$(shasum -a 256 < "$zip")"
+sha256="${sha256%% *}"
 python3 - "$zip" "$target" <<'PY'
 import os
 import sys
@@ -115,5 +117,5 @@ except FileExistsError:
     sys.exit(f"既存の ZIP があります: {sys.argv[2]}")
 PY
 echo "検証済み ZIP: $target"
-shasum -a 256 "$target"
-python3 "$metadata" place "$tag" "$target"
+printf '%s  %s\n' "$sha256" "$target"
+LOCALREDMINE_BUILD_REVISION="$revision" python3 "$metadata" place "$tag" "$target" --sha256 "$sha256"

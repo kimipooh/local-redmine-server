@@ -55,6 +55,8 @@ The packager also places the ZIP and its `<zip>.sha256` file in the repository a
 
 Packaging stops if the destination ZIP or checksum already exists. Never delete earlier artifacts without the maintainer’s instruction. When replacing an official build, move the previous ZIP and checksum together to `releases/superseded/<version>-<first 8 hex of SHA-256>/` using the previous ZIP’s digest, as for 1.0.0.
 
+If placement fails, the release is incomplete and the verified ZIP remains in `dist/`. Resolve the destination conflict without deleting earlier artifacts, then repackage with a new `--output-dir` under `dist/` — never run `place` manually on an unverified ZIP.
+
 For isolated packaging tests, set `LOCALREDMINE_RELEASE_ROOT` to an absolute temporary directory outside the source tree. It replaces `releases/` for that run. Verify builds still go in its `tests/` subdirectory.
 
 ## Export a public candidate

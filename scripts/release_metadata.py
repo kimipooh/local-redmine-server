@@ -13,6 +13,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+from xml.parsers.expat import ExpatError
+import zipfile
 
 
 SOURCE = Path(__file__).resolve().parent.parent
@@ -108,7 +110,11 @@ def package_paths(tag):
     root = SOURCE / "releases"
     if "LOCALREDMINE_RELEASE_ROOT" in os.environ:
         root = Path(os.environ["LOCALREDMINE_RELEASE_ROOT"])
-        if not root.is_absolute() or root.resolve().is_relative_to(SOURCE):
+        resolved = root.resolve()
+        # A symlink can hide ancestors of either the supplied path or its destination.
+        ancestors = {root, *root.parents, resolved, *resolved.parents}
+        if (not root.is_absolute() or resolved.is_relative_to(SOURCE)
+                or any(path.exists() and path.samefile(SOURCE) for path in ancestors)):
             raise ValueError("試験用の配布先はソースの外の絶対パスで指定してください")
     directory = root / "tests" if metadata["channel"] == "verify" else root
     for folder in {root, directory}:
@@ -117,26 +123,42 @@ def package_paths(tag):
     return ensure_available(directory, metadata, sidecar_suffix=".zip.sha256")
 
 
-def place_package(tag, source):
+def check_package_identity(archive, tag):
+    revision = os.environ.get("LOCALREDMINE_BUILD_REVISION") or None
+    build = describe(tag, revision)["build"]
+    name = "Local Redmine Server.app/Contents/Info.plist"
+    try:
+        with zipfile.ZipFile(archive) as package:
+            if package.namelist().count(name) != 1:
+                raise ValueError("ZIP 内の Info.plist は 1 件必要です")
+            plist = plistlib.loads(package.read(name))
+    except (zipfile.BadZipFile, plistlib.InvalidFileException, ExpatError) as error:
+        raise ValueError("ZIP 内の Info.plist を読み取れません") from error
+    if not isinstance(plist, dict) or plist.get("LRSReleaseTag") != tag or plist.get("CFBundleVersion") != build:
+        raise ValueError("ZIP 内の Info.plist のタグまたはビルド番号が一致しません")
+
+
+def place_package(tag, source, expected_sha256):
     archive, checksum = package_paths(tag)
     if source.name != archive.name:
         raise ValueError("ZIP の名前が版と一致しません")
-    length, sha256 = digest(source)
     archive.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".release-", dir=archive.parent) as temporary:
         staged_archive = Path(temporary) / archive.name
         staged_checksum = Path(temporary) / checksum.name
         shutil.copyfile(source, staged_archive)
-        if digest(staged_archive) != (length, sha256):
-            raise ValueError("コピー先の ZIP が元の ZIP と一致しません")
+        _, sha256 = digest(staged_archive)
+        if sha256 != expected_sha256:
+            raise ValueError("コピー先の ZIP が検証済み ZIP と一致しません")
+        check_package_identity(staged_archive, tag)
         staged_checksum.write_text(f"{sha256}  {archive.name}\n", encoding="ascii")
         identity = staged_archive.stat()
-        rename_exclusive(staged_archive, archive)
         try:
+            rename_exclusive(staged_archive, archive)
             rename_exclusive(staged_checksum, checksum)
-        except OSError:
+        except BaseException:
             # Roll back only the ZIP we published, never a replacement.
-            if os.path.samestat(identity, archive.lstat()):
+            if staged_checksum.exists() and archive.exists() and os.path.samestat(identity, archive.lstat()):
                 archive.unlink()
             raise
     return archive
@@ -290,6 +312,7 @@ def main():
     place = commands.add_parser("place")
     place.add_argument("tag")
     place.add_argument("archive", type=Path)
+    place.add_argument("--sha256", required=True)
     for name in ("preflight", "publish"):
         command = commands.add_parser(name)
         command.add_argument("directory", type=Path)
@@ -315,7 +338,7 @@ def main():
         elif args.command == "package-preflight":
             package_paths(args.tag)
         elif args.command == "place":
-            print(f"配布用 ZIP と SHA-256: {place_package(args.tag, args.archive)}")
+            print(f"配布用 ZIP と SHA-256: {place_package(args.tag, args.archive, args.sha256)}")
         elif args.command == "preflight":
             metadata = describe(args.tag)
             require_legacy_release(metadata)
