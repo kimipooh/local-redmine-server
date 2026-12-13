@@ -265,6 +265,7 @@ final class DashboardModel: ObservableObject {
     @Published private(set) var checkingSoftware = false
     @Published var showingHelp = false
     @Published var panel: Panel?
+    @Published private(set) var restoreProgress: RestoreProgress?
     @Published var restore: GenerationSummary?
     var choosingSharedRoot = false
     @Published private(set) var operation: String?
@@ -1154,6 +1155,8 @@ final class DashboardModel: ObservableObject {
                      waitForPreparationFrame: @escaping () async -> Void = {},
                      choose: @escaping (String) -> QuitChoice) {
         guard quitState.request() else { return }
+        // Move an import into the inline panel so the sheet cannot obscure quit preparation.
+        if restoreProgress?.importing == true, panel == .createSite { panel = nil }
         redmineQuitSites = []
         quitPreparationDrawn = false
         quitLog.info("DB save preparation state published")
@@ -1538,17 +1541,54 @@ extension DashboardModel {
         }
     }
 
-    func migrateRedmine(_ file: URL, id: String, name: String?, key: URL?, withoutKey: Bool) async throws {
-        let (imported, warnings) = try await Self.background(stack) { stack in
-            var warnings: [String] = []
-            let imported = try stack.importRedmineGeneration(from: file, id: id, name: name,
-                cipherKey: key, withoutCipherKey: withoutKey, warning: { warnings.append($0) })
-            return (imported, warnings)
+    private enum RestoreUpdate: Sendable {
+        case step(RestoreEvent)
+        case backup(RedmineGeneration)
+    }
+
+    private func runRestore<T: Sendable>(_ stack: LocalStack, id: UUID,
+        action: @escaping @Sendable (LocalStack, RedmineRestoreReporter) throws -> T) async throws -> T {
+        let (events, updates) = AsyncStream<RestoreUpdate>.makeStream()
+        let language = Localization.languageOverride
+        let worker = Task.detached(priority: .userInitiated) {
+            defer { updates.finish() }
+            let reporter = RedmineRestoreReporter(id: id, backup: { updates.yield(.backup($0)) }) {
+                updates.yield(.step($0))
+            }
+            return try Localization.$languageOverride.withValue(language) { try action(stack, reporter) }
         }
-        await refreshConfiguration(selecting: imported)
-        if !warnings.isEmpty {
-            message = warnings.joined(separator: "\n")
-            messageNeedsAttention = true
+        for await event in events where restoreProgress?.id == id {
+            switch event {
+            case .step(let value): restoreProgress?.receive(value)
+            case .backup(let generation): restoreProgress?.backup = generation
+            }
+        }
+        let result = try await worker.value
+        if restoreProgress?.id == id { restoreProgress?.succeed() }
+        return result
+    }
+
+    func closeRestore(_ id: UUID) {
+        guard restoreProgress?.id == id, restoreProgress?.end != nil else { return }
+        restoreProgress = nil
+    }
+
+    func migrateRedmine(_ file: URL, id: String, name: String?, key: URL?, withoutKey: Bool) {
+        guard !busy else { return }
+        let progress = RestoreProgress(site: id, importing: true)
+        restoreProgress = progress
+        update(appText("redmine.import.title"), selectOnSuccess: { _ in id }) { stack, model in
+            let warnings = try await model.runRestore(stack, id: progress.id) { stack, reporter in
+                var warnings: [String] = []
+                try stack.importRedmineGeneration(from: file, id: id, name: name, cipherKey: key,
+                    withoutCipherKey: withoutKey, warning: { warnings.append($0) }, reporter: reporter)
+                return warnings
+            }
+            model.restoreProgress?.warnings = warnings
+            if !warnings.isEmpty {
+                model.message = warnings.joined(separator: "\n")
+                model.messageNeedsAttention = true
+            }
         }
     }
 
@@ -1924,13 +1964,17 @@ extension DashboardModel {
     }
 
     func restoreRedmine(_ id: String, generation: UUID, key: URL?, withoutKey: Bool = false) {
+        guard !busy else { return }
+        let progress = RestoreProgress(site: id, importing: false)
+        restoreProgress = progress
         let executable = Self.redmineCLI
         update(appText("redmine.restore"), observeDatabaseAfter: true) { stack, model in
             model.redmineLANVerified.remove(id)
-            let result = try await Self.background(stack) {
-                try $0.restoreRedmine(id: id, generation: generation, executable: executable,
-                                      cipherKey: key, withoutCipherKey: withoutKey)
+            let result = try await model.runRestore(stack, id: progress.id) { stack, reporter in
+                try stack.restoreRedmine(id: id, generation: generation, executable: executable,
+                                         cipherKey: key, withoutCipherKey: withoutKey, reporter: reporter)
             }
+            model.restoreProgress?.warnings = result.warnings
             let summary = result.previousDataAvailable == false ? appText("redmine.restored-first-installation")
                 : appText("redmine.restored", result.backup.path)
             model.message = ([summary] + result.warnings).joined(separator: "\n")

@@ -44,7 +44,19 @@ struct DashboardView: View {
                 SettingsView(model: model, chooseSharedRoot: chooseSharedRoot, focusDatabaseAdmin: item == .databaseAdminSettings)
             case .createSite:
                 if model.stack.redmineOnly {
-                    RedmineCreationPanel(model: model, close: { model.panel = nil })
+                    if let progress = model.restoreProgress, progress.importing {
+                        RestoreProgressPanel(model: model, progress: progress, inSheet: true)
+                            .frame(width: 660, height: 540)
+                            .interactiveDismissDisabled()
+                            .alert(appText("dashboardView.cannot-complete-operation"), isPresented: Binding(
+                                get: { model.alertText != nil && model.quitState == .idle },
+                                set: { if !$0 { model.alertText = nil } }
+                            )) {
+                                Button(appText("dashboardPanels.close"), role: .cancel) { model.alertText = nil }
+                            } message: { Text(model.alertText ?? "") }
+                    } else {
+                        RedmineCreationPanel(model: model, close: { model.panel = nil })
+                    }
                 } else if let shared = model.configuration?.sharedRoot {
                     SiteCreationPanel(model: model, htdocs: shared.appending(path: "htdocs"), close: { model.panel = nil })
                 }
@@ -108,7 +120,11 @@ struct DashboardView: View {
             }
         }
         .alert(appText("dashboardView.cannot-complete-operation"), isPresented: Binding(
-            get: { model.alertText != nil }, set: { if !$0 { model.alertText = nil } }
+            get: {
+                if model.restoreProgress != nil && model.quitState != .idle { return false }
+                if model.panel == .createSite && model.restoreProgress?.importing == true { return false }
+                return model.alertText != nil
+            }, set: { if !$0 { model.alertText = nil } }
         )) {
             Button(appText("dashboardPanels.close"), role: .cancel) { model.alertText = nil }
         } message: { Text(model.alertText ?? "") }
@@ -126,7 +142,17 @@ struct DashboardView: View {
             header
             Divider()
             quitProgress
-            if let configuration = model.configuration, model.stack.redmineOnly {
+            if let progress = model.restoreProgress, !progress.importing || model.panel != .createSite {
+                if let configuration = model.configuration {
+                    HSplitView {
+                        siteList(configuration.sites).frame(minWidth: 300, idealWidth: 355)
+                        RestoreProgressPanel(model: model, progress: progress)
+                            .id(progress.id).frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                } else {
+                    RestoreProgressPanel(model: model, progress: progress)
+                }
+            } else if let configuration = model.configuration, model.stack.redmineOnly {
                 warnings
                 HSplitView {
                     siteList(configuration.sites).frame(minWidth: 300, idealWidth: 355)

@@ -558,7 +558,9 @@ func redmineCounts(_ db: RedmineDatabase) throws -> [String: UInt64] {
     return Dictionary(uniqueKeysWithValues: zip(tables, counts))
 }
 
-func verifyRedmineAttachments(_ db: RedmineDatabase, attachments: URL, work: URL, expected: UInt64?) throws {
+func verifyRedmineAttachments(_ db: RedmineDatabase, attachments: URL, work: URL, expected: UInt64?,
+                               trace: RestoreTrace? = nil) throws {
+    trace?.update(.verifyFiles)
     let rows = work.appending(path: "attachment-index")
     defer { try? removeIfPresent(rows) }
     let result = db.query("""
@@ -571,7 +573,8 @@ func verifyRedmineAttachments(_ db: RedmineDatabase, attachments: URL, work: URL
     let lines = data.split(whereSeparator: \.isNewline)
     guard UInt64(lines.count) == expected else { throw LocalWebError(StoredMessage("redmine.attachment-count-changed")) }
     var checked: [String: RedminePayload] = [:]
-    for line in lines {
+    trace?.amount(0, of: UInt64(lines.count), unit: .items)
+    for (index, line) in lines.enumerated() {
         let fields = line.components(separatedBy: "\t")
         guard fields.count == 3, let size = UInt64(fields[1]), fields[0].utf8.count.isMultiple(of: 2) else {
             throw LocalWebError(StoredMessage("redmine.invalid-attachment-reference"))
@@ -600,5 +603,6 @@ func verifyRedmineAttachments(_ db: RedmineDatabase, attachments: URL, work: URL
                 && systemCommand("/sbin/md5", ["-q", target.path], timeout: 60) == fields[2].lowercased()) else {
             throw LocalWebError(StoredMessage("redmine.attachment-content-mismatch"))
         }
+        trace?.amount(UInt64(index + 1), of: UInt64(lines.count), unit: .items)
     }
 }

@@ -6,14 +6,19 @@ struct RedminePayload: Codable, Equatable {
     let sha256: String
 
     init(_ file: URL) throws {
-        _ = try RedmineArchive.regularSize(file)
-        (size, sha256) = try fileDigest(file)
+        try self.init(file, trace: nil)
+    }
+
+    private init(_ file: URL, trace: RestoreTrace?) throws {
+        let total = try RedmineArchive.regularSize(file)
+        (size, sha256) = try fileDigest(file, trace: trace, total: total)
     }
 
     var valid: Bool { size > 0 && size <= RedmineArchive.limit && matches(sha256, #"^[0-9a-f]{64}\z"#) }
 
-    func verify(_ file: URL) throws {
-        guard valid, try RedmineArchive.regularSize(file) == size, try Self(file) == self else {
+    func verify(_ file: URL, trace: RestoreTrace? = nil) throws {
+        trace?.update(.hash)
+        guard valid, try RedmineArchive.regularSize(file) == size, try Self(file, trace: trace) == self else {
             throw LocalWebError(StoredMessage("redmine.backup-integrity-mismatch"))
         }
     }
@@ -118,22 +123,24 @@ struct RedmineBackupManifest: Codable {
     }
 
     static func decodeVerified(_ receipt: RedmineGenerationReceipt, context: RedmineContext,
-                               archive: URL, work: URL, cancelled: @escaping () -> Bool) throws -> RedmineBackupContents {
+                               archive: URL, work: URL, trace: RestoreTrace? = nil, cancelled: @escaping () -> Bool) throws -> RedmineBackupContents {
         try receipt.generation.verify(context, id: receipt.generation.id)
-        return try decodeVerifiedContents(receipt, archive: archive, work: work, cancelled: cancelled)
+        return try decodeVerifiedContents(receipt, archive: archive, work: work, trace: trace, cancelled: cancelled)
     }
 
     // The caller verifies either the registered workspace identity (restore)
     // or the selected external receipt identity (new-site import).
     static func decodeVerifiedContents(_ receipt: RedmineGenerationReceipt, archive: URL, work: URL,
-                                       cancelled: @escaping () -> Bool) throws -> RedmineBackupContents {
-        try receipt.archive.verify(archive)
+                                       trace: RestoreTrace? = nil, cancelled: @escaping () -> Bool) throws -> RedmineBackupContents {
+        try receipt.archive.verify(archive, trace: trace)
+        trace?.begin(.unpackBackup)
         let unpacked = work.appending(path: "archive")
         let attachments = work.appending(path: "files")
         for folder in [unpacked, attachments] {
             try fs.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         }
-        let members = try RedmineArchive.unpack(archive, into: unpacked, cancelled: cancelled)
+        let members = try RedmineArchive.unpack(archive, into: unpacked, trace: trace, cancelled: cancelled)
+        trace?.update(.contents)
         guard members == Self.members.union(["manifest.json"]),
               Set(try fs.contentsOfDirectory(atPath: unpacked.path)) == ["db.sql.gz", "files.tar.gz", "config", "manifest.json"],
               try fs.contentsOfDirectory(atPath: unpacked.appending(path: "config").path) == ["configuration.yml"] else {
@@ -141,6 +148,7 @@ struct RedmineBackupManifest: Codable {
         }
         let manifest = try redmineBackupJSON(Self.self, from: unpacked.appending(path: "manifest.json"))
         try manifest.verify(receipt)
+        trace?.backup(receipt, manifest: manifest)
         for (name, digest) in manifest.files { try digest.verify(unpacked.appending(path: name)) }
         let options = try redmineBackupJSON(RedmineBackupOptions.self, from: unpacked.appending(path: Self.configuration))
         try options.verify()
@@ -170,11 +178,12 @@ struct ValidatedRedmineGenerationSQL {
     let file: URL
     let encryptedValues: Int
 
-    init(contents: RedmineBackupContents, work: URL, termination: RedmineTermination) throws {
+    init(contents: RedmineBackupContents, work: URL, termination: RedmineTermination, trace: RestoreTrace? = nil) throws {
+        trace?.update(.scan)
         file = work.appending(path: "checked.sql")
         let output = try RedmineArchive.newFile(file)
         defer { try? output.close() }
-        let result = try RedmineImportSQL.scanGeneration(contents.sql, output: output) { termination.requested }
+        let result = try RedmineImportSQL.scanGeneration(contents.sql, output: output, trace: trace) { termination.requested }
         encryptedValues = result.encrypted
         try output.synchronize()
     }

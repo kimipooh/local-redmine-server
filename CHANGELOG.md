@@ -4,6 +4,7 @@ English · [日本語](CHANGELOG.ja.md)
 
 ## 1.1.0 - 2026-12-13
 
+- Restoring a saved generation or importing one from Local Web Stack now shows each step, measured progress where available, elapsed time, and the result, including which step failed.
 - New sites install the latest stable Redmine in the supported series (7.0), verified against the official SHA-256.
 - Check each site for a newer patch in the same series from site details or the CLI. Newer, unverified series are listed separately and cannot be selected.
 - Try a patch on a separate test site restored from a verified backup. Review progress, the login page check, issue and attachment counts, or the stage and reason for failure. You can remove the test site afterward. The live site and backup stay unchanged.

@@ -1034,3 +1034,229 @@ enum RedmineTrialPresentation {
         return appText("redmine.trial.outcome." + suffix, stage.label)
     }
 }
+
+struct RestoreProgressPanel: View {
+    @ObservedObject var model: DashboardModel
+    let progress: RestoreProgress
+    var inSheet = false
+    @State private var status: RedmineStatus?
+    @State private var locations: [URL] = []
+
+    private var site: DashboardSite? {
+        model.configuration?.sites.first { $0.id == progress.site && $0.kind == .redmine }
+    }
+
+    var body: some View {
+        ScrollView {
+            RestoreProgressView(progress: progress, service: service, locations: locations,
+                start: canStart ? { if let site { model.controlRedmineSite(site, action: .start) } } : nil,
+                open: openAction, recover: recoveryAction, close: {
+                    model.closeRestore(progress.id)
+                    if inSheet { model.panel = nil }
+                })
+                .padding(18)
+        }
+        .task(id: model.busy) {
+            status = nil
+            locations = []
+            guard !model.busy, progress.end != nil, let site else { return }
+            var previous: RedmineStatus?
+            while !Task.isCancelled {
+                let value = try? await model.readRedmineStatus(site, previous: previous).0
+                let files = await Task.detached { () -> [URL] in
+                    guard let root = value?.dataDirectory.deletingLastPathComponent() else { return [] }
+                    return ["state/restore.json", "state/install.json", "logs/bundler.log", "logs/mariadb-install.log",
+                            "logs/launchd.log", "logs/supervisor-direct.log", "logs/mariadb.log", "logs/puma.log", "logs/apache.log"]
+                        .map { root.appending(path: $0) }
+                        .filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
+                }.value
+                guard !Task.isCancelled else { return }
+                status = value
+                locations = files
+                previous = value
+                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            }
+        }
+    }
+
+    private var service: String {
+        if let site, let status, !model.busy {
+            if status.responding && model.redmineServiceState(site) == .running { return appText("restore.responding") }
+            if status.installed && model.redmineServiceState(site) == .stopped { return appText("redmine.stopped") }
+        }
+        if progress.succeeded, progress.steps.contains(.placeSite) { return appText("restore.placedStopped") }
+        return appText("redmine.state-unverified")
+    }
+
+    private var canStart: Bool {
+        guard let site, let status, status.installed, !status.restoreRecoveryRequired, !status.responding,
+              status.unregistration == nil else { return false }
+        return model.canControlRedmine(site, action: .start)
+    }
+
+    private var openAction: (() -> Void)? {
+        guard let site, let status, status.responding, let url = status.webURL, !status.restoreRecoveryRequired,
+              status.unregistration == nil, !model.busy, model.redmineServiceState(site) == .running else { return nil }
+        return { NSWorkspace.shared.open(url) }
+    }
+
+    private var recoveryAction: (() -> Void)? {
+        guard !progress.importing, let site, !model.busy, status?.restoreRecoveryRequired == true else { return nil }
+        return { model.controlRedmine(site.id, action: .recover) }
+    }
+}
+
+struct RestoreProgressView: View {
+    let progress: RestoreProgress
+    var service: String
+    var locations: [URL] = []
+    var start: (() -> Void)?
+    var open: (() -> Void)?
+    var recover: (() -> Void)?
+    let close: () -> Void
+    @State var expanded = false
+
+    private var title: String {
+        if progress.failure != nil { return appText("restore.failed") }
+        return appText(progress.succeeded ? "restore.success" : "restore.running")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                Spacer()
+                if progress.end != nil {
+                    Button(appText("dashboardPanels.close"), action: close)
+                }
+            }
+            LabeledContent(appText("restore.destination"), value: progress.site)
+            if let plan = progress.plan {
+                HStack {
+                    Text(appText("restore.number", String(progress.number), String(plan.count))).font(.headline)
+                    Spacer()
+                    Text(appText("restore.steps")).foregroundStyle(.secondary)
+                }
+                ProgressView(value: progress.fraction).accessibilityLabel(appText("restore.steps"))
+            } else {
+                Text(appText("restore.stepOnly", String(progress.number))).font(.headline)
+            }
+            if let end = progress.end {
+                result
+                elapsed(end)
+            } else {
+                running
+                TimelineView(.periodic(from: progress.start, by: 1)) { context in elapsed(context.date) }
+            }
+            Divider()
+            ForEach(progress.steps, id: \.self) { step in
+                let state = progress.state(step)
+                let label = appText("restore.state." + state.rawValue)
+                HStack {
+                    Image(systemName: icon(state)).frame(width: 16)
+                    Text(stepLabel(step))
+                    Spacer()
+                    Text(label).font(.callout)
+                }
+                .fontWeight(state == .running || state == .failed ? .semibold : .regular)
+                .foregroundStyle(color(state))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(stepLabel(step) + Localization.listSeparator + label))
+            }
+            Divider()
+            DisclosureGroup(appText("restore.details"), isExpanded: $expanded) {
+                details.font(.callout).textSelection(.enabled)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private var running: some View {
+        Text(stepLabel(progress.current)).font(.headline)
+        if let detail = progress.detail {
+            Text(appText("restore.detail." + detail.rawValue)).font(.callout)
+        }
+        if let amount = progress.amount, amount.total > 0 {
+            ProgressView(value: Double(amount.completed), total: Double(amount.total))
+                .accessibilityLabel(stepLabel(progress.current))
+            Text(amountLabel(amount)).monospacedDigit().font(.callout)
+        } else {
+            ProgressView().progressViewStyle(.linear).accessibilityLabel(stepLabel(progress.current))
+            Text(appText("restore.wait")).font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var result: some View {
+        if let failure = progress.failure {
+            Label(stepLabel(progress.current), systemImage: "xmark.circle.fill").font(.headline).foregroundStyle(.red)
+            if let summary = progress.errorSummary { Text(summary) }
+            Text(appText("restore.outcome." + failure.rawValue))
+            if let recover { Button(appText("redmine.recover"), action: recover) }
+        } else {
+            if let backup = progress.backupLabel { LabeledContent(appText("restore.backup"), value: backup) }
+            LabeledContent(appText("redmine.service-status"), value: service)
+            ForEach(progress.warnings, id: \.self) { warning in
+                Label(warning, systemImage: "exclamationmark.triangle").font(.callout)
+            }
+            if let start { Button(appText("redmine.start"), action: start) }
+            if let open { Button(appText("dashboardView.open-site"), action: open) }
+        }
+    }
+
+    private func elapsed(_ now: Date) -> some View {
+        HStack {
+            Text(appText("restore.elapsed", RestoreProgress.elapsed(now.timeIntervalSince(progress.start))))
+            Spacer()
+            if progress.end == nil, let timing = progress.timings[progress.current] {
+                Text(appText("restore.stepElapsed", RestoreProgress.elapsed(now.timeIntervalSince(timing.start))))
+            }
+        }.monospacedDigit().font(.callout)
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            LabeledContent(appText("restore.started"), value: progress.start.formatted(.dateTime.year().month().day().hour().minute().second().locale(AppLocalization.locale)))
+            ForEach(progress.steps, id: \.self) { step in
+                if let time = progress.timings[step] {
+                    LabeledContent(stepLabel(step), value: [time.start, time.finish].compactMap { $0 }
+                        .map { $0.formatted(.dateTime.hour().minute().second().locale(AppLocalization.locale)) }.joined(separator: " – "))
+                }
+            }
+            if let summary = progress.errorSummary { LabeledContent(appText("restore.reason"), value: summary) }
+            if !locations.isEmpty {
+                Text(appText("restore.records")).fontWeight(.medium)
+                ForEach(locations, id: \.self) { file in Text(verbatim: file.path) }
+            }
+        }.padding(.top, 6)
+    }
+
+    private func amountLabel(_ amount: RestoreEvent.Amount) -> String {
+        if amount.unit == .items {
+            return appText("restore.items", amount.completed.formatted(), amount.total.formatted())
+        }
+        func bytes(_ value: UInt64) -> String {
+            Int64(value).formatted(.byteCount(style: .file).locale(AppLocalization.locale))
+        }
+        return appText("restore.bytes", bytes(amount.completed), bytes(amount.total))
+    }
+
+    private func stepLabel(_ step: RestoreStep) -> String { appText("restore.step." + step.rawValue) }
+
+    private func icon(_ state: RestoreProgress.State) -> String {
+        switch state {
+        case .done: "checkmark"
+        case .running: "play.fill"
+        case .pending: "circle"
+        case .failed: "xmark"
+        }
+    }
+
+    private func color(_ state: RestoreProgress.State) -> Color {
+        switch state {
+        case .done: .primary
+        case .running: .accentColor
+        case .pending: .secondary
+        case .failed: .red
+        }
+    }
+}

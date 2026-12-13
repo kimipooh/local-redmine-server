@@ -71,6 +71,61 @@ final class DashboardScreenshotsTests: XCTestCase {
     }
 
     @MainActor
+    func testRenderRestoreProgressScreenshots() throws {
+        guard let path = ProcessInfo.processInfo.environment["LOCALREDMINE_SCREENSHOTS_DIR"] else {
+            throw XCTSkip("LOCALREDMINE_SCREENSHOTS_DIR を指定した場合にレンダリングします")
+        }
+        let output = URL(fileURLWithPath: path, isDirectory: true)
+        try directory(output)
+        for language in ["ja", "en"] {
+            try Localization.$languageOverride.withValue(language) {
+                for dark in [false, true] {
+                    for scenario in ["checking-backup", "importing-database", "placed-stopped", "failure-details"] {
+                        let start = Date().addingTimeInterval(-252)
+                        var value = RestoreProgress(site: "tracker", importing: false, start: start)
+                        let id = value.id
+                        let plan = RestoreStep.placement
+                        for (index, step) in plan.enumerated() {
+                            let date = start.addingTimeInterval(Double(index * 28))
+                            value.receive(.init(id, step, .started, time: date, plan: plan))
+                            if scenario == "checking-backup", step == .verifyBackup {
+                                value.receive(.init(id, step, .updated, detail: .hash,
+                                                    amount: .init(120_000_000, of: 480_000_000, unit: .bytes)))
+                                break
+                            }
+                            if scenario == "importing-database", step == .restoreDatabase {
+                                value.receive(.init(id, step, .updated, detail: .importSQL))
+                                break
+                            }
+                            if scenario == "failure-details", step == .checkData {
+                                value.receive(.init(id, step, .failed(.unchangedBeforeSwitch, .sql)))
+                                break
+                            }
+                            value.receive(.init(id, step, .completed, time: date.addingTimeInterval(28)))
+                        }
+                        if scenario == "placed-stopped" {
+                            let json = """
+                                {"id":"A15F2E3D-1234-4456-8765-0123456789AB","createdAt":805000000,
+                                "site":"tracker","creationId":"\(UUID())","database":"lw_tracker","format":"localweb.redmine","version":1}
+                                """
+                            value.backup = try JSONDecoder().decode(RedmineGeneration.self, from: Data(json.utf8))
+                            value.backup?.sourceMac = "Studio Mac"
+                            value.succeed()
+                        }
+                        let appearance = dark ? "dark" : "light"
+                        let name = "restore-\(language)-\(appearance)-\(scenario).png"
+                        let view = RestoreProgressView(progress: value, service: appText("redmine.stopped"),
+                            start: {}, close: {}, expanded: scenario == "failure-details")
+                            .padding(22).frame(width: 590, height: scenario == "failure-details" ? 770 : 590, alignment: .topLeading)
+                        try render(view, width: 590, height: scenario == "failure-details" ? 770 : 590,
+                                   to: output.appending(path: name), dark: dark)
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testRenderDashboardScreenshots() async throws {
         guard let path = ProcessInfo.processInfo.environment["LOCALREDMINE_SCREENSHOTS_DIR"] else {
             throw XCTSkip("LOCALREDMINE_SCREENSHOTS_DIR を指定した場合にレンダリングします")
@@ -588,16 +643,16 @@ final class DashboardScreenshotsTests: XCTestCase {
 
     @MainActor
     private func render<V: View>(_ content: V, width: Int, height: Int, to output: URL,
-                                 measureSiteArea: Bool = false) throws {
+                                 measureSiteArea: Bool = false, dark: Bool = false) throws {
         _ = NSApplication.shared
         let rect = NSRect(x: 0, y: 0, width: width, height: height)
         let window = NSWindow(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.appearance = NSAppearance(named: .aqua)
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         let hosting = NSHostingView(rootView: content
             .background(Color(nsColor: .windowBackgroundColor))
             .environment(\.locale, AppLocalization.locale)
-            .environment(\.colorScheme, .light))
+            .environment(\.colorScheme, dark ? .dark : .light))
         window.contentView = hosting
         defer { window.close() }
         window.setContentSize(rect.size)

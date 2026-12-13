@@ -213,7 +213,8 @@ struct RedmineReleaseSource: Sendable {
     }
 
     func extract(_ distribution: RedmineDistribution, archive: URL?, in work: URL,
-                 termination: RedmineTermination, progress: (String) -> Void) throws -> URL {
+                 termination: RedmineTermination, trace: RestoreTrace? = nil, progress: (String) -> Void) throws -> URL {
+        trace?.update(archive == nil ? .download : .copyApp)
         progress(coreText("redmine.install-download"))
         let tarball = work.appending(path: distribution.archive)
         if let archive {
@@ -224,9 +225,11 @@ struct RedmineReleaseSource: Sendable {
                           256 * 1024 * 1024, 300, { termination.requested })
             } catch { throw LocalWebError(StoredMessage("redmine.download-failed")) }
         }
+        trace?.update(.checksum)
         guard try fileDigest(tarball).sha256 == distribution.sha256 else {
             throw LocalWebError(StoredMessage("redmine.download-checksum-mismatch"))
         }
+        trace?.update(.extract)
         progress(coreText("redmine.install-extract"))
         let result = command(URL(fileURLWithPath: "/usr/bin/tar"), ["-xzf", tarball.path, "-C", work.path], timeout: 120,
                              cancelled: { termination.requested })

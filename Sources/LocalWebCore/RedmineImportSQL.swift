@@ -67,10 +67,10 @@ struct RedmineImportSQL {
         }
     }
 
-    static func scanGeneration(_ file: URL, output: FileHandle,
+    static func scanGeneration(_ file: URL, output: FileHandle, trace: RestoreTrace? = nil,
                                cancelled: () -> Bool) throws -> Self {
         try scan(profile: .generation, output: output) { line in
-            try RedmineArchive.readExpandedSQL(file, cancelled: cancelled, line: line)
+            try RedmineArchive.readExpandedSQL(file, trace: trace, cancelled: cancelled, line: line)
         }
     }
 

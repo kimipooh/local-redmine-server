@@ -58,10 +58,10 @@ enum RedmineArchive {
     }
 
     static func unpack(_ archive: URL, into folder: URL, limit: UInt64 = limit,
-                       cancelled: @escaping () -> Bool = { false }) throws -> Set<String> {
+                       trace: RestoreTrace? = nil, cancelled: @escaping () -> Bool = { false }) throws -> Set<String> {
         try requireRealDirectory(folder)
         guard try fs.contentsOfDirectory(atPath: folder.path).isEmpty else { throw invalid }
-        return try scan(archive, into: folder, limit: limit, cancelled: cancelled).files
+        return try scan(archive, into: folder, limit: limit, trace: trace, cancelled: cancelled).files
     }
 
     struct Inventory {
@@ -71,12 +71,12 @@ enum RedmineArchive {
     }
 
     static func scan(_ archive: URL, into folder: URL? = nil, selecting: String? = nil,
-                     limit: UInt64 = limit, cancelled: @escaping () -> Bool = { false }) throws -> Inventory {
+                     limit: UInt64 = limit, trace: RestoreTrace? = nil, cancelled: @escaping () -> Bool = { false }) throws -> Inventory {
         var entries: [String: String] = [:]
         var inventory = Inventory()
         var rootEntry = false
         var longName: String?
-        try readGzip(archive, limit: limit, cancelled: cancelled) { reader in
+        try readGzip(archive, limit: limit, trace: trace, cancelled: cancelled) { reader in
             while true {
                 let header = try reader.exact(512)
                 if header == zero {
@@ -154,17 +154,19 @@ enum RedmineArchive {
         return size
     }
 
-    static func readExpandedSQL(_ file: URL, cancelled: () -> Bool,
+    static func readExpandedSQL(_ file: URL, trace: RestoreTrace? = nil, cancelled: () -> Bool,
                                 line: (Data) throws -> Void) throws -> UInt64 {
         let input = try FileHandle(forReadingFrom: file)
         defer { try? input.close() }
-        return try sqlLines(next: {
+        var info = stat()
+        let size = trace != nil && fstat(input.fileDescriptor, &info) == 0 ? UInt64(max(0, info.st_size)) : 0
+        return try sqlLines(trace: trace, size: size, next: {
             guard !cancelled() else { throw LocalWebError(StoredMessage("redmine.import.cancelled")) }
             return try input.read(upToCount: 64 * 1024)
         }, line: line)
     }
 
-    private static func sqlLines(next: () throws -> Data?, line: (Data) throws -> Void) throws -> UInt64 {
+    private static func sqlLines(trace: RestoreTrace? = nil, size: UInt64 = 0, next: () throws -> Data?, line: (Data) throws -> Void) throws -> UInt64 {
         var total: UInt64 = 0
         var pending = Data()
         while let chunk = try next(), !chunk.isEmpty {
@@ -179,6 +181,7 @@ enum RedmineArchive {
             }
             pending.append(chunk[start...])
             guard pending.count <= 32 * 1024 * 1024 else { throw invalid }
+            trace?.amount(total, of: size)
         }
         if !pending.isEmpty { try line(pending) }
         return total
@@ -194,7 +197,8 @@ enum RedmineArchive {
     }
 
     static func copy(_ source: URL, to destination: URL, limit: UInt64 = limit,
-                     cancelled: @escaping () -> Bool = { false }) throws {
+                     trace: RestoreTrace? = nil, cancelled: @escaping () -> Bool = { false }) throws {
+        trace?.update(.copy)
         let fd = open(source.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
         guard fd >= 0 else { throw invalid }
         let input = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -209,6 +213,7 @@ enum RedmineArchive {
             size += UInt64(data.count)
             guard size <= limit, !cancelled() else { throw invalid }
             try output.write(contentsOf: data)
+            trace?.amount(size, of: UInt64(info.st_size))
         }
         guard size == UInt64(info.st_size) else { throw invalid }
     }
@@ -261,10 +266,10 @@ enum RedmineArchive {
         return UInt64(String(decoding: digits, as: UTF8.self), radix: 8)
     }
 
-    private static func readGzip(_ file: URL, limit: UInt64, cancelled: @escaping () -> Bool,
+    private static func readGzip(_ file: URL, limit: UInt64, trace: RestoreTrace? = nil, cancelled: @escaping () -> Bool,
                                  body: (Reader) throws -> Void) throws {
-        _ = try regularSize(file)
-        try body(Reader(file: file, limit: limit, cancelled: cancelled))
+        let total = try regularSize(file)
+        try body(Reader(file: file, limit: limit, trace: trace, total: total, cancelled: cancelled))
     }
 
     private final class Reader {
@@ -277,7 +282,12 @@ enum RedmineArchive {
         private var count: UInt64 = 0
         private var finished = false
 
-        init(file: URL, limit: UInt64, cancelled: @escaping () -> Bool) throws {
+        private let trace: RestoreTrace?
+        private let total: UInt64
+
+        init(file: URL, limit: UInt64, trace: RestoreTrace?, total: UInt64, cancelled: @escaping () -> Bool) throws {
+            self.trace = trace
+            self.total = total
             input = try openRegular(file)
             compressed = .allocate(capacity: capacity)
             self.limit = limit
@@ -308,6 +318,7 @@ enum RedmineArchive {
                         stream.avail_in = UInt32(chunk.count)
                     }
                     let code = inflate(&stream, Z_NO_FLUSH)
+                    trace?.amount(UInt64(stream.total_in), of: total)
                     if code == Z_STREAM_END {
                         guard stream.avail_in == 0, try input.read(upToCount: 1)?.isEmpty != false else { throw invalid }
                         finished = true

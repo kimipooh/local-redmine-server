@@ -191,8 +191,6 @@ struct RedmineGenerationImportPanel: View {
     @ObservedObject var model: DashboardModel
     @Binding var id: String
     @Binding var name: String
-    @Binding var running: Bool
-    let close: () -> Void
     @State private var suggestedID: String?
     @State private var archive: URL?
     @State private var key: URL?
@@ -224,7 +222,6 @@ struct RedmineGenerationImportPanel: View {
         }
         Text(appText("redmine.generation-key-guidance")).font(.callout)
         if let failure { Text(failure).foregroundStyle(.red) }
-        if running { ProgressView() }
         Button(appText("redmine.import.start")) { startImport(withoutKey: false) }
             .disabled(!canImport)
         if key == nil {
@@ -241,24 +238,13 @@ struct RedmineGenerationImportPanel: View {
         }
     }
 
-    private var canImport: Bool { !id.isEmpty && archive != nil && !running && !model.busy }
+    private var canImport: Bool { !id.isEmpty && archive != nil && !model.busy }
 
     private func startImport(withoutKey: Bool) {
         guard canImport, let archive else { return }
         let key = withoutKey ? nil : self.key
-        running = true
         failure = nil
-        Task {
-            defer { running = false }
-            do {
-                try await model.migrateRedmine(archive, id: id, name: name.isEmpty ? nil : name,
-                                               key: key, withoutKey: withoutKey)
-                running = false
-                close()
-            } catch {
-                failure = error.localizedDescription
-            }
-        }
+        model.migrateRedmine(archive, id: id, name: name.isEmpty ? nil : name, key: key, withoutKey: withoutKey)
     }
 
     private func chooseFile() -> URL? {

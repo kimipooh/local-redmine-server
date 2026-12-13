@@ -1,6 +1,173 @@
 import Darwin
 import Foundation
 
+package enum RestoreStep: String, CaseIterable, Sendable {
+    case prepare, verifyBackup, unpackBackup, checkData, prepareRedmine, restoreDatabase, verifyRestore
+    case placeSite, stopServices, switchData, checkResponse, startRedmine, cleanUp
+
+    static let inspection: [Self] = [.prepare, .verifyBackup, .unpackBackup, .checkData]
+    package static let candidate = inspection + [.prepareRedmine, .restoreDatabase, .verifyRestore]
+    package static let placement = candidate + [.placeSite, .cleanUp]
+    package static func replacement(running: Bool) -> [Self] {
+        candidate + [.stopServices, .switchData] + (running ? [.checkResponse, .startRedmine] : []) + [.cleanUp]
+    }
+}
+
+package enum RestoreDetail: String, CaseIterable, Sendable {
+    case recover, finishPlacement, undoSwitch, restartOriginal, copy, hash, contents, distribution, scan, cipher
+    case environment, download, checksum, extract, copyApp, settings, bundle, initialize, startDB, createDB
+    case migrate, seed, attachments, restartDB, importSQL, migrations, verifyFiles, integrations, commit
+}
+
+package enum RestoreOutcome: String, CaseIterable, Sendable {
+    case unchangedBeforeSwitch, rolledBack, recoveryNeeded, placedButStartFailed, unknown
+}
+
+// Never forward command output or the arguments of a stored error to the progress view.
+package enum RestoreCause: String, CaseIterable, Sendable {
+    case archive, sql, database, dependencies, verification, key, interrupted, other
+
+    init(_ error: Error) {
+        guard let error = error as? LocalWebError, case .localized(let key, _) = error.message else {
+            self = .other
+            return
+        }
+        switch key {
+        case "redmine.invalid-archive", "redmine.backup-integrity-mismatch", "redmine.unexpected-backup-members",
+             "redmine.invalid-backup-receipt", "redmine.invalid-backup-manifest": self = .archive
+        case "redmine.import.sql-line", "redmine.import.encoding", "redmine.import.server": self = .sql
+        case "redmine.sql-import-failed": self = .database
+        case "redmine.bundler-failed", "redmine.download-failed", "redmine.download-checksum-mismatch",
+             "redmine.extraction-failed": self = .dependencies
+        case "redmine.restored-counts-mismatch", "redmine.restored-migrations-invalid",
+             "redmine.attachment-content-mismatch", "redmine.plugin-mismatch": self = .verification
+        case "redmine.invalid-cipher-key", "redmine.migration.key-required", "redmine.cipher-key-unverified": self = .key
+        case "redmine.restore-interrupted", "redmine.import.cancelled": self = .interrupted
+        default: self = .other
+        }
+    }
+}
+
+package struct RestoreEvent: Sendable {
+    package enum Phase: Equatable, Sendable {
+        case started, updated, completed, skipped, failed(RestoreOutcome, RestoreCause)
+    }
+    package struct Amount: Sendable {
+        package enum Unit: Sendable { case bytes, items }
+        package let completed, total: UInt64
+        package let unit: Unit
+
+        package init(_ completed: UInt64, of total: UInt64, unit: Unit) {
+            self.completed = completed
+            self.total = total
+            self.unit = unit
+        }
+    }
+
+    package let operationID: UUID
+    package let step: RestoreStep
+    package let phase: Phase
+    package let time: Date
+    package let plan: [RestoreStep]?
+    package let detail: RestoreDetail?
+    package let amount: Amount?
+
+    package init(_ operationID: UUID, _ step: RestoreStep, _ phase: Phase, time: Date = Date(),
+                 plan: [RestoreStep]? = nil, detail: RestoreDetail? = nil, amount: Amount? = nil) {
+        self.operationID = operationID
+        self.step = step
+        self.phase = phase
+        self.time = time
+        self.plan = plan
+        self.detail = detail
+        self.amount = amount
+    }
+}
+
+// The dashboard supplies non-blocking AsyncStream yields only. Backup metadata travels
+// separately from step telemetry and never becomes part of the CLI result or journal.
+public struct RedmineRestoreReporter: Sendable {
+    package let id: UUID
+    let backup: @Sendable (RedmineGeneration) -> Void
+    let report: @Sendable (RestoreEvent) -> Void
+
+    package init(id: UUID, backup: @escaping @Sendable (RedmineGeneration) -> Void = { _ in },
+                 report: @escaping @Sendable (RestoreEvent) -> Void) {
+        self.id = id
+        self.backup = backup
+        self.report = report
+    }
+}
+
+// Confined to the synchronous restore worker. Only immutable values cross to the UI.
+final class RestoreTrace {
+    #if DEBUG
+    // Tests provide an installed candidate and a file-backed client instead of
+    // starting MariaDB and Rails. Publication, switching and recovery stay live.
+    @TaskLocal static var installFixture: (@Sendable (RedmineContext) throws -> Void)?
+    #endif
+
+    private let reporter: RedmineRestoreReporter?
+    private(set) var step = RestoreStep.prepare
+    private var detail: RestoreDetail?
+    private var previous: UInt64?
+    private var lastUpdate = ContinuousClock.now
+    var outcome = RestoreOutcome.unchangedBeforeSwitch
+
+    init(_ reporter: RedmineRestoreReporter?) { self.reporter = reporter }
+
+    func run<T>(_ stack: LocalStack, wait: Bool = true, plan: [RestoreStep]? = nil,
+                _ body: () throws -> T) throws -> T {
+        emit(.started, plan: plan)
+        do {
+            let result = try stack.locked(wait: wait, body)
+            emit(.completed)
+            return result
+        } catch {
+            emit(.failed(outcome, RestoreCause(error)))
+            throw error
+        }
+    }
+
+    func backup(_ receipt: RedmineGenerationReceipt, manifest: RedmineBackupManifest) {
+        guard let reporter else { return }
+        var generation = receipt.generation
+        generation.sourceMac = receipt.sourceMac ?? manifest.sourceMac
+        reporter.backup(generation)
+    }
+
+    func begin(_ next: RestoreStep, plan: [RestoreStep]? = nil) {
+        emit(.completed)
+        step = next
+        detail = nil
+        previous = nil
+        emit(.started, plan: plan)
+    }
+
+    func update(_ value: RestoreDetail?, plan: [RestoreStep]? = nil) {
+        detail = value
+        previous = nil
+        emit(.updated, plan: plan)
+    }
+
+    func amount(_ done: UInt64, of total: UInt64, unit: RestoreEvent.Amount.Unit = .bytes) {
+        guard reporter != nil, total > 0, done <= total else { return }
+        let now = ContinuousClock.now
+        if let previous {
+            guard done > previous, done == total || done - previous >= (total - 1) / 100 + 1
+                    || now - lastUpdate >= .milliseconds(200) else { return }
+        }
+        previous = done
+        lastUpdate = now
+        emit(.updated, amount: .init(done, of: total, unit: unit))
+    }
+
+    private func emit(_ phase: RestoreEvent.Phase, plan: [RestoreStep]? = nil, amount: RestoreEvent.Amount? = nil) {
+        guard let reporter else { return }
+        reporter.report(.init(reporter.id, step, phase, plan: plan, detail: detail, amount: amount))
+    }
+}
+
 struct RedmineRestoreSwap: Codable {
     enum Part: String, CaseIterable, Codable {
         case data, attachments, secrets, app, gems
@@ -122,9 +289,11 @@ extension LocalStack {
     public func restoreRedmine(id: String, generation: UUID, executable: URL,
                                archive: URL? = nil, gemCache: URL? = nil, cipherKey: URL? = nil,
                                withoutCipherKey: Bool = false,
+                               reporter: RedmineRestoreReporter? = nil,
                                progress: (String) -> Void = { _ in }) throws -> RedmineRestoreResult {
         let termination = RedmineTermination()
-        return try locked {
+        let trace = RestoreTrace(reporter)
+        return try trace.run(self) {
             try requireRedmineMaintenanceAccess(id)
             let (initial, registered) = try redmineLocalOrRegisteredContext(id)
             var context = initial
@@ -140,7 +309,7 @@ extension LocalStack {
                       try confirmedRedmineMaintenanceScope(context) == nil else { throw CreationMismatch() }
             }
             if let unregistration, unregistration.stage != .unregistered { try context.requireRedmineRegistered() }
-            context = try recoverRedmineRestoreLocked(context, executable: executable)
+            context = try recoverRedmineRestoreLocked(context, executable: executable, trace: trace)
             if try context.unregistrationStatus()?.stage == .unregistered {
                 try context.requireRedmineRestoreWorkspace()
                 guard try !RedmineLaunchd.live.daemonPresent(context), entryIsMissing(context.agentFile),
@@ -150,9 +319,11 @@ extension LocalStack {
             }
             let store = RedmineGenerationStore(context: context)
             let source: (record: RedmineGenerationReceipt, folder: URL)
-            if let local = try? store.localArchive(generation),
+            let local = try? store.localArchive(generation)
+            trace.begin(.verifyBackup)
+            if let local,
                store.matchesCurrentPublication(local.record),
-               (try? local.record.archive.verify(store.archive(local.folder, generation))) != nil {
+               (try? local.record.archive.verify(store.archive(local.folder, generation), trace: trace)) != nil {
                 source = local
             } else {
                 guard registered else { throw LocalWebError(StoredMessage("redmine.backup-storage-unavailable")) }
@@ -165,25 +336,30 @@ extension LocalStack {
             try fs.createDirectory(at: work, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             defer { try? removeIfPresent(work) }
             let copy = store.archive(work, generation)
-            try RedmineArchive.copy(store.archive(source.folder, generation), to: copy) { termination.requested }
+            try RedmineArchive.copy(store.archive(source.folder, generation), to: copy, trace: trace) { termination.requested }
             if source.folder == store.shared || source.folder == store.legacy {
                 try store.requireUnprunedSharedArchive(generation, in: source.folder)
             }
-            let contents = try RedmineBackupManifest.decodeVerified(record, context: context, archive: copy, work: work) {
+            let contents = try RedmineBackupManifest.decodeVerified(record, context: context, archive: copy, work: work, trace: trace) {
                 termination.requested
             }
+            trace.begin(.checkData)
+            trace.update(.distribution)
             guard let recorded = contents.manifest.distribution else { throw CreationMismatch() }
             let release = try RedmineReleaseSource.current.resolve(recorded: recorded, in: work, termination: termination)
-            let sql = try ValidatedRedmineGenerationSQL(contents: contents, work: work, termination: termination)
+            let sql = try ValidatedRedmineGenerationSQL(contents: contents, work: work, termination: termination, trace: trace)
+            trace.update(.cipher)
             let cipher = try RedmineGenerationCipher(required: contents.manifest.requiresDatabaseCipherKey,
                 encrypted: sql.encryptedValues, file: cipherKey, withoutKey: withoutCipherKey)
             let sandbox = try redmineSQLSandboxArguments(context.settings, required: true)
 
             if registered, entryIsMissing(context.files.root),
                release != .legacy || context.site.redmine?.distribution != release {
+                trace.begin(.prepareRedmine, plan: RestoreStep.placement)
                 let warnings = try restoreGenerationOnNewMac(contents, into: context, release: release, sql: sql,
                     cipher: cipher, sandbox: sandbox, work: work, archive: archive, gemCache: gemCache,
-                    termination: termination, progress: progress)
+                    termination: termination, trace: trace, progress: progress)
+                trace.begin(.cleanUp)
                 return RedmineRestoreResult(generation: record.generation, backup: source.folder,
                     counts: contents.manifest.counts, warnings: warnings, previousDataAvailable: false)
             }
@@ -193,6 +369,8 @@ extension LocalStack {
                     throw LocalWebError(StoredMessage("redmine.restore-partial-installation"))
                 }
             }
+            trace.begin(.prepareRedmine)
+            trace.update(.environment)
             let independentCandidate = context.site.redmine?.distribution != release
             var migrationIDs: Set<UInt64>?
             var verifiedApp: URL?
@@ -200,7 +378,8 @@ extension LocalStack {
                 let reference = work.appending(path: "reference")
                 try directory(reference, privateAccess: true)
                 let app = try RedmineReleaseSource.current.extract(release, archive: archive, in: reference,
-                    termination: termination, progress: progress)
+                    termination: termination, trace: trace, progress: progress)
+                trace.update(.environment)
                 let software = RedmineSoftware(settings: context.settings)
                 try software.check()
                 try software.checkRubyRequirement(in: app)
@@ -215,8 +394,10 @@ extension LocalStack {
                         throw LocalWebError(StoredMessage("redmine.locale-not-provided", locale))
                     }
                 }
+                // This installation can modify the destination before any swaps.
+                trace.outcome = .unknown
                 try installRedmineLocked(context, locale: locale, ports: nil, archive: archive,
-                                         gemCache: gemCache, termination: termination, verifiedApp: verifiedApp, progress: progress)
+                                         gemCache: gemCache, termination: termination, verifiedApp: verifiedApp, trace: trace, progress: progress)
             }
             let original = try registered ? requireInstalledRedmine(context) : offlineRedmineRestoreJournal(context)
             if try redmineSupervisor(.daemon, context: context) != nil {
@@ -224,6 +405,7 @@ extension LocalStack {
             }
             let previousScope = try confirmedRedmineMaintenanceScope(context)
             let running = previousScope == .full
+            trace.update(.environment, plan: RestoreStep.replacement(running: running))
             if !running, try agentLoaded(context) { throw LocalWebError(StoredMessage("redmine.scope-unsupported")) }
             let transactionId = UUID()
             let folder = try redmineRestoreFolder(transactionId, createParent: true)
@@ -239,7 +421,13 @@ extension LocalStack {
                 try? removeIfPresent(folder)
                 throw error
             }
-            let candidate = try redmineRestoreCandidate(context, folder: folder, incoming: tx.incoming)
+            let candidate: RedmineContext
+            do { candidate = try redmineRestoreCandidate(context, folder: folder, incoming: tx.incoming) }
+            catch {
+                // The preparing journal is already durable and this failure precedes automatic recovery.
+                trace.outcome = .recoveryNeeded
+                throw error
+            }
             let warnings: [String]
             do {
                 try writeRedminePrivate(JSONEncoder().encode(original), to: folder.appending(path: "original-install.json"))
@@ -251,13 +439,13 @@ extension LocalStack {
                     journal.token = original.token
                     try writeRedmineJournal(journal, context: candidate)
                     try installRedmineLocked(candidate, locale: nil, ports: nil, archive: archive, gemCache: gemCache,
-                                             termination: termination, preparingImport: true, progress: progress)
+                                             termination: termination, preparingImport: true, trace: trace, progress: progress)
                     warnings = try loadGeneration(contents, sql: sql, into: candidate, cipher: cipher,
-                        sandbox: sandbox, work: work, termination: termination, importing: false).1
+                        sandbox: sandbox, work: work, termination: termination, importing: false, trace: trace).1
                 } else {
                     warnings = try populateRedmineCandidate(candidate, from: context, journal: original, contents: contents,
                         sql: sql, cipher: cipher, sandbox: sandbox, work: work, termination: termination,
-                        migrationIDs: migrationIDs)
+                        migrationIDs: migrationIDs, trace: trace)
                 }
                 try candidate.removeShortSocketDirectory()
                 warnings.forEach(progress)
@@ -269,7 +457,7 @@ extension LocalStack {
                     guard try offlineRedmineRestoreJournal(context) == original else { throw CreationMismatch() }
                 }
             } catch {
-                try failRedmineGenerationRestore(error, context: context, executable: executable)
+                try failRedmineGenerationRestore(error, context: context, executable: executable, trace: trace)
             }
             var restored = original
             if independentCandidate { restored.useDistribution(release) }
@@ -278,7 +466,7 @@ extension LocalStack {
             restored.restoredAt = Date()
             restored.requiresDatabaseCipherKey = contents.manifest.requiresDatabaseCipherKey || cipher.key != nil || sql.encryptedValues > 0
             try switchRedmineGeneration(tx, context: context, candidate: candidate, restored: restored,
-                                        executable: executable, termination: termination)
+                                        executable: executable, termination: termination, trace: trace)
             return RedmineRestoreResult(generation: record.generation, backup: folder,
                                         counts: contents.manifest.counts, warnings: warnings)
         }
@@ -286,7 +474,7 @@ extension LocalStack {
 
     func switchRedmineGeneration(_ prepared: RedmineRestoreRecord, context initial: RedmineContext,
                                  candidate: RedmineContext, restored: RedmineJournal, executable: URL,
-                                 termination: RedmineTermination) throws {
+                                 termination: RedmineTermination, trace: RestoreTrace? = nil) throws {
         var tx = prepared
         var context = initial
         do {
@@ -296,9 +484,17 @@ extension LocalStack {
             tx.swaps = try parts.map { try RedmineRestoreSwap($0, active: context, staged: candidate) }
             tx.phase = .switching
             try writeRedmineRestore(tx, context: context)
+            trace?.begin(.stopServices)
             try stopRedmine(context)
+            trace?.begin(.switchData)
             try withLocalLock(at: context.supervisorLock, wait: false) {
-                for swap in tx.swaps { try swap.apply(active: context, staged: candidate, forward: true) }
+                let count = UInt64(tx.swaps.count)
+                trace?.amount(0, of: count, unit: .items)
+                for (index, swap) in tx.swaps.enumerated() {
+                    try swap.apply(active: context, staged: candidate, forward: true)
+                    trace?.amount(UInt64(index + 1), of: count, unit: .items)
+                }
+                trace?.update(.commit)
                 var journal = restored
                 journal.dataIdentity = try FolderIdentity(context.files.data)
                 try writeRedmineJournal(journal, context: context)
@@ -309,19 +505,25 @@ extension LocalStack {
                 tx.phase = .testing
                 try writeRedmineRestore(tx, context: context)
             }
-            if tx.running { try probeRestoredRedmine(context, termination: termination) }
+            if tx.running {
+                trace?.begin(.checkResponse)
+                try probeRestoredRedmine(context, termination: termination)
+            }
             guard !termination.requested else { throw LocalWebError(StoredMessage("redmine.restore-interrupted")) }
             tx.phase = .committed
             try writeRedmineRestore(tx, context: context)
         } catch {
-            try failRedmineGenerationRestore(error, context: context, executable: executable)
+            try failRedmineGenerationRestore(error, context: context, executable: executable, trace: trace)
         }
-        try recoverRedmineRestoreLocked(context, executable: executable)
+        trace?.outcome = .recoveryNeeded
+        try recoverRedmineRestoreLocked(context, executable: executable, trace: trace, committed: true)
     }
 
-    private func failRedmineGenerationRestore(_ error: Error, context: RedmineContext, executable: URL) throws -> Never {
-        do { try recoverRedmineRestoreLocked(context, executable: executable) }
+    private func failRedmineGenerationRestore(_ error: Error, context: RedmineContext, executable: URL,
+                                              trace: RestoreTrace?) throws -> Never {
+        do { try recoverRedmineRestoreLocked(context, executable: executable, trace: trace) }
         catch let recovery {
+            trace?.outcome = .recoveryNeeded
             throw LocalWebError(StoredMessage("redmine.restore-recovery-pending", error.localizedDescription, recovery.localizedDescription))
         }
         throw error
@@ -330,7 +532,7 @@ extension LocalStack {
     private func restoreGenerationOnNewMac(_ contents: RedmineBackupContents, into context: RedmineContext,
                                            release: RedmineDistribution, sql: ValidatedRedmineGenerationSQL,
                                            cipher: RedmineGenerationCipher, sandbox: [String], work: URL, archive: URL?,
-                                           gemCache: URL?, termination: RedmineTermination, progress: (String) -> Void) throws -> [String] {
+                                           gemCache: URL?, termination: RedmineTermination, trace: RestoreTrace, progress: (String) -> Void) throws -> [String] {
         guard let previous = context.site.redmine, entryIsMissing(context.agentFile), try !agentLoaded(context),
               try !RedmineLaunchd.live.daemonPresent(context) else { throw CreationMismatch() }
         let registration = RedmineRegistration(release)
@@ -340,16 +542,18 @@ extension LocalStack {
                                            workspace: work.appending(path: "candidate"))
         return try Result {
             try installRedmineLocked(candidate, locale: contents.manifest.locale, ports: nil, archive: archive, gemCache: gemCache,
-                                     termination: termination, preparingImport: true, progress: progress)
+                                     termination: termination, preparingImport: true, trace: trace, progress: progress)
             let (loaded, warnings) = try loadGeneration(contents, sql: sql, into: candidate, cipher: cipher, sandbox: sandbox,
-                                                       work: work, termination: termination, importing: false)
+                                                       work: work, termination: termination, importing: false, trace: trace)
+            trace.begin(.placeSite)
             var ready = loaded
             ready.restoredAt = Date()
             ready.restoredGeneration = contents.manifest.generation.id
             try writeRedmineJournal(ready, context: candidate)
             try candidate.removeShortSocketDirectory()
             guard !termination.requested, entryIsMissing(context.files.root) else { throw CreationMismatch() }
-            try publishFirstRedmineRestore(candidate, into: context, journal: ready, previous: previous)
+            try publishFirstRedmineRestore(candidate, into: context, journal: ready, previous: previous, trace: trace)
+            trace.outcome = .unknown
             return warnings
         }.finishing {
             if !entryIsMissing(candidate.files.root) {
@@ -359,7 +563,7 @@ extension LocalStack {
     }
 
     func publishFirstRedmineRestore(_ candidate: RedmineContext, into context: RedmineContext,
-                                    journal: RedmineJournal, previous: RedmineRegistration) throws {
+                                    journal: RedmineJournal, previous: RedmineRegistration, trace: RestoreTrace? = nil) throws {
         let parent = context.files.root.deletingLastPathComponent()
         try directory(parent, privateAccess: true)
         try requireRedminePrivate(parent, mode: 0o700, type: S_IFDIR)
@@ -370,6 +574,7 @@ extension LocalStack {
         guard renamex_np(candidate.files.root.path, context.files.root.path, UInt32(RENAME_EXCL)) == 0 else {
             throw backupError("volume", context.site.id)
         }
+        trace?.outcome = .recoveryNeeded
         _ = try finishFirstRedmineRestore(tx, context: context)
     }
 
@@ -406,10 +611,15 @@ extension LocalStack {
     }
 
     @discardableResult
-    func recoverRedmineRestoreLocked(_ initial: RedmineContext, executable: URL?) throws -> RedmineContext {
+    func recoverRedmineRestoreLocked(_ initial: RedmineContext, executable: URL?,
+                                     trace: RestoreTrace? = nil, committed: Bool = false) throws -> RedmineContext {
         var context = initial
         try LocalStack(home: context.home).requireNoBackupRestore(context.site.id)
         guard !entryIsMissing(context.restoreJournal) else { return context }
+        let previous = trace?.outcome
+        let resuming = trace?.step == .prepare
+        trace?.outcome = .recoveryNeeded
+        if !committed { trace?.update(.recover) }
         try requireRedmineMaintenanceAccess(context.site.id)
         var tx = try readRedmineRestore(context)
         let registered = tx.registered ?? !entryIsMissing(context.settings.sites)
@@ -418,17 +628,31 @@ extension LocalStack {
             try tx.verify(refreshed)
             context = refreshed
         }
-        if tx.phase == .publishing { return try finishFirstRedmineRestore(tx, context: context) }
+        if tx.phase == .publishing {
+            trace?.update(.finishPlacement)
+            let placed = try finishFirstRedmineRestore(tx, context: context)
+            trace?.outcome = .unknown
+            return placed
+        }
         let folder = try redmineRestoreFolder(tx.id, createParent: false)
         if tx.phase == .committed {
             guard try FolderIdentity(folder) == tx.folder else { throw CreationMismatch() }
             if try context.unregistrationStatus()?.stage == .unregistered { try context.finishRedmineRegistration() }
-            if tx.running, tx.previousScope == .full, let executable { try startRedmineLocked(context, executable: executable) }
+            if tx.running, tx.previousScope == .full, let executable {
+                if committed { trace?.begin(.startRedmine) }
+                else { trace?.update(.restartOriginal) }
+                if committed { trace?.outcome = .placedButStartFailed }
+                try startRedmineLocked(context, executable: executable)
+                trace?.outcome = .recoveryNeeded
+            }
+            if committed { trace?.begin(.cleanUp) }
             try removeIfPresent(context.restoreJournal)
+            trace?.outcome = .unknown
             return context
         }
         let candidate = try redmineRestoreCandidate(context, folder: folder, incoming: tx.incoming)
         var active = context
+        let reversing = tx.phase == .switching || tx.phase == .testing
         if tx.phase != .rolledBack {
             guard try FolderIdentity(folder) == tx.folder else { throw CreationMismatch() }
             try requireRedminePrivate(folder, mode: 0o700, type: S_IFDIR)
@@ -438,7 +662,8 @@ extension LocalStack {
                 try cleanRedmineChildren(candidate)
                 try candidate.removeShortSocketDirectory()
             }
-            if tx.phase == .switching || tx.phase == .testing {
+            if reversing {
+                trace?.update(.undoSwitch)
                 try stopRedmine(redmineRestoreShutdownContext(context, original: tx.original, incoming: tx.incoming))
                 try withLocalLock(at: context.supervisorLock, wait: false) {
                     for swap in tx.swaps.reversed() { try swap.apply(active: context, staged: candidate, forward: false) }
@@ -459,8 +684,12 @@ extension LocalStack {
             guard try FolderIdentity(folder) == tx.folder else { throw CreationMismatch() }
             try removeIfPresent(folder)
         }
-        if tx.running, tx.previousScope == .full, let executable { try startRedmineLocked(active, executable: executable) }
+        if tx.running, tx.previousScope == .full, let executable {
+            trace?.update(.restartOriginal)
+            try startRedmineLocked(active, executable: executable)
+        }
         try removeIfPresent(context.restoreJournal)
+        trace?.outcome = resuming ? .unknown : (reversing ? .rolledBack : (previous ?? .unknown))
         return active
     }
 
@@ -494,12 +723,14 @@ extension LocalStack {
                                            journal: RedmineJournal, contents: RedmineBackupContents,
                                            sql: ValidatedRedmineGenerationSQL, cipher: RedmineGenerationCipher,
                                            sandbox: [String], work: URL, termination: RedmineTermination,
-                                           migrationIDs: Set<UInt64>?) throws -> [String] {
+                                           migrationIDs: Set<UInt64>?, trace: RestoreTrace) throws -> [String] {
         for folder in [candidate.files.root, candidate.files.run, candidate.files.logs, candidate.files.config,
                        candidate.secrets, candidate.files.root.appending(path: "tmp")] {
             try fs.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         }
+        trace.update(.copyApp)
         try fs.copyItem(at: context.app, to: candidate.app)
+        trace.update(.settings)
         try fs.moveItem(at: contents.attachments, to: candidate.attachments)
         for name in ["app", "read", "maintenance", "rails"] {
             try writeRedminePrivate(Data(randomSecret().utf8), to: candidate.secrets.appending(path: name))
@@ -509,17 +740,22 @@ extension LocalStack {
         try candidate.prepareRuntime()
         var config = RedmineConfiguration(context: candidate, journal: journal)
         try config.configureRailsSettings()
+        trace.update(.initialize)
         try initializeRedmineDatabase(config, termination: termination)
         var staging = journal
         staging.stage = .dataDirectory
         staging.dataIdentity = try FolderIdentity(candidate.files.data)
         config = RedmineConfiguration(context: candidate, journal: staging)
         let result = Result {
+            trace.update(.startDB)
             try startRedmineDB(config, termination: termination)
             let db = RedmineDatabase(configuration: config)
+            trace.update(.createDB)
             try db.provision(charset: contents.manifest.charset, collation: contents.manifest.collation) {}
-            try importRedmineSQL(sql.file, config: config, termination: termination, sandbox: sandbox)
-            try verifyRestoredRedmine(contents, config: config, work: work, termination: termination, migrationIDs: migrationIDs)
+            trace.begin(.restoreDatabase)
+            try replayGeneration(sql, config: config, termination: termination, sandbox: sandbox, trace: trace)
+            try verifyRestoredRedmine(contents, config: config, work: work, termination: termination, migrationIDs: migrationIDs, trace: trace)
+            trace.update(.cipher)
             return try cipher.verify(in: config, termination: termination)
         }
         try cleanRedmineChildren(candidate)
@@ -527,8 +763,17 @@ extension LocalStack {
     }
 }
 
+func replayGeneration(_ sql: ValidatedRedmineGenerationSQL, config: RedmineConfiguration,
+                      termination: RedmineTermination, sandbox: [String], trace: RestoreTrace?) throws {
+    trace?.update(.importSQL)
+    try importRedmineSQL(sql.file, config: config, termination: termination, sandbox: sandbox)
+    trace?.begin(.verifyRestore)
+}
+
 func verifyRestoredRedmine(_ contents: RedmineBackupContents, config: RedmineConfiguration,
-                           work: URL, termination: RedmineTermination, migrationIDs: Set<UInt64>? = nil) throws {
+                           work: URL, termination: RedmineTermination, migrationIDs: Set<UInt64>? = nil,
+                           trace: RestoreTrace? = nil) throws {
+    trace?.update(.migrations)
     let db = RedmineDatabase(configuration: config)
     guard db.ownsSchema() else { throw CreationMismatch() }
     if config.journal.distribution != .legacy {
@@ -544,7 +789,7 @@ func verifyRestoredRedmine(_ contents: RedmineBackupContents, config: RedmineCon
         throw LocalWebError(StoredMessage("redmine.restored-counts-mismatch"))
     }
     try verifyRedmineAttachments(db, attachments: config.context.attachments, work: work,
-                                 expected: contents.manifest.counts["attachments"])
+                                 expected: contents.manifest.counts["attachments"], trace: trace)
 }
 
 func verifyStandardRedmineMigrations(_ db: RedmineDatabase, ids: Set<UInt64>) throws {

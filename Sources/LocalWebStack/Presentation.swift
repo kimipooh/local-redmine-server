@@ -417,3 +417,109 @@ struct RedmineServiceTiles {
                  tile(.mariadb, "MariaDB", components?.mariaDB)]
     }
 }
+
+struct RestoreProgress {
+    struct Timing {
+        let start: Date
+        var finish: Date?
+    }
+    enum State: String { case pending, running, done, failed }
+
+    let id: UUID
+    let site: String
+    let importing: Bool
+    let start: Date
+    private(set) var plan: [RestoreStep]?
+    private(set) var steps: [RestoreStep] = RestoreStep.candidate
+    private(set) var timings: [RestoreStep: Timing] = [:]
+    private(set) var current: RestoreStep = .prepare
+    private(set) var detail: RestoreDetail?
+    private(set) var amount: RestoreEvent.Amount?
+    private(set) var end: Date?
+    private(set) var failure: RestoreOutcome?
+    private(set) var cause: RestoreCause?
+    var backup: RedmineGeneration?
+    var warnings: [String] = []
+
+    init(site: String, importing: Bool, id: UUID = UUID(), start: Date = Date()) {
+        self.site = site
+        self.importing = importing
+        self.id = id
+        self.start = start
+    }
+
+    mutating func receive(_ event: RestoreEvent) {
+        guard event.operationID == id, end == nil else { return }
+        if let plan = event.plan {
+            self.plan = plan
+            steps = plan
+        }
+        let step = event.step
+        switch event.phase {
+        case .started:
+            if !steps.contains(step) { steps.append(step) }
+            current = step
+            timings[step] = Timing(start: event.time)
+            detail = event.detail
+            amount = nil
+        case .updated:
+            guard current == step else { return }
+            detail = event.detail
+            amount = event.amount
+        case .skipped:
+            steps.removeAll { $0 == step }
+            plan?.removeAll { $0 == step }
+            timings[step] = nil
+        case .completed:
+            timings[step]?.finish = event.time
+        case .failed(let outcome, let reason):
+            current = step
+            timings[step]?.finish = event.time
+            failure = outcome
+            cause = reason
+            end = event.time
+        }
+    }
+
+    // The worker can still throw after the last boundary (for example during cleanup).
+    mutating func succeed(at time: Date = Date()) {
+        guard end == nil else { return }
+        end = time
+    }
+
+    var succeeded: Bool { end != nil && failure == nil }
+    var number: Int { (steps.firstIndex(of: current) ?? 0) + 1 }
+    var fraction: Double {
+        if succeeded { return 1 }
+        guard let plan, !plan.isEmpty else { return 0 }
+        let completed = plan.filter { state($0) == .done }.count
+        return Double(min(completed, plan.count - 1)) / Double(plan.count)
+    }
+
+    func state(_ step: RestoreStep) -> State {
+        if current == step && failure != nil { return .failed }
+        guard let timing = timings[step] else { return .pending }
+        return timing.finish == nil ? .running : .done
+    }
+
+    static func elapsed(_ interval: TimeInterval) -> String {
+        let seconds = max(0, Int(interval))
+        let minutes = String(format: "%02d:%02d", seconds / 60 % 60, seconds % 60)
+        return seconds < 3600 ? minutes : "\(seconds / 3600):\(minutes)"
+    }
+
+    var errorSummary: String? {
+        guard let cause else { return nil }
+        return appText("restore.cause." + cause.rawValue)
+    }
+
+    var backupLabel: String? {
+        guard let backup else { return nil }
+        var parts = [AppLocalization.date(backup.createdAt), String(backup.id.uuidString.prefix(8))]
+        if let mac = backup.sourceMac, mac.utf8.count <= 255,
+           mac.range(of: #"^[\p{L}\p{M}\p{N} ._’'()-]+\z"#, options: .regularExpression) != nil {
+            parts.append(mac)
+        }
+        return parts.joined(separator: " · ")
+    }
+}

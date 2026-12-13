@@ -683,7 +683,7 @@ final class RedmineTests: XCTestCase {
         }
     }
 
-    private func makeStoppedDatabaseEvidence(_ context: RedmineContext, journal: RedmineJournal) throws {
+    private static func makeStoppedDatabaseEvidence(_ context: RedmineContext, journal: RedmineJournal) throws {
         try directory(context.files.run, privateAccess: true)
         try directory(context.files.data.appending(path: "mysql"), privateAccess: true)
         try writeRedminePrivate(Data(journal.token.utf8), to: context.files.data.appending(path: ".localweb-install"))
@@ -695,7 +695,7 @@ final class RedmineTests: XCTestCase {
     func testFailedAgentReleaseRequiresSameParentAndStoppedDatabase() throws {
         try withFixture { stack, _ in
             let (context, journal) = try workspace(stack, installed: true)
-            try makeStoppedDatabaseEvidence(context, journal: journal)
+            try Self.makeStoppedDatabaseEvidence(context, journal: journal)
             let job = try runFixtureSupervisor(context, mode: .agent)
             defer { stopFixtureSupervisor(job) }
             let parent = try XCTUnwrap(identity(job.processIdentifier))
@@ -813,7 +813,7 @@ final class RedmineTests: XCTestCase {
         // Exercise the short socket path regardless of the caller's temporary directory.
         try withFixture(localName: String(repeating: "long-local-root-", count: 7)) { stack, _ in
             let (site, journal) = try workspace(stack, installed: true)
-            try makeStoppedDatabaseEvidence(site, journal: journal)
+            try Self.makeStoppedDatabaseEvidence(site, journal: journal)
             XCTAssertNotEqual(site.socketDirectory, site.files.run)
             XCTAssertTrue(entryIsMissing(site.socketDirectory))
             let marker = site.files.data.appending(path: ".localweb-install")
@@ -4311,3 +4311,211 @@ extension RedmineTests {
         }
     }
 }
+
+#if DEBUG
+private final class RestoreEventLog: @unchecked Sendable {
+    let id = UUID()
+    private let lock = NSLock()
+    private var storage = [RestoreEvent]()
+    var events: [RestoreEvent] { lock.withLock { storage } }
+    var reporter: RedmineRestoreReporter {
+        .init(id: id) { event in self.lock.withLock { self.storage.append(event) } }
+    }
+
+    func assertOrder(_ steps: [RestoreStep]) {
+        XCTAssertTrue(events.allSatisfy { $0.operationID == id })
+        XCTAssertEqual(events.compactMap(\.plan).last, steps)
+        XCTAssertEqual(events.filter { $0.phase == .started }.map(\.step), steps)
+        XCTAssertEqual(events.filter { $0.phase == .completed }.map(\.step), steps)
+        XCTAssertEqual(events.last?.phase, .completed)
+        for step in [RestoreStep.verifyBackup, .unpackBackup, .checkData] {
+            let amounts = events.filter { $0.step == step }.compactMap(\.amount)
+            XCTAssertFalse(amounts.isEmpty)
+            XCTAssertTrue(amounts.allSatisfy { $0.completed <= $0.total && $0.unit == .bytes })
+            XCTAssertEqual(amounts.last?.completed, amounts.last?.total)
+        }
+    }
+}
+
+extension RedmineTests {
+    func testRestoreProgressFirstPlacementReplacementAndImport() throws {
+        for route in ["first", "replace", "import", "databaseFailure", "rollback"] {
+            try withFixture(localName: "l") { stack, settings in
+                let (context, _) = try restoreSwitchWorkspace(stack, settings: settings)
+                let store = RedmineGenerationStore(context: context)
+                try store.prepareLocal()
+                let release = try newerRestoreRelease()
+                let (generation, file) = try generationSQLFixture(store, application: "1.1.0", body: "", release: release)
+                if route == "first" {
+                    try store.checkSharedDirectories(create: true)
+                    let metadata = store.metadata(file.deletingLastPathComponent(), generation.id)
+                    try fs.copyItem(at: metadata, to: store.metadata(store.shared, generation.id))
+                    try fs.copyItem(at: file, to: store.archive(store.shared, generation.id))
+                    try fs.removeItem(at: context.files.root)
+                }
+                try save("""
+                    #!/bin/sh
+                    if [ "$2" = --help ]; then echo '  --sandbox'; exit 0; fi
+                    exit \(route == "databaseFailure" ? 1 : 0)
+                    """, to: settings.client)
+                XCTAssertEqual(chmod(settings.client.path, 0o700), 0)
+                let log = RestoreEventLog()
+                let source = restoreReleaseSource(release, requests: .init())
+                let executable = URL(fileURLWithPath: "/usr/bin/true")
+                try RedmineReleaseSource.$current.withValue(source) {
+                    try RestoreTrace.$installFixture.withValue({ candidate in
+                        try candidate.prepareRuntime()
+                        var journal = try candidate.journal()
+                        try Self.makeStoppedDatabaseEvidence(candidate, journal: journal)
+                        for folder in [candidate.app, candidate.gems] {
+                            try directory(folder, privateAccess: true)
+                            try writeRedminePrivate(Data(journal.token.utf8), to: folder.appending(path: ".localweb-install"))
+                        }
+                        try writeRedminePrivate(Data(randomSecret().utf8), to: candidate.secrets.appending(path: "app"))
+                        journal.stage = .database
+                        journal.dataIdentity = try FolderIdentity(candidate.files.data)
+                        try writeRedmineJournal(journal, context: candidate)
+                    }) {
+                        if route == "import" || route == "databaseFailure" {
+                            if route == "databaseFailure" {
+                                XCTAssertThrowsError(try stack.importRedmineGeneration(from: file, id: "copy", reporter: log.reporter))
+                                XCTAssertEqual(log.events.last?.step, .restoreDatabase)
+                                XCTAssertEqual(log.events.last?.phase, .failed(.unchangedBeforeSwitch, .database))
+                                XCTAssertTrue(entryIsMissing(stack.home.appending(path: "redmine/copy")))
+                            } else {
+                                XCTAssertEqual(try stack.importRedmineGeneration(from: file, id: "copy", reporter: log.reporter), "copy")
+                                log.assertOrder(RestoreStep.placement)
+                            }
+                        } else if route == "rollback" {
+                            try LocalStack.$beforeRedmineRegistrationWrite.withValue({ throw POSIXError(.ENOSPC) }) {
+                                XCTAssertThrowsError(try stack.restoreRedmine(id: context.site.id, generation: generation.id,
+                                    executable: executable, reporter: log.reporter))
+                            }
+                            XCTAssertEqual(log.events.last?.step, .switchData)
+                            XCTAssertEqual(log.events.last?.phase, .failed(.rolledBack, .other))
+                            XCTAssertTrue(log.events.contains { $0.detail == .undoSwitch })
+                        } else {
+                            let result = try stack.restoreRedmine(id: context.site.id, generation: generation.id,
+                                executable: executable, reporter: log.reporter)
+                            XCTAssertEqual(result.previousDataAvailable == false, route == "first")
+                            log.assertOrder(route == "first" ? RestoreStep.placement : RestoreStep.replacement(running: false))
+                            if route == "replace" {
+                                let items = log.events.compactMap(\.amount).filter { $0.unit == .items }
+                                XCTAssertEqual(items.map(\.completed), [0, 1, 2, 3, 4, 5])
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func testRestoreProgressVerifiesAttachmentRowsAndThrottlesBytes() throws {
+        try withFixture { stack, settings in
+            let (context, journal) = try workspace(stack, installed: true)
+            let log = RestoreEventLog()
+            let trace = RestoreTrace(log.reporter)
+            trace.begin(.verifyBackup)
+            for done in 0...1000 { trace.amount(UInt64(done), of: 1000) }
+            let counts = log.events.compactMap(\.amount)
+            XCTAssertLessThan(counts.count, 150)
+            XCTAssertEqual(counts.last?.completed, 1000)
+            trace.begin(.verifyRestore)
+            try directory(context.attachments, privateAccess: true)
+            let file = context.attachments.appending(path: "a")
+            try save("test", to: file)
+            let digest = try RedminePayload(file)
+            try directory(settings.client.deletingLastPathComponent())
+            try save("#!/bin/sh\nprintf '61\\t4\\t\(digest.sha256)\\n61\\t4\\t\(digest.sha256)\\n'\n", to: settings.client)
+            XCTAssertEqual(chmod(settings.client.path, 0o700), 0)
+            let db = RedmineDatabase(configuration: RedmineConfiguration(context: context, journal: journal))
+            try verifyRedmineAttachments(db, attachments: context.attachments, work: stack.layout.staging, expected: 2, trace: trace)
+            let amounts = log.events.filter { $0.step == .verifyRestore }.compactMap(\.amount)
+            XCTAssertEqual(amounts.map(\.completed), [0, 1, 2])
+            XCTAssertTrue(amounts.allSatisfy { $0.unit == .items && $0.total == 2 })
+        }
+    }
+
+    func testRestoreProgressRejectsInvalidInput() throws {
+        try withFixture { stack, _ in
+            let (context, _) = try workspace(stack, installed: true)
+            try directory(context.files.run, privateAccess: true)
+            try context.prepareRuntime()
+            let store = RedmineGenerationStore(context: context)
+            try store.prepareLocal()
+            let (generation, archive) = try generationSQLFixture(store, application: "1.1.0", body: "GRANT;")
+            let log = RestoreEventLog()
+            XCTAssertThrowsError(try stack.restoreRedmine(id: context.site.id, generation: generation.id,
+                executable: archive, reporter: log.reporter))
+            XCTAssertEqual(log.events.last?.step, .checkData)
+            XCTAssertEqual(log.events.last?.phase, .failed(.unchangedBeforeSwitch, .sql))
+            var data = try Data(contentsOf: archive)
+            data[0] ^= 1
+            try data.write(to: archive)
+            for missing in [false, true] {
+                if missing { try fs.removeItem(at: archive) }
+                let failure = RestoreEventLog()
+                XCTAssertThrowsError(try stack.importRedmineGeneration(from: archive, id: "copy", reporter: failure.reporter))
+                XCTAssertEqual(failure.events.last?.step, .verifyBackup)
+                XCTAssertEqual(failure.events.last?.phase, .failed(.unchangedBeforeSwitch, .archive))
+            }
+        }
+    }
+
+    func testRestoreProgressFullSwitchReachesResponseCheckBeforeRollback() throws {
+        try withFixture { stack, settings in
+            let (context, original) = try restoreSwitchWorkspace(stack, settings: settings)
+            let id = UUID()
+            let folder = try stack.redmineRestoreFolder(id, createParent: true)
+            let candidate = try stack.redmineRestoreCandidate(context, folder: folder)
+            // This candidate has no installed app marker. The in-process check must reject it.
+            try restoreSwapFolders(candidate, payload: "candidate")
+            var tx = try RedmineRestoreRecord(id: id, folder: FolderIdentity(folder), original: original, running: true)
+            tx.previousScope = .full
+            try writeRedmineRestore(tx, context: context)
+            let log = RestoreEventLog()
+            let trace = RestoreTrace(log.reporter)
+            XCTAssertThrowsError(try trace.run(stack, plan: RestoreStep.replacement(running: true)) {
+                try stack.switchRedmineGeneration(tx, context: context, candidate: candidate, restored: original,
+                    executable: URL(fileURLWithPath: "/usr/bin/true"), termination: .init(handleSignals: false), trace: trace)
+            })
+            let steps = log.events.filter { $0.phase == .started }.map(\.step)
+            XCTAssertEqual(steps, [.prepare, .stopServices, .switchData, .checkResponse])
+            XCTAssertEqual(log.events.last?.step, .checkResponse)
+            XCTAssertEqual(log.events.last?.phase, .failed(.recoveryNeeded, .other))
+            XCTAssertEqual(try readRedmineRestore(context).phase, .rolledBack)
+            XCTAssertEqual(try requireInstalledRedmine(context), original)
+        }
+    }
+
+    func testRestoreProgressCommittedStartFailureAndInterruptedRecovery() throws {
+        try withFixture { stack, settings in
+            let (context, original) = try restoreSwitchWorkspace(stack, settings: settings)
+            let id = UUID()
+            let folder = try stack.redmineRestoreFolder(id, createParent: true)
+            let candidate = try stack.redmineRestoreCandidate(context, folder: folder)
+            try restoreSwapFolders(candidate, payload: "candidate")
+            var tx = try RedmineRestoreRecord(id: id, folder: FolderIdentity(folder), original: original, running: true)
+            tx.swaps = try RedmineRestoreSwap.Part.generationParts.map { try RedmineRestoreSwap($0, active: context, staged: candidate) }
+            tx.phase = .committed
+            tx.previousScope = .full
+            try writeRedmineRestore(tx, context: context)
+            let executable = URL(fileURLWithPath: "/usr/bin/true")
+            let log = RestoreEventLog()
+            let trace = RestoreTrace(log.reporter)
+            XCTAssertThrowsError(try trace.run(stack) {
+                try stack.recoverRedmineRestoreLocked(context, executable: executable, trace: trace, committed: true)
+            })
+            XCTAssertEqual(log.events.last?.step, .startRedmine)
+            XCTAssertEqual(log.events.last?.phase, .failed(.placedButStartFailed, .other))
+            XCTAssertEqual(try readRedmineRestore(context).phase, .committed)
+            let retry = RestoreEventLog()
+            XCTAssertThrowsError(try stack.restoreRedmine(id: context.site.id, generation: UUID(),
+                executable: executable, reporter: retry.reporter))
+            XCTAssertEqual(retry.events.last?.step, .prepare)
+            XCTAssertEqual(retry.events.last?.phase, .failed(.recoveryNeeded, .other))
+            XCTAssertTrue(retry.events.contains { $0.detail == .restartOriginal })
+        }
+    }
+}
+#endif

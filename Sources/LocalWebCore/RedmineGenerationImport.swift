@@ -44,20 +44,21 @@ extension LocalStack {
     @discardableResult
     public func importRedmineGeneration(from file: URL, id selectedID: String? = nil, name: String? = nil,
                                         cipherKey: URL? = nil, withoutCipherKey: Bool = false, checkOnly: Bool = false,
-                                        archive: URL? = nil, gemCache: URL? = nil,
+                                        archive: URL? = nil, gemCache: URL? = nil, reporter: RedmineRestoreReporter? = nil,
                                         progress: (String) -> Void = { _ in }) throws -> String {
         try importRedmineGeneration(from: file, id: selectedID, name: name, cipherKey: cipherKey,
             withoutCipherKey: withoutCipherKey, checkOnly: checkOnly, archive: archive, gemCache: gemCache,
-            warning: progress, progress: progress)
+            warning: progress, reporter: reporter, progress: progress)
     }
 
     @discardableResult
     package func importRedmineGeneration(from file: URL, id selectedID: String? = nil, name: String? = nil,
                                          cipherKey: URL? = nil, withoutCipherKey: Bool = false, checkOnly: Bool = false,
                                          archive: URL? = nil, gemCache: URL? = nil, warning: (String) -> Void,
-                                         progress: (String) -> Void = { _ in }) throws -> String {
+                                         reporter: RedmineRestoreReporter? = nil, progress: (String) -> Void = { _ in }) throws -> String {
         let termination = RedmineTermination()
-        return try locked(wait: false) {
+        let trace = RestoreTrace(reporter)
+        return try trace.run(self, wait: false, plan: checkOnly ? RestoreStep.inspection : RestoreStep.placement) {
             let source = try ExternalRedmineGeneration(file)
             let id = try selectedID ?? suggestedRedmineImportID(from: file, generation: true)
             let settings = try redmineSettings()
@@ -70,15 +71,19 @@ extension LocalStack {
             let work = try backupWork()
             return try Result {
                 // Snapshot the selected bytes in private staging before checking and consuming them.
+                trace.begin(.verifyBackup)
                 let copy = work.appending(path: "generation.tar.gz")
-                try RedmineArchive.copy(source.archive, to: copy, limit: source.receipt.archive.size) { termination.requested }
-                let contents = try RedmineBackupManifest.decodeVerifiedContents(source.receipt, archive: copy, work: work) {
+                try RedmineArchive.copy(source.archive, to: copy, limit: source.receipt.archive.size, trace: trace) { termination.requested }
+                let contents = try RedmineBackupManifest.decodeVerifiedContents(source.receipt, archive: copy, work: work, trace: trace) {
                     termination.requested
                 }
+                trace.begin(.checkData)
+                trace.update(.distribution)
                 guard let recorded = contents.manifest.distribution else { throw CreationMismatch() }
                 let release = try RedmineReleaseSource.current.resolve(recorded: recorded, in: work, termination: termination)
                 site.redmine = .init(release)
-                let sql = try ValidatedRedmineGenerationSQL(contents: contents, work: work, termination: termination)
+                let sql = try ValidatedRedmineGenerationSQL(contents: contents, work: work, termination: termination, trace: trace)
+                trace.update(.cipher)
                 let cipher = try RedmineGenerationCipher(required: contents.manifest.requiresDatabaseCipherKey,
                     encrypted: sql.encryptedValues, file: cipherKey, withoutKey: withoutCipherKey)
                 if checkOnly {
@@ -90,16 +95,20 @@ extension LocalStack {
                     return id
                 }
                 let sandbox = try redmineSQLSandboxArguments(settings, required: true)
+                trace.begin(.prepareRedmine)
                 let candidate = try RedmineContext(settings: settings, site: site, home: layout.root,
                                                    workspace: work.appending(path: "candidate"))
                 try installRedmineLocked(candidate, locale: contents.manifest.locale, ports: nil, archive: archive,
-                                         gemCache: gemCache, termination: termination, preparingImport: true, progress: progress)
+                                         gemCache: gemCache, termination: termination, preparingImport: true, trace: trace, progress: progress)
                 let (journal, warnings) = try loadGeneration(contents, sql: sql, into: candidate, cipher: cipher,
-                    sandbox: sandbox, work: work, termination: termination)
+                    sandbox: sandbox, work: work, termination: termination, trace: trace)
+                trace.begin(.placeSite)
                 guard !termination.requested else { throw LocalWebError(StoredMessage("redmine.import.cancelled")) }
                 let destination = try RedmineContext(settings: settings, site: site, home: layout.root)
+                trace.outcome = .unknown
                 try registerRedmineCandidate(candidate, as: destination, ready: journal)
                 warnings.forEach(warning)
+                trace.begin(.cleanUp)
                 return id
             }.finishing { try removeFullBackupWork(work, settings: settings) }
         }
@@ -107,7 +116,10 @@ extension LocalStack {
 
     func loadGeneration(_ contents: RedmineBackupContents, sql: ValidatedRedmineGenerationSQL,
                                 into candidate: RedmineContext, cipher: RedmineGenerationCipher, sandbox: [String],
-                                work: URL, termination: RedmineTermination, importing: Bool = true) throws -> (RedmineJournal, [String]) {
+                                work: URL, termination: RedmineTermination, importing: Bool = true,
+                                trace: RestoreTrace? = nil) throws -> (RedmineJournal, [String]) {
+        trace?.begin(.restoreDatabase)
+        trace?.update(.attachments)
         let manifest = contents.manifest
         var journal = try candidate.journal()
         try requireRedminePrivate(candidate.attachments, mode: 0o700, type: S_IFDIR)
@@ -117,7 +129,14 @@ extension LocalStack {
         try writeRedminePrivate(JSONEncoder().encode(contents.options), to: candidate.restoredOptions)
         if let key = cipher.key { try writeRedminePrivate(Data(key.utf8), to: candidate.cipherKey) }
         let config = RedmineConfiguration(context: candidate, journal: journal)
-        let warnings = try Result {
+        let warnings = try Result { () throws -> [String] in
+            #if DEBUG
+            if trace != nil, RestoreTrace.installFixture != nil {
+                try replayGeneration(sql, config: config, termination: termination, sandbox: sandbox, trace: trace)
+                return []
+            }
+            #endif
+            trace?.update(.restartDB)
             try startRedmineDB(config, termination: termination) {
                 try writeRedminePrivate(Data(), to: candidate.temporaryBackupDB)
             }
@@ -126,10 +145,14 @@ extension LocalStack {
             guard db.ownsSchema(), db.query("ALTER DATABASE `\(candidate.database)` \(defaults);").ok else {
                 throw CreationMismatch()
             }
-            try importRedmineSQL(sql.file, config: config, termination: termination, sandbox: sandbox)
-            try verifyRestoredRedmine(contents, config: config, work: work, termination: termination)
+            try replayGeneration(sql, config: config, termination: termination, sandbox: sandbox, trace: trace)
+            try verifyRestoredRedmine(contents, config: config, work: work, termination: termination, trace: trace)
+            trace?.update(.cipher)
             let warnings = try cipher.verify(in: config, termination: termination)
-            if importing { try disableImportIntegrations(["webhooks_enabled": true, "autofetch_changesets": true], db: db) }
+            if importing {
+                trace?.update(.integrations)
+                try disableImportIntegrations(["webhooks_enabled": true, "autofetch_changesets": true], db: db)
+            }
             return warnings
         }.finishing { try cleanRedmineChildren(candidate) }
         journal.stage = .complete

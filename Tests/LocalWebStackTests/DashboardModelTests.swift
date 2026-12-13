@@ -1408,6 +1408,36 @@ final class DashboardModelTests: XCTestCase {
     }
 
     @MainActor
+    func testRestoreProgressGuardsAndQuitWaitForImport() async throws {
+        let base = ProcessInfo.processInfo.environment["LOCALREDMINE_SERVICE_TEST_DIR"] ?? "/private/tmp"
+        let root = URL(fileURLWithPath: base).appending(path: "import-" + UUID().uuidString)
+        try ProductRoot.initialize(root)
+        defer { try? removeIfPresent(root) }
+        let model = DashboardModel(stack: LocalStack(home: root, redmineOnly: true))
+        model.panel = .createSite
+        model.migrateRedmine(root.appending(path: "missing.json"), id: "copy", name: nil, key: nil, withoutKey: false)
+        let operation = try XCTUnwrap(model.restoreProgress?.id)
+        XCTAssertTrue(model.busy)
+        model.restoreRedmine("other", generation: UUID(), key: nil)
+        model.closeRestore(operation)
+        XCTAssertEqual(model.restoreProgress?.id, operation)
+        let allowed: Bool = await withCheckedContinuation { continuation in
+            model.requestQuit(completion: { continuation.resume(returning: $0) },
+                waitForPreparationFrame: {
+                    XCTAssertNil(model.panel)
+                    XCTAssertNotNil(model.quitProgressLabel)
+                    model.recordQuitPreparationFrame()
+                }, choose: { XCTFail($0); return .cancel })
+        }
+        XCTAssertTrue(allowed)
+        XCTAssertNil(model.operation)
+        XCTAssertEqual(model.restoreProgress?.failure, .unchangedBeforeSwitch)
+        XCTAssertEqual(model.restoreProgress?.state(.prepare), .failed)
+        model.closeRestore(operation)
+        XCTAssertNil(model.restoreProgress)
+    }
+
+    @MainActor
     func testRedmineQuitDisplaysSavingBeforeIgnoringRepeatedRequests() async throws {
         let base = ProcessInfo.processInfo.environment["LOCALREDMINE_SERVICE_TEST_DIR"] ?? "/private/tmp"
         let root = URL(fileURLWithPath: base).appending(path: "quit-" + UUID().uuidString)

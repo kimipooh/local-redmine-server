@@ -360,7 +360,8 @@ extension LocalStack {
                               archive: URL?, gemCache: URL?, termination: RedmineTermination,
                               verifiedApp: URL? = nil,
                               preparingImport: Bool = false, workspaceCreated: (FolderIdentity) throws -> Void = { _ in },
-                              progress: (String) -> Void) throws {
+                              trace: RestoreTrace? = nil, progress: (String) -> Void) throws {
+        trace?.update(.environment)
         try RedmineSoftware(settings: context.settings).check()
         let reserved = try reservedRedminePorts(except: context.site.id, settings: context.settings)
         var journal: RedmineJournal
@@ -382,9 +383,14 @@ extension LocalStack {
             return
         }
         try withLocalLock(at: context.supervisorLock, wait: false) {
+            #if DEBUG
+            if preparingImport, trace != nil, let fixture = RestoreTrace.installFixture {
+                return try fixture(context)
+            }
+            #endif
             try installRedmine(context, journal: &journal, localeChanged: journal.locale != previousLocale,
                                archive: archive, gemCache: gemCache, verifiedApp: verifiedApp,
-                               termination: termination, preparingImport: preparingImport, progress: progress)
+                               termination: termination, preparingImport: preparingImport, trace: trace, progress: progress)
         }
     }
 
@@ -448,7 +454,7 @@ extension LocalStack {
 
     private func installRedmine(_ context: RedmineContext, journal: inout RedmineJournal, localeChanged: Bool,
                                 archive: URL?, gemCache: URL?, verifiedApp: URL?, termination: RedmineTermination,
-                                preparingImport: Bool, progress: (String) -> Void) throws {
+                                preparingImport: Bool, trace: RestoreTrace?, progress: (String) -> Void) throws {
         var config = RedmineConfiguration(context: context, journal: journal)
         try context.prepareRuntime()
         try cleanRedmineChildren(context)
@@ -461,12 +467,14 @@ extension LocalStack {
         }
         if journal.stage == .started {
             if let verifiedApp {
+                trace?.update(.copyApp)
                 try publishRedmineDistribution(verifiedApp, config: config)
             } else {
                 try extractRedmine(config, archive: archive, termination: termination,
-                                   checkRuby: !preparingImport || journal.distribution != .legacy, progress: progress)
+                                   checkRuby: !preparingImport || journal.distribution != .legacy, trace: trace, progress: progress)
             }
         }
+        trace?.update(.settings)
         if journal.stage == .started || localeChanged {
             guard fs.fileExists(atPath: context.app.appending(path: "config/locales/\(journal.locale).yml").path) else {
                 throw LocalWebError(StoredMessage("redmine.locale-not-provided", journal.locale))
@@ -479,6 +487,7 @@ extension LocalStack {
             progress(coreText("redmine.install-bundler", log.path))
             try config.configureApplication()
             let local = try prepareGemCache(gemCache, context: context)
+            trace?.update(.bundle)
             let result = command(config.software.ruby, [config.software.bundle.path, "install"] + local,
                                  environment: config.bundleInstallEnvironment, timeout: 3600, workingDirectory: context.app,
                                  progressLog: log, cancelled: { termination.requested })
@@ -496,6 +505,7 @@ extension LocalStack {
         }
         if journal.stage == .gems {
             progress(coreText("redmine.install-db"))
+            trace?.update(.initialize)
             try initializeRedmineDatabase(config, termination: termination)
             journal.dataIdentity = try FolderIdentity(context.files.data)
             try advance(&journal, to: .dataDirectory, context: context, preparingImport: preparingImport)
@@ -504,11 +514,13 @@ extension LocalStack {
         config = RedmineConfiguration(context: context, journal: journal)
         progress(coreText("redmine.install-db-schema"))
         do {
+            trace?.update(.startDB)
             try startRedmineDB(config, termination: termination) {
                 try writeRedminePrivate(Data(), to: context.temporaryBackupDB)
             }
             let database = RedmineDatabase(configuration: config)
             if journal.stage == .dataDirectory {
+                trace?.update(.createDB)
                 try database.provision(collation: preparingImport ? "utf8mb4_general_ci" : "utf8mb4_unicode_ci") {
                     journal.databaseCreationPending = true
                     try writeRedmineJournal(journal, context: context)
@@ -519,11 +531,13 @@ extension LocalStack {
             guard database.ownsSchema() else { throw CreationMismatch() }
             if !preparingImport && journal.stage == .database {
                 progress(coreText("redmine.install-migrate"))
+                trace?.update(.migrate)
                 try runRedmineRake("db:migrate", config: config, termination: termination)
                 try advance(&journal, to: .migrated, context: context, preparingImport: preparingImport)
             }
             if journal.stage == .migrated {
                 progress(coreText("redmine.install-seed", journal.locale))
+                trace?.update(.seed)
                 try runRedmineRake("redmine:load_default_data", config: config, termination: termination)
                 let result = database.query("SELECT COUNT(*) FROM `\(context.database)`.trackers;")
                 guard result.ok, Int(result.text.trimmingCharacters(in: .newlines)) == 3 else {
@@ -548,9 +562,10 @@ extension LocalStack {
     }
 
     private func extractRedmine(_ config: RedmineConfiguration, archive: URL?, termination: RedmineTermination,
-                                checkRuby: Bool, progress: (String) -> Void) throws {
+                                checkRuby: Bool, trace: RestoreTrace?, progress: (String) -> Void) throws {
         let context = config.context
         if try hasRedmineMarker(context.app, journal: config.journal) {
+            trace?.update(.copyApp)
             progress(coreText("redmine.install-extract"))
             return
         }
@@ -558,7 +573,7 @@ extension LocalStack {
         let work = try redmineWorkDirectory(context)
         defer { try? removeIfPresent(work) }
         let extracted = try RedmineReleaseSource.current.extract(distribution, archive: archive, in: work,
-                                                                termination: termination, progress: progress)
+                                                                termination: termination, trace: trace, progress: progress)
         if checkRuby { try config.software.checkRubyRequirement(in: extracted) }
         try publishRedmineDistribution(extracted, config: config)
     }

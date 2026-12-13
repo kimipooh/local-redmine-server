@@ -3,6 +3,71 @@ import XCTest
 @testable import LocalRedmineServer
 
 final class RedminePresentationTests: XCTestCase {
+    func testRestorePlanAndLifecycle() throws {
+        var progress = RestoreProgress(site: "tracker", importing: false)
+        let id = progress.id
+        progress.receive(.init(id, .prepare, .started))
+        XCTAssertNil(progress.plan)
+        progress.receive(.init(id, .prepare, .updated, plan: [.prepare, .checkResponse, .cleanUp]))
+        progress.receive(.init(id, .prepare, .completed))
+        progress.receive(.init(id, .checkResponse, .skipped))
+        XCTAssertEqual(progress.steps, [.prepare, .cleanUp])
+        XCTAssertEqual(progress.state(.prepare), .done)
+        XCTAssertEqual(progress.state(.cleanUp), .pending)
+        XCTAssertEqual(progress.fraction, 0.5)
+        progress.receive(.init(id, .cleanUp, .started))
+        XCTAssertEqual(progress.number, 2)
+        XCTAssertEqual(progress.state(.cleanUp), .running)
+        progress.receive(.init(id, .cleanUp, .completed))
+        XCTAssertLessThan(progress.fraction, 1)
+        progress.succeed()
+        XCTAssertEqual(progress.fraction, 1)
+
+        progress = RestoreProgress(site: "second", importing: true)
+        XCTAssertNil(progress.end)
+        XCTAssertTrue(progress.timings.isEmpty)
+        progress.receive(.init(id, .cleanUp, .failed(.unknown, .other)))
+        XCTAssertNil(progress.failure)
+        progress.receive(.init(progress.id, .prepare, .started, plan: RestoreStep.placement))
+        progress.receive(.init(progress.id, .prepare, .failed(.unchangedBeforeSwitch, .archive)))
+        XCTAssertEqual(progress.state(.prepare), .failed)
+        XCTAssertNotNil(progress.timings[.prepare]?.finish)
+        XCTAssertEqual(progress.failure, .unchangedBeforeSwitch)
+        progress.succeed()
+        XCTAssertFalse(progress.succeeded)
+        XCTAssertLessThan(progress.fraction, 1)
+        XCTAssertEqual(RestoreProgress.elapsed(-1), "00:00")
+        XCTAssertEqual(RestoreProgress.elapsed(252.9), "04:12")
+        XCTAssertEqual(RestoreProgress.elapsed(3661), "1:01:01")
+    }
+
+    func testRestoreLocalizationAndSafeFailureDetails() throws {
+        let keys = RestoreStep.allCases.map { "step." + $0.rawValue }
+            + RestoreDetail.allCases.map { "detail." + $0.rawValue }
+            + RestoreOutcome.allCases.map { "outcome." + $0.rawValue }
+            + RestoreCause.allCases.map { "cause." + $0.rawValue }
+        for language in ["en", "ja"] {
+            try Localization.$languageOverride.withValue(language) {
+                let bundle = try XCTUnwrap(Localization.resourceBundle(in: AppLocalization.bundle))
+                for suffix in keys + ["running", "success", "failed", "backup", "destination", "number", "steps", "stepOnly", "placedStopped",
+                    "responding", "details", "wait", "elapsed", "stepElapsed", "bytes", "items", "started",
+                    "reason", "records", "state.pending", "state.running", "state.done", "state.failed"] {
+                    let key = "restore." + suffix
+                    XCTAssertNotEqual(bundle.localizedString(forKey: key, value: nil, table: nil), key, language + key)
+                }
+                var progress = RestoreProgress(site: "tracker", importing: true)
+                let unsafe = "password=SECRET token=SECRET SELECT * FROM users /private/example"
+                let error = LocalWebError(StoredMessage("redmine.import.sql-line", "1", unsafe))
+                progress.receive(.init(progress.id, .checkData, .failed(.unchangedBeforeSwitch, RestoreCause(error))))
+                let summary = try XCTUnwrap(progress.errorSummary)
+                XCTAssertEqual(progress.cause, .sql)
+                for fragment in ["password", "token", "SECRET", "SELECT", "/private"] {
+                    XCTAssertFalse(summary.contains(fragment))
+                }
+            }
+        }
+    }
+
     func testRemovingTrialClearsOnlyItsOwnResult() throws {
         let identity = #"{"device":1,"inode":2,"birthSeconds":3,"birthNanoseconds":4}"#
         let json = """

@@ -41,8 +41,7 @@ struct RedmineCreationPanel: View {
                         Text("Hyper-V").tag(false)
                     }.pickerStyle(.radioGroup).disabled(importing)
                     if legacyGeneration {
-                        RedmineGenerationImportPanel(model: model, id: $id, name: $name, running: $importing, close: close)
-                            .disabled(importing)
+                        RedmineGenerationImportPanel(model: model, id: $id, name: $name)
                     } else {
                         RedmineImportPanel(model: model, id: $id, name: $name, running: $importing)
                     }
