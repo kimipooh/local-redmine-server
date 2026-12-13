@@ -26,3 +26,8 @@ Shared rules for people and coding agents working in this repository.
 - Create public candidates only with `scripts/export-public.sh`. It copies the files listed in `scripts/public-files.txt`; add new public files there.
 - Public candidates must not contain personal paths, real data, internal logs, or credentials. Review the exporter's file lists and content check before using a candidate.
 - Do not push, tag, or publish releases without an explicit instruction from the maintainer.
+
+## Commits
+
+- Commit with the maintainer's GitHub noreply address as both author and committer, as set in this repository's local Git config (`git config --local user.email`). Do not use a personal email address.
+- Before pushing or publishing, check the author and committer of every outgoing commit, for example `git log --format='%h %an <%ae> | %cn <%ce>' origin/main..HEAD`.
