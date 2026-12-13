@@ -91,13 +91,15 @@ final class DashboardScreenshotsTests: XCTestCase {
         for language in ["ja", "en"] {
             try Localization.$languageOverride.withValue(language) {
                 for dark in [false, true] {
-                    for scenario in ["checking-backup", "importing-database", "placed-stopped", "failure-details"] {
+                    for scenario in ["checking-backup", "importing-database", "placed-stopped", "failure-details", "recovered", "recovery-failed", "recovery-unverified"] {
                         let start = Date().addingTimeInterval(-252)
                         var value = RestoreProgress(site: "tracker", importing: false, start: start)
                         let id = value.id
-                        let plan = RestoreStep.placement
+                        let recovering = scenario.hasPrefix("recover")
+                        let plan = recovering ? RestoreStep.replacement(running: true) : RestoreStep.placement
+                        let duration = 252.0 / Double(plan.count)
                         for (index, step) in plan.enumerated() {
-                            let date = start.addingTimeInterval(Double(index * 28))
+                            let date = start.addingTimeInterval(Double(index) * duration)
                             value.receive(.init(id, step, .started, time: date, plan: plan))
                             if scenario == "checking-backup", step == .verifyBackup {
                                 value.receive(.init(id, step, .updated, detail: .hash,
@@ -108,11 +110,16 @@ final class DashboardScreenshotsTests: XCTestCase {
                                 value.receive(.init(id, step, .updated, detail: .importSQL))
                                 break
                             }
+                            if recovering, step == .startRedmine {
+                                value.receive(.init(id, step, .failed(.placedButStartFailed, .other)))
+                                value.recovery = scenario == "recovery-failed" ? .failed(.dependencies) : .returned
+                                break
+                            }
                             if scenario == "failure-details", step == .checkData {
                                 value.receive(.init(id, step, .failed(.unchangedBeforeSwitch, .sql)))
                                 break
                             }
-                            value.receive(.init(id, step, .completed, time: date.addingTimeInterval(28)))
+                            value.receive(.init(id, step, .completed, time: date.addingTimeInterval(duration)))
                         }
                         if scenario == "placed-stopped" {
                             let json = """
@@ -125,10 +132,15 @@ final class DashboardScreenshotsTests: XCTestCase {
                         }
                         let appearance = dark ? "dark" : "light"
                         let name = "restore-\(language)-\(appearance)-\(scenario).png"
-                        let view = RestoreProgressView(progress: value, service: appText("redmine.stopped"),
-                            start: {}, close: {}, expanded: scenario == "failure-details")
-                            .padding(22).frame(width: 590, height: scenario == "failure-details" ? 770 : 590, alignment: .topLeading)
-                        try render(view, width: 590, height: scenario == "failure-details" ? 770 : 590,
+                        let details = scenario == "failure-details"
+                        let height: CGFloat = details || recovering ? 800 : 590
+                        let service = recovering ? (scenario == "recovered" ? "restore.responding" : "redmine.state-unverified") : "redmine.stopped"
+                        let view = RestoreProgressView(progress: value, service: appText(service),
+                            locations: details ? [FileManager.default.homeDirectoryForCurrentUser.appending(path: "redmine/tracker/state/install.json")] : [],
+                            recoveryRequired: scenario == "recovery-unverified" ? nil : scenario == "recovery-failed",
+                            start: {}, recover: scenario == "recovery-failed" ? {} : nil, close: {}, expanded: details)
+                            .padding(22).frame(width: 590, height: height, alignment: .topLeading)
+                        try render(view, width: 590, height: Int(height),
                                    to: output.appending(path: name), dark: dark)
                     }
                 }
@@ -527,23 +539,27 @@ final class DashboardScreenshotsTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(20))
             }
             XCTAssertEqual(webView.url?.fragment, anchor)
-            let visible = try await webView.evaluateJavaScript("""
+            let bounds = try await webView.evaluateJavaScript("""
                 (() => {
-                    const img = document.querySelector('#\(anchor) img[src="diagram-\(name).svg"]');
-                    const r = img.getBoundingClientRect();
-                    return r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth;
+                    const r = document.querySelector('#\(anchor) img[src="diagram-\(name).svg"]').getBoundingClientRect();
+                    return [r.left, r.top, r.width, r.height];
                 })()
                 """)
-            XCTAssertEqual(visible as? Bool, true, name)
+            let rect = try XCTUnwrap(bounds as? [Double])
+            let config = WKSnapshotConfiguration()
+            config.rect = CGRect(x: rect[0], y: rect[1], width: rect[2], height: rect[3]).integral
+            XCTAssertTrue(webView.bounds.contains(config.rect), name)
             let mode = appearance == .darkAqua ? "dark" : "light"
             let url = output.deletingLastPathComponent().appending(path: "help-\(name)-\(mode).png")
             try await saveHelpSnapshot(webView, to: url)
+            try await saveHelpSnapshot(webView, to: url.deletingLastPathComponent().appending(path: "diagram-\(name)-\(mode).png"),
+                                       configuration: config)
         }
     }
 
     @MainActor
-    private func saveHelpSnapshot(_ webView: WKWebView, to output: URL) async throws {
-        let snapshot = try await webView.takeSnapshot(configuration: nil)
+    private func saveHelpSnapshot(_ webView: WKWebView, to output: URL, configuration: WKSnapshotConfiguration? = nil) async throws {
+        let snapshot = try await webView.takeSnapshot(configuration: configuration)
         let tiff = try XCTUnwrap(snapshot.tiffRepresentation)
         let bitmap = try XCTUnwrap(NSBitmapImageRep(data: tiff))
         let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))

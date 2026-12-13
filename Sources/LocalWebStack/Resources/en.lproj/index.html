@@ -52,7 +52,7 @@ h2 { margin-bottom: .4rem; }
 </section>
 <section id="sites">
 <h2>Start and stop a site</h2>
-<p>Select the site. If stopped, choose <strong>Start</strong>. Once it responds, choose <strong>Open Site</strong>, sign in as the initial administrator and change the initial password. Use <strong>Stop Redmine “&lt;site name&gt;”</strong> to stop serving pages. Stopping alone does not make a backup.</p>
+<p>Select the site. If stopped, choose <strong>Start</strong>. Once it responds, choose <strong>Open Site</strong>. For a new site, sign in as the initial administrator <code>admin</code> and change the initial password. For a restored or imported site, use an account from the backup. Use <strong>Stop Redmine “&lt;site name&gt;”</strong> to stop serving pages. Stopping alone does not make a backup.</p>
 <p><strong>Unregister on this Mac</strong> removes the local registration while retaining the site data and the backups in the Data Folder.</p>
 </section>
 <section id="architecture">
@@ -90,7 +90,7 @@ h2 { margin-bottom: .4rem; }
 <li><strong>On quit</strong>. Closing the window or choosing <strong>Quit Local Redmine Server</strong> triggers a separate backup even with periodic backups off. Both automatic modes cover running regular sites only. They skip stopped sites, database-only operation and test sites. If saving fails on quit, retry or cancel quitting to investigate before leaving without a backup.</li>
 </ul>
 <h3>Where generations go</h3>
-<p><strong>Open Backup Folder</strong> opens <code>redmine-backups/&lt;site ID&gt;/</code> in Finder. Publication means the app has written the generation to the Data Folder. A pending local save is still on this Mac. <strong>Change…</strong> under <strong>Periodic Backups</strong> selects the Data Folder for registrations and backups together. There is no separate destination picker for a single site.</p>
+<p><strong>Open Backup Folder</strong> opens <code>redmine-backups/&lt;site ID&gt;/</code> in Finder. Publication means the app has written the generation to the Data Folder. A pending local save is still on this Mac. <strong>Change…</strong> under <strong>Periodic Backups</strong> selects the Data Folder for registrations and backups together. This setting applies to all sites and does not move existing backups. The app refuses to switch while the old folder exists or local site workspaces remain. To use a different Data Folder, choose a separate Local Environment Folder in Settings and reopen the app.</p>
 <p><strong>Generations to keep</strong> overrides the default of 7 for a site (range 1–30). After a successful save, verification and publication, cleanup removes the oldest eligible archives in the Data Folder first. Changing the number alone deletes nothing. The latest generation in each branch, the restore source and pending saves are protected, so more may remain.</p>
 <p>Verified generations in the older <code>db-dumps/.redmine/</code> folder remain available for restore and are excluded from cleanup.</p>
 </section>
@@ -115,16 +115,16 @@ h2 { margin-bottom: .4rem; }
       &lt;generation ID&gt;.redmine.tar.gz</code></pre>
 <h3>Read the progress display</h3>
 <p>In <strong>Restoring Redmine</strong>, look for the running step. The list distinguishes completed, running, pending and failed steps. Only applicable steps appear.</p>
-<p><strong>Step N of M</strong> shows the current step and the planned count. The overall bar counts finished steps. The plan depends on the site and can change as the app checks it. Steps take different lengths of time. A step bar shows a fraction only when the total is known, such as bytes, attachment records or components. Otherwise it shows no percentage. Elapsed times for the restore and current step cannot tell you how much remains or prove that work is advancing.</p>
+<p>At first you may see only the step number. Once the plan is known, <strong>Step N of M</strong> shows the total. First placement takes 9 steps, replacing a stopped site takes 10 and replacing a site serving web pages takes 12. The overall bar counts finished steps. Steps take different lengths of time. A step bar shows a fraction only when the total is known, such as bytes, attachment records or components. Otherwise it shows no percentage. Elapsed times for the restore and current step cannot tell you how much remains or prove that work is advancing.</p>
 <ol>
 <li><strong>Preparing the restore → Checking the backup file → Unpacking the backup → Checking the data</strong>. The app checks a copy against the saved SHA-256 checksum, a value that detects changes. It then checks the files, database export and recorded version.</li>
 <li><strong>Preparing Redmine → Restoring the database → Verifying the restored data</strong>. Downloads, installing gems, loading the database and checking many attachments can take time. Watch the current task and any measured counts.</li>
-<li><strong>Placing the restored site</strong> applies to a new destination. For a replacement you may see <strong>Stopping Redmine → Switching to the restored data</strong>. Only a site that was serving web pages before replacement goes through <strong>Checking that Redmine responds → Starting Redmine</strong>. <strong>Cleaning up</strong> removes temporary work files.</li>
+<li><strong>Placing the restored site</strong> appears for direct placement. A replacement includes <strong>Stopping Redmine → Switching to the restored data</strong>. Even on a first restore, some older 7.0.4 generations require a fresh installation first. The app then switches that stopped site to the saved data, so you see the 10-step plan. Only a site that was serving web pages before replacement goes through <strong>Checking that Redmine responds → Starting Redmine</strong>. <strong>Cleaning up</strong> removes temporary work files.</li>
 </ol>
 <p><strong>There is no cancel button.</strong> Wait for completion. Keep the app open, leave the Mac on and do not edit the Data Folder.</p>
 <h3>Check the result</h3>
-<p>After <strong>Restore completed</strong>, check the destination, generation and site status. A first restore leaves the site stopped. Click <strong>Start</strong> if stopped, then <strong>Open Site</strong> once it responds. Sign in, compare recent issues and open an attachment. Review settings before enabling LAN access again.</p>
-<p>On failure, open <strong>Show Details</strong> and note the failed step, reason and recovery status. A startup failure can happen after the data has switched. Do not assume the old data is active. If offered, use <strong>Recover interrupted restore</strong> in site details. Keep the recovery folder and check <strong>Service logs</strong> for startup errors.</p>
+<p>After <strong>Restore completed</strong>, check the destination, generation and site status. A first restore leaves the site stopped. Click <strong>Start</strong> if stopped, then <strong>Open Site</strong> once it responds. Sign in with an account from the backup, compare recent issues and open an attachment. Review settings before enabling LAN access again.</p>
+<p>On failure, check the failed step and recovery status at the top. Open <strong>Show Details</strong> for times, the error summary and any available logs or records. A startup failure can happen after the data has switched. Do not assume the old data is active. If offered, choose <strong>Recover interrupted restore</strong> and check the recovery result and current service status separately. Close the result to return to site details. Keep the recovery folder and check <strong>Service logs</strong> for startup errors.</p>
 </section>
 <section id="another-mac">
 <h2>Move to another Mac</h2>
@@ -135,9 +135,9 @@ h2 { margin-bottom: .4rem; }
 <p>You are transferring backup files. Each Mac has its own running database. Changes made on both Macs create separate histories that the app cannot merge. For simultaneous use, connect to one site over the LAN.</p>
 <h3>On the source Mac</h3>
 <ol>
-<li>Ask everyone to finish editing. Stop the site with <strong>Stop Redmine “&lt;site name&gt;”</strong>. End any database administration session.</li>
-<li>Choose <strong>Save and restore → Back Up Now</strong>. Check that the backup was published to the Data Folder. Use <strong>Open Backup Folder</strong> to check the receipt and archive for that generation. Leave the source site stopped.</li>
-<li>Copy the <strong>entire Data Folder</strong>, including <code>sites.json</code>, via an external drive, or use a sync service of your choice such as a cloud drive. Wait for upload and download to finish. Make sure both generation files are available locally. Never transfer or sync the Local Environment Folder.</li>
+<li>Ask everyone to finish editing. Stop the site with <strong>Stop Redmine “&lt;site name&gt;”</strong>. End any database administration session. Wait until both Apache and Puma show as stopped.</li>
+<li>Choose <strong>Save and restore → Save to the Shared Folder</strong>. Buttons and messages use “shared folder” for the Data Folder. Check that the backup was published to the Data Folder. Use <strong>Open Backup Folder</strong> to check the receipt and archive for that generation. Leave the site stopped and do not use it on the source Mac after handoff.</li>
+<li>Copy the <strong>entire Data Folder</strong>, including <code>sites.json</code>, via an external drive, or use a sync service of your choice such as a cloud drive. Before restoring, wait for the copy or both ends of the sync to finish. Make sure both generation files are available locally. Never transfer or sync the Local Environment Folder.</li>
 </ol>
 <h3>On the destination Mac</h3>
 <ol>
@@ -156,8 +156,8 @@ h2 { margin-bottom: .4rem; }
 <p>On the Mac running Redmine, use <strong>Open Site</strong> or <code>http://localhost:&lt;port&gt;</code>. The port is the number after the colon. On another device, localhost means that device itself. Use <strong>URL for other devices</strong>, <code>http://&lt;Mac IP address&gt;:&lt;LAN port&gt;</code>, from <strong>Currently accessible URLs</strong>. The local and LAN ports differ. Automatic ports come from 39200–39999.</p>
 <ol>
 <li>LAN access is off by default. For a new site, sign in locally and change the initial administrator password. In site details open <strong>LAN access</strong>, select <strong>Enable LAN access</strong> and choose <strong>Save LAN settings</strong>. Restart the site.</li>
-<li>Automatic mode allows the same IPv4 subnet, the address range of the selected network interface. For tighter limits, use <strong>Advanced settings → Configure manually</strong>. Enter this Mac’s listen address, a free port and allowed client addresses or ranges (CIDRs). Save and restart after changes.</li>
-<li>Allow incoming Apache connections in the Mac firewall if prompted. Test the current LAN URL on an allowed device on the same network. Use only a trusted LAN. HTTP is unencrypted and the app provides no remote access from outside the LAN.</li>
+<li>Automatic mode allows the selected network interface’s IPv4 subnet. To specify the range yourself, use <strong>Advanced settings → Configure manually</strong>. Enter this Mac’s listen address, a free port and allowed client addresses or ranges (CIDRs). Save and restart after changes.</li>
+<li>Allow incoming Apache connections in the Mac firewall if prompted. Test the current LAN URL on an allowed device on the same network. Use only a trusted LAN. HTTP is unencrypted. The app has no relay or remote-access feature. In manual mode, clients on other networks can reach the listening address if the network routes traffic to it and their addresses are allowed.</li>
 <li>To return to local use, choose <strong>Disable LAN Publishing</strong>, restart and check the current URLs again.</li>
 </ol>
 <p>For a new site, if the saved settings enable LAN publishing and the startup check cannot confirm that the initial administrator password has changed, Redmine runs on this Mac only. Change the password, choose <strong>Recheck LAN Publishing</strong> and restart.</p>
@@ -177,7 +177,7 @@ h2 { margin-bottom: .4rem; }
 <li><strong>No generation listed</strong>. Check the selected Data Folder, <code>sites.json</code>, the site ID and both files with the same UUID. If publication failed, use <strong>Publish</strong> for the pending generation on the source Mac. Finish copying or syncing, then click <strong>Reload</strong>. A new Mac initially offers only the latest generation of each branch.</li>
 <li><strong>Checksum mismatch</strong>. An incomplete copy or damaged file may differ from its SHA-256 checksum, a value used to detect changes. Check whether the error names the backup or the Redmine download. Recopy the matching pair from a trusted source, choose another verified generation or retry the official download as appropriate. Never edit the receipt.</li>
 <li><strong>Restore seems slow</strong>. Check the current step, measured counts and available space. Installing gems and loading a large database can take time without a percentage. Keep the app open and wait. Elapsed time alone cannot confirm progress.</li>
-<li><strong>Restore failed</strong>. Read <strong>Show Details</strong> and the site status before retrying. Use <strong>Recover interrupted restore</strong> if shown. If the switch succeeded but startup failed, check <strong>Service logs</strong>. Preserve the original backup and recovery files.</li>
+<li><strong>Restore failed</strong>. Check the failed step and recovery status at the top, then <strong>Show Details</strong> for times and the error summary. Use <strong>Recover interrupted restore</strong> if shown. Check the result and service status, then close the result to return to site details. If the switch succeeded but startup failed, check <strong>Service logs</strong>. Preserve the original backup and recovery files.</li>
 <li><strong>Missing attachment</strong>. Check the issue’s last update time against the chosen generation. Try the file on the source site and check for a verification error. If the generation predates the upload or the file is damaged, find a verified backup containing it. Back up current changes before replacing data again.</li>
 </ul>
 <h3>Browser connections</h3>

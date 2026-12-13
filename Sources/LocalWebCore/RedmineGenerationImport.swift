@@ -67,7 +67,10 @@ extension LocalStack {
             try site.validate(in: settings)
             let active = try RedmineContext(settings: settings, site: site, home: layout.root)
             try requireNewRedmineDestination(active)
-            if !checkOnly { try reconcileFullBackupWork(settings) }
+            if !checkOnly {
+                reporter?.destination(active.creationId)
+                try reconcileFullBackupWork(settings)
+            }
             let work = try backupWork()
             return try Result {
                 // Snapshot the selected bytes in private staging before checking and consuming them.
@@ -102,7 +105,6 @@ extension LocalStack {
                                          gemCache: gemCache, termination: termination, preparingImport: true, trace: trace, progress: progress)
                 let (journal, warnings) = try loadGeneration(contents, sql: sql, into: candidate, cipher: cipher,
                     sandbox: sandbox, work: work, termination: termination, trace: trace)
-                trace.begin(.placeSite)
                 guard !termination.requested else { throw LocalWebError(StoredMessage("redmine.import.cancelled")) }
                 let destination = try RedmineContext(settings: settings, site: site, home: layout.root)
                 trace.outcome = .unknown
@@ -117,7 +119,7 @@ extension LocalStack {
     func loadGeneration(_ contents: RedmineBackupContents, sql: ValidatedRedmineGenerationSQL,
                                 into candidate: RedmineContext, cipher: RedmineGenerationCipher, sandbox: [String],
                                 work: URL, termination: RedmineTermination, importing: Bool = true,
-                                trace: RestoreTrace? = nil) throws -> (RedmineJournal, [String]) {
+                                afterVerification: RestoreStep = .placeSite, trace: RestoreTrace? = nil) throws -> (RedmineJournal, [String]) {
         trace?.begin(.restoreDatabase)
         trace?.update(.attachments)
         let manifest = contents.manifest
@@ -154,7 +156,11 @@ extension LocalStack {
                 try disableImportIntegrations(["webhooks_enabled": true, "autofetch_changesets": true], db: db)
             }
             return warnings
+        }.map { warnings in
+            trace?.begin(afterVerification)
+            return warnings
         }.finishing { try cleanRedmineChildren(candidate) }
+        trace?.update(.commit)
         journal.stage = .complete
         journal.requiresDatabaseCipherKey = manifest.requiresDatabaseCipherKey || cipher.key != nil || sql.encryptedValues > 0
         try writeRedmineJournal(journal, context: candidate)

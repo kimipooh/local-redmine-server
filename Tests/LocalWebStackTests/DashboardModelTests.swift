@@ -1408,6 +1408,44 @@ final class DashboardModelTests: XCTestCase {
     }
 
     @MainActor
+    func testRestoreRecoveryResultsAndDisplayPaths() async throws {
+        let base = ProcessInfo.processInfo.environment["LOCALREDMINE_SERVICE_TEST_DIR"] ?? "/private/tmp"
+        let root = URL(fileURLWithPath: base).appending(path: "recovery-" + UUID().uuidString)
+        try ProductRoot.initialize(root)
+        defer { try? removeIfPresent(root) }
+        let path = URL(fileURLWithPath: "/Users").appending(path: "synthetic/Library/logs/bundler.log").path
+        for fails in [true, false] {
+            let model = DashboardModel(stack: LocalStack(home: root, redmineOnly: true), runRedmineControl: { _, action, _ in
+                XCTAssertEqual(action, .recover)
+                if fails { throw LocalWebError(StoredMessage("redmine.bundler-failed", path)) }
+            })
+            model.restoreRedmine("missing", generation: UUID(), key: nil)
+            await waitUntil { !model.busy }
+            let original = try XCTUnwrap(model.restoreProgress?.failure)
+            model.alertText = nil
+            model.controlRedmine("missing", action: .recover)
+            await waitUntil { !model.busy }
+            XCTAssertEqual(model.restoreProgress?.failure, original)
+            let recovery = try XCTUnwrap(model.restoreProgress?.recovery)
+            if fails {
+                XCTAssertEqual(recovery, .failed(.dependencies))
+                XCTAssertTrue(recovery.summary(required: false).contains(appText("restore.cause.dependencies")))
+                XCTAssertFalse(recovery.summary(required: true).contains(path))
+                let alert = try XCTUnwrap(model.alertText)
+                XCTAssertTrue(alert.contains("~/Library/logs/bundler.log"))
+                XCTAssertEqual(alert, model.message)
+                XCTAssertFalse(alert.contains(path))
+            } else {
+                XCTAssertEqual(recovery, .returned)
+                XCTAssertEqual(recovery.summary(required: false), appText("restore.recovered"))
+                XCTAssertEqual(recovery.summary(required: true), appText("restore.outcome.recoveryNeeded"))
+                XCTAssertEqual(recovery.summary(required: nil), appText("restore.recoveryUnverified"))
+                XCTAssertNil(model.message)
+            }
+        }
+    }
+
+    @MainActor
     func testRestoreProgressGuardsAndQuitWaitForImport() async throws {
         let base = ProcessInfo.processInfo.environment["LOCALREDMINE_SERVICE_TEST_DIR"] ?? "/private/tmp"
         let root = URL(fileURLWithPath: base).appending(path: "import-" + UUID().uuidString)

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 704 352" width="100%" lang="en">
   <title>Move a site to another Mac</title>
-  <desc>Stop Redmine and use Back Up Now. Copy the whole Data Folder by external drive or optional sync, then restore on the destination Mac. Each Mac keeps its own Local Environment Folder and live database.</desc>
+  <desc>Stop Apache and Puma, choose Save to the Shared Folder and check publication. Wait for the entire Data Folder to finish copying or syncing before restoring. After handoff use the site only on the destination Mac.</desc>
   <style>
     text { font: 16px -apple-system, system-ui, sans-serif; fill: #192e43; text-anchor: middle }
     .heading { font-size: 18px; font-weight: 700 }
@@ -19,24 +19,26 @@
 
   <rect x="6" y="6" width="178" height="228" rx="12"/>
   <text class="heading" x="95" y="34">Source Mac</text>
-  <text x="95" y="66">Stop Redmine</text>
-  <path d="M95 77V94m-6-7 6 7 6-7"/>
-  <text class="heading" x="95" y="120">Back Up Now</text>
-  <text x="95" y="155">Check the saved</text>
-  <text x="95" y="177">backup files</text>
-  <text x="95" y="213">Leave it stopped</text>
+  <text x="95" y="62">Stop Apache</text>
+  <text x="95" y="82">and Puma</text>
+  <path d="M95 89V101m-6-7 6 7 6-7"/>
+  <text class="heading" x="95" y="123">Save to the</text>
+  <text class="heading" x="95" y="145">Shared Folder</text>
+  <text x="95" y="174">Check publication</text>
+  <text x="95" y="201">After handoff,</text>
+  <text x="95" y="221">stop using this site</text>
   <path d="M184 114H212m-8-6 8 6-8 6"/>
 
   <rect class="accent" x="216" y="6" width="238" height="228" rx="12"/>
   <text class="heading" x="335" y="34">Data Folder</text>
   <text x="335" y="60">sites.json</text>
   <text x="335" y="83">redmine-backups/&lt;site ID&gt;/</text>
-  <text class="heading" x="335" y="120">Copy all files</text>
+  <text class="heading" x="335" y="120">Wait for all files</text>
   <rect class="accent" x="227" y="132" width="216" height="33" rx="8"/>
   <text x="335" y="154">External drive</text>
   <text x="335" y="183">or</text>
   <rect class="accent" x="227" y="191" width="216" height="33" rx="8"/>
-  <text x="335" y="213">Sync service (optional)</text>
+  <text x="335" y="213">Sync (both Macs)</text>
   <path d="M454 114H482m-8-6 8 6-8 6"/>
 
   <rect x="486" y="6" width="212" height="228" rx="12"/>

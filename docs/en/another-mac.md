@@ -8,9 +8,9 @@ You are transferring backup files. Each Mac has its own running database. Change
 
 ## On the source Mac
 
-1. Ask everyone to finish editing. Stop the site with **Stop Redmine “&lt;site name&gt;”**. End any database administration session.
-2. Choose **Save and restore → Back Up Now**. Check that the backup was published to the Data Folder. Use **Open Backup Folder** to check the receipt and archive for that generation. Leave the source site stopped.
-3. Copy the **entire Data Folder**, including `sites.json`, via an external drive, or use a sync service of your choice such as a cloud drive. Wait for upload and download to finish. Make sure both generation files are available locally. Never transfer or sync the Local Environment Folder.
+1. Ask everyone to finish editing. Stop the site with **Stop Redmine “&lt;site name&gt;”**. End any database administration session. Wait until both Apache and Puma show as stopped.
+2. Choose **Save and restore → Save to the Shared Folder**. Buttons and messages use “shared folder” for the Data Folder. Check that the backup was published to the Data Folder. Use **Open Backup Folder** to check the receipt and archive for that generation. Leave the site stopped and do not use it on the source Mac after handoff.
+3. Copy the **entire Data Folder**, including `sites.json`, via an external drive, or use a sync service of your choice such as a cloud drive. Before restoring, wait for the copy or both ends of the sync to finish. Make sure both generation files are available locally. Never transfer or sync the Local Environment Folder.
 
 ## On the destination Mac
 

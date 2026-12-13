@@ -20,7 +20,7 @@ Use macOS 13 or later and Homebrew. Install `httpd` (with `mod_proxy_http`), `ma
 
 1. Download the 1.1.0 Apple silicon ZIP and its matching SHA-256 file from **Releases** in the GitHub repository. Follow the [setup guide](docs/en/setup.md#download-and-open) to verify the checksum and open the app. The app is ad-hoc signed and has no Apple notarization. Check the source and checksum before opening it.
 2. Click **Choose Data Folder…** and select a dedicated folder. Run **Check Required Software…**. Choose **Add Site… → Create New**, enter an ID and the initial language code and click **Create**. Internet access is required to fetch the latest stable Redmine in the supported 7.0 series.
-3. Click **Start** if stopped, then **Open Site** and change the initial administrator password. Closing the app leaves Redmine running. Use **Stop Redmine “&lt;site name&gt;”** to stop it.
+3. Click **Start** if stopped, then **Open Site**. Sign in as `admin` on the new site and change the initial password. Closing the app leaves Redmine running. Use **Stop Redmine “&lt;site name&gt;”** to stop it.
 
 In site details, [check for a Redmine patch update](docs/en/setup.md#check-for-redmine-updates) and [try it on a separate test site](docs/en/backup.md#try-a-patch-update-on-a-test-site) using a verified backup. The live site stays unchanged.
 
@@ -28,7 +28,7 @@ In site details, [check for a Redmine patch update](docs/en/setup.md#check-for-r
 
 Use **Save and restore → Back Up Now** to save a point in time called a generation. Periodic backups run while the app is open. Quitting separately backs up running regular sites. [Restoring a generation](docs/en/backup.md) replaces local site data with the saved data.
 
-To [move to another Mac](docs/en/another-mac.md), stop the source site, save it and transfer the Data Folder. Never sync the Local Environment Folder containing the live database.
+To [move to another Mac](docs/en/another-mac.md), stop the source site and end database administration. Once Apache and Puma have stopped, choose **Save to the Shared Folder**. Wait for the whole Data Folder to finish copying or syncing before restoring. After handoff, use the site only on the destination Mac. Never sync the Local Environment Folder containing the live database.
 
 ## Guides
 

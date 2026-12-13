@@ -4,7 +4,8 @@ English · [日本語](CHANGELOG.ja.md)
 
 ## 1.1.0 - 2026-12-13
 
-- Restoring a saved generation or importing one from Local Web Stack now shows each step, measured progress where available, elapsed time, and the result, including which step failed.
+- Restoring a saved generation or importing one from Local Web Stack now shows each step, measured progress where available, elapsed time, and the result, including which step failed. After an interrupted restore, you can check the recovery result and current service status separately.
+- Rewrote in-app help, the README and guides for first-time users. Five diagrams explain how it works, data and backups, backup and restore, moving to another Mac and LAN access. New guides cover [How it works](docs/en/architecture.md), [Move to another Mac](docs/en/another-mac.md) and [Troubleshooting](docs/en/troubleshooting.md).
 - New sites install the latest stable Redmine in the supported series (7.0), verified against the official SHA-256.
 - Check each site for a newer patch in the same series from site details or the CLI. Newer, unverified series are listed separately and cannot be selected.
 - Try a patch on a separate test site restored from a verified backup. Review progress, the login page check, issue and attachment counts, or the stage and reason for failure. You can remove the test site afterward. The live site and backup stay unchanged.

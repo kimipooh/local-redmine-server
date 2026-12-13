@@ -41,7 +41,7 @@ struct RedmineImportPanel: View {
                     Label(stage.label, systemImage: "checkmark")
                 }
             }
-            if let error = progress.failure { Text(error).foregroundStyle(.red) }
+            if let error = progress.failure { Text(restoreDisplayText(error)).foregroundStyle(.red) }
             if progress.completed == .complete {
                 Text(appText("redmine.import.finished"))
                 if let settings = progress.originallyEnabled {
@@ -49,7 +49,7 @@ struct RedmineImportPanel: View {
                 }
             }
         }
-        if let failure { Text(failure).foregroundStyle(.red) }
+        if let failure { Text(restoreDisplayText(failure)).foregroundStyle(.red) }
         HStack {
             switch phase {
             case .running:
@@ -81,7 +81,7 @@ struct RedmineImportPanel: View {
         Group {
             ForEach(report.checks, id: \.item) { check in
                 LabeledContent(appText("redmine.import.check.\(check.item)")) {
-                    if let reason = check.detail { Text(reason).foregroundStyle(.red) }
+                    if let reason = check.detail { Text(restoreDisplayText(reason)).foregroundStyle(.red) }
                     else { Image(systemName: "checkmark").accessibilityLabel(appText("redmine.import.passed")) }
                 }
             }
@@ -221,7 +221,7 @@ struct RedmineGenerationImportPanel: View {
             }
         }
         Text(appText("redmine.generation-key-guidance")).font(.callout)
-        if let failure { Text(failure).foregroundStyle(.red) }
+        if let failure { Text(restoreDisplayText(failure)).foregroundStyle(.red) }
         Button(appText("redmine.import.start")) { startImport(withoutKey: false) }
             .disabled(!canImport)
         if key == nil {

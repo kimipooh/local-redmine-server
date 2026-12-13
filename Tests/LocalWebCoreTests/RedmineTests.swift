@@ -4317,9 +4317,13 @@ private final class RestoreEventLog: @unchecked Sendable {
     let id = UUID()
     private let lock = NSLock()
     private var storage = [RestoreEvent]()
+    private var destination: UUID?
     var events: [RestoreEvent] { lock.withLock { storage } }
+    var creationID: UUID? { lock.withLock { destination } }
     var reporter: RedmineRestoreReporter {
-        .init(id: id) { event in self.lock.withLock { self.storage.append(event) } }
+        .init(id: id, destination: { id in self.lock.withLock { self.destination = id } }) { event in
+            self.lock.withLock { self.storage.append(event) }
+        }
     }
 
     func assertOrder(_ steps: [RestoreStep]) {
@@ -4385,6 +4389,11 @@ extension RedmineTests {
                             } else {
                                 XCTAssertEqual(try stack.importRedmineGeneration(from: file, id: "copy", reporter: log.reporter), "copy")
                                 log.assertOrder(RestoreStep.placement)
+                                XCTAssertEqual(log.creationID, try stack.redmineContext("copy").creationId)
+                                let conflict = RestoreEventLog()
+                                XCTAssertThrowsError(try stack.importRedmineGeneration(from: file, id: "copy", reporter: conflict.reporter))
+                                XCTAssertEqual(conflict.events.last?.step, .prepare)
+                                XCTAssertNil(conflict.creationID)
                             }
                         } else if route == "rollback" {
                             try LocalStack.$beforeRedmineRegistrationWrite.withValue({ throw POSIXError(.ENOSPC) }) {
@@ -4406,6 +4415,72 @@ extension RedmineTests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    func testLegacyFirstRestorePlansStoppedReplacement() throws {
+        try withFixture(localName: "l") { stack, settings in
+            let (context, _) = try restoreSwitchWorkspace(stack, settings: settings)
+            XCTAssertEqual(context.site.redmine?.distribution, .legacy)
+            let store = RedmineGenerationStore(context: context)
+            try store.prepareLocal()
+            let (generation, file) = try generationSQLFixture(store, application: "1.1.0", body: "")
+            try store.checkSharedDirectories(create: true)
+            try fs.copyItem(at: store.metadata(file.deletingLastPathComponent(), generation.id),
+                            to: store.metadata(store.shared, generation.id))
+            try fs.copyItem(at: file, to: store.archive(store.shared, generation.id))
+            let installed = stack.layout.staging.appending(path: "fresh")
+            try fs.moveItem(at: context.files.root, to: installed)
+            try save("#!/bin/sh\necho '  --sandbox'\n", to: settings.client)
+            XCTAssertEqual(chmod(settings.client.path, 0o700), 0)
+            let log = RestoreEventLog()
+            try RestoreTrace.$installFixture.withValue({ destination in
+                try fs.moveItem(at: installed, to: destination.files.root)
+            }) {
+                // Stop once the plan is published, before initializing a real candidate DB.
+                try RestoreTrace.$beforeJournalWrite.withValue({ _ in throw POSIXError(.ENOSPC) }) {
+                    XCTAssertThrowsError(try stack.restoreRedmine(id: context.site.id, generation: generation.id,
+                        executable: URL(fileURLWithPath: "/usr/bin/true"), reporter: log.reporter))
+                }
+            }
+            XCTAssertEqual(log.events.last?.step, .prepareRedmine)
+            XCTAssertEqual(log.events.compactMap(\.plan).last,
+                           RestoreStep.candidate + [.stopServices, .switchData, .cleanUp])
+        }
+    }
+
+    func testRestoreJournalFailuresKeepOriginalStepAndDetail() throws {
+        for phase in [RedmineRestoreRecord.Phase.switching, .committed] {
+            try withFixture { stack, settings in
+                let (context, original) = try restoreSwitchWorkspace(stack, settings: settings)
+                let id = UUID()
+                let folder = try stack.redmineRestoreFolder(id, createParent: true)
+                let candidate = try stack.redmineRestoreCandidate(context, folder: folder)
+                try restoreSwapFolders(candidate, payload: "candidate")
+                var tx = try RedmineRestoreRecord(id: id, folder: FolderIdentity(folder), original: original, running: true)
+                tx.previousScope = .full
+                try writeRedmineRestore(tx, context: context)
+                let log = RestoreEventLog()
+                let trace = RestoreTrace(log.reporter)
+                try RestoreTrace.$beforeJournalWrite.withValue({ writing in
+                    if writing == phase { throw POSIXError(.ENOSPC) }
+                }) {
+                    try RestoreTrace.$probeFixture.withValue({}) {
+                        XCTAssertThrowsError(try trace.run(stack, plan: RestoreStep.replacement(running: true)) {
+                            trace.begin(.verifyRestore)
+                            try stack.switchRedmineGeneration(tx, context: context, candidate: candidate, restored: original,
+                                executable: URL(fileURLWithPath: "/usr/bin/true"), termination: .init(handleSignals: false), trace: trace)
+                        })
+                    }
+                }
+                let verified: RestoreStep = phase == .switching ? .verifyRestore : .checkResponse
+                XCTAssertTrue(log.events.contains { $0.step == verified && $0.phase == .completed })
+                XCTAssertTrue(log.events.contains { $0.detail == .recover })
+                XCTAssertEqual(log.events.last?.step, phase == .switching ? .stopServices : .startRedmine)
+                XCTAssertEqual(log.events.last?.detail, .commit)
+                guard case .failed = log.events.last?.phase else { return XCTFail("Missing failure") }
+                XCTAssertEqual(try requireInstalledRedmine(context), original)
             }
         }
     }

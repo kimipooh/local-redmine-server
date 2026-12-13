@@ -14,7 +14,7 @@ A generation is a saved point in the site’s history. It includes a database ex
 
 ## Keep generations and open the destination
 
-**Open Backup Folder** opens `redmine-backups/<site ID>/` in Finder. Publication means the app has written the generation to the Data Folder. A pending local save is still on this Mac. **Change…** under **Periodic Backups** selects the Data Folder for registrations and backups together. There is no separate destination picker for a single site.
+**Open Backup Folder** opens `redmine-backups/<site ID>/` in Finder. Publication means the app has written the generation to the Data Folder. A pending local save is still on this Mac. **Change…** under **Periodic Backups** selects the Data Folder for registrations and backups together. This setting applies to all sites and does not move existing backups. The app refuses to switch while the old folder exists or local site workspaces remain. To use a different Data Folder, choose a separate Local Environment Folder in Settings and reopen the app.
 
 **Generations to keep** overrides the default of 7 for a site (range 1–30). After a successful save, verification and publication, cleanup removes the oldest eligible archives in the Data Folder first. Changing the number alone deletes nothing. The latest generation in each branch, the restore source and pending saves are protected, so more may remain.
 
@@ -49,25 +49,25 @@ Data Folder/
 
 In **Restoring Redmine**, look for the running step. The list distinguishes completed, running, pending and failed steps. Only applicable steps appear.
 
-**Step N of M** shows the current step and the planned count. The overall bar counts finished steps. The plan depends on the site and can change as the app checks it. Steps take different lengths of time. A step bar shows a fraction only when the total is known, such as bytes, attachment records or components. Otherwise it shows no percentage. Elapsed times for the restore and current step cannot tell you how much remains or prove that work is advancing.
+At first you may see only the step number. Once the plan is known, **Step N of M** shows the total. First placement takes 9 steps, replacing a stopped site takes 10 and replacing a site serving web pages takes 12. The overall bar counts finished steps. Steps take different lengths of time. A step bar shows a fraction only when the total is known, such as bytes, attachment records or components. Otherwise it shows no percentage. Elapsed times for the restore and current step cannot tell you how much remains or prove that work is advancing.
 
 1. **Preparing the restore → Checking the backup file → Unpacking the backup → Checking the data**. The app checks a copy against the saved SHA-256 checksum, a value that detects changes. It then checks the files, database export and recorded version.
 2. **Preparing Redmine → Restoring the database → Verifying the restored data**. Downloads, installing gems, loading the database and checking many attachments can take time. Watch the current task and any measured counts.
-3. **Placing the restored site** applies to a new destination. For a replacement you may see **Stopping Redmine → Switching to the restored data**. Only a site that was serving web pages before replacement goes through **Checking that Redmine responds → Starting Redmine**. **Cleaning up** removes temporary work files.
+3. **Placing the restored site** appears for direct placement. A replacement includes **Stopping Redmine → Switching to the restored data**. Even on a first restore, some older 7.0.4 generations require a fresh installation first. The app then switches that stopped site to the saved data, so you see the 10-step plan. Only a site that was serving web pages before replacement goes through **Checking that Redmine responds → Starting Redmine**. **Cleaning up** removes temporary work files.
 
 **There is no cancel button.** Wait for completion. Keep the app open, leave the Mac on and do not edit the Data Folder.
 
 ### Check the result
 
-After **Restore completed**, check the destination, generation and site status. A first restore leaves the site stopped. Click **Start** if stopped, then **Open Site** once it responds. Sign in, compare recent issues and open an attachment. Review settings before enabling LAN access again.
+After **Restore completed**, check the destination, generation and site status. A first restore leaves the site stopped. Click **Start** if stopped, then **Open Site** once it responds. Sign in with an account from the backup, compare recent issues and open an attachment. Review settings before enabling LAN access again.
 
-On failure, open **Show Details** and note the failed step, reason and recovery status. A startup failure can happen after the data has switched. Do not assume the old data is active. If offered, use **Recover interrupted restore** in site details. Keep the recovery folder and check **Service logs** for startup errors.
+On failure, check the failed step and recovery status at the top. Open **Show Details** for times, the error summary and any available logs or records. A startup failure can happen after the data has switched. Do not assume the old data is active. If offered, choose **Recover interrupted restore** and check the recovery result and current service status separately. Close the result to return to site details. Keep the recovery folder and check **Service logs** for startup errors.
 
 See [Troubleshooting](troubleshooting.md). The CLI’s full-site backup is a separate format. A full-site restore to the same site also restores customizations such as `config/settings.yml`.
 
 ## Restore on another Mac
 
-Stop the source site, click **Back Up Now** and verify that the backup was published. Transfer the entire Data Folder. Follow [Move to another Mac](another-mac.md) to restore and resume there. See [Migration](migration.md) for older formats.
+Stop the source site, end database administration and wait for Apache and Puma to stop. Choose **Save to the Shared Folder** and verify publication. Wait for the entire Data Folder to finish copying or syncing before restoring. Do not use the site on the source Mac after handoff. Follow [Move to another Mac](another-mac.md) to restore and resume there. See [Migration](migration.md) for older formats.
 
 ## Generations that require a cipher key
 

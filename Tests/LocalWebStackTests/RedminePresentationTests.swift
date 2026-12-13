@@ -41,6 +41,20 @@ final class RedminePresentationTests: XCTestCase {
         XCTAssertEqual(RestoreProgress.elapsed(3661), "1:01:01")
     }
 
+    func testImportRecordsRequireThisCreationEvenWithSameSiteID() {
+        var existing = DashboardSite(id: "copy", name: "copy", php: nil, usesDatabase: true,
+            url: URL(fileURLWithPath: "/"), published: false, generations: nil, lastError: nil, kind: .redmine)
+        var progress = RestoreProgress(site: "copy", importing: true)
+        XCTAssertFalse(progress.matches(existing))
+        existing.redmineCreationID = UUID()
+        XCTAssertFalse(progress.matches(existing))
+        progress.importCreationID = UUID()
+        XCTAssertFalse(progress.matches(existing))
+        existing.redmineCreationID = progress.importCreationID
+        XCTAssertTrue(progress.matches(existing))
+        XCTAssertTrue(RestoreProgress(site: "copy", importing: false).matches(existing))
+    }
+
     func testRestoreLocalizationAndSafeFailureDetails() throws {
         let keys = RestoreStep.allCases.map { "step." + $0.rawValue }
             + RestoreDetail.allCases.map { "detail." + $0.rawValue }
@@ -50,6 +64,7 @@ final class RedminePresentationTests: XCTestCase {
             try Localization.$languageOverride.withValue(language) {
                 let bundle = try XCTUnwrap(Localization.resourceBundle(in: AppLocalization.bundle))
                 for suffix in keys + ["running", "success", "failed", "backup", "destination", "number", "steps", "stepOnly", "placedStopped",
+                    "recovered", "recoveryFailed", "recoveryUnverified", "showInFinder", "total",
                     "responding", "details", "wait", "elapsed", "stepElapsed", "bytes", "items", "started",
                     "reason", "records", "state.pending", "state.running", "state.done", "state.failed"] {
                     let key = "restore." + suffix

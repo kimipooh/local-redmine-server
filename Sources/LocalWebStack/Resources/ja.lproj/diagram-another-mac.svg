@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 704 352" width="100%" lang="ja">
   <title>別の Mac にサイトを移す</title>
-  <desc>Redmine を停止して「今すぐバックアップ」を実行します。外付けドライブか任意の同期サービスでデータ保存フォルダ全体をコピーし、移行先の Mac に復元します。ローカル環境フォルダと稼働中のデータベースは共有しません。</desc>
+  <desc>Apache と Puma を停止して「共有フォルダへ保存」を押し、発行を確認します。データ保存フォルダ全体のコピーや同期が完了してから復元します。引き継ぎ後は移行先の Mac だけで使います。</desc>
   <style>
     text { font: 16px -apple-system, system-ui, sans-serif; fill: #192e43; text-anchor: middle }
     .heading { font-size: 18px; font-weight: 700 }
@@ -19,24 +19,25 @@
 
   <rect x="6" y="6" width="178" height="228" rx="12"/>
   <text class="heading" x="95" y="34">移行元の Mac</text>
-  <text x="95" y="66">Redmine を停止</text>
-  <path d="M95 77V94m-6-7 6 7 6-7"/>
-  <text class="heading" x="95" y="120">今すぐバックアップ</text>
-  <text x="95" y="155">保存した世代の</text>
-  <text x="95" y="177">ファイルを確認</text>
-  <text x="95" y="213">停止したままにする</text>
+  <text x="95" y="67">Apache と Puma</text>
+  <text x="95" y="88">を停止</text>
+  <path d="M95 95V109m-6-7 6 7 6-7"/>
+  <text class="heading" x="95" y="136">共有フォルダへ保存</text>
+  <text x="95" y="169">発行を確認</text>
+  <text x="95" y="199">引き継ぎ後は</text>
+  <text x="95" y="220">このサイトを使わない</text>
   <path d="M184 114H212m-8-6 8 6-8 6"/>
 
   <rect class="accent" x="216" y="6" width="238" height="228" rx="12"/>
   <text class="heading" x="335" y="34">データ保存フォルダ</text>
   <text x="335" y="60">sites.json</text>
   <text x="335" y="83">redmine-backups/&lt;サイト ID&gt;/</text>
-  <text class="heading" x="335" y="120">全ファイルをコピー</text>
+  <text class="heading" x="335" y="120">転送完了を待つ</text>
   <rect class="accent" x="227" y="132" width="216" height="33" rx="8"/>
   <text x="335" y="154">外付けドライブ</text>
   <text x="335" y="183">または</text>
   <rect class="accent" x="227" y="191" width="216" height="33" rx="8"/>
-  <text x="335" y="213">任意の同期サービス</text>
+  <text x="335" y="213">同期（両方の Mac）</text>
   <path d="M454 114H482m-8-6 8 6-8 6"/>
 
   <rect x="486" y="6" width="212" height="228" rx="12"/>

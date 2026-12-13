@@ -1457,7 +1457,9 @@ final class DashboardModel: ObservableObject {
             || mampFailure?.requiresDatabaseRestart == true {
             message += appText("dashboardModel.click-stop-when-you-can-take-sites")
         }
-        return await Task.detached { [stack, message] in stack.redacted(message) }.value
+        return await Task.detached { [stack, message] in
+            restoreDisplayText(stack.redacted(message))
+        }.value
     }
 
     private static func background<T: Sendable>(_ stack: LocalStack,
@@ -1542,6 +1544,7 @@ extension DashboardModel {
     }
 
     private enum RestoreUpdate: Sendable {
+        case destination(UUID)
         case step(RestoreEvent)
         case backup(RedmineGeneration)
     }
@@ -1552,13 +1555,15 @@ extension DashboardModel {
         let language = Localization.languageOverride
         let worker = Task.detached(priority: .userInitiated) {
             defer { updates.finish() }
-            let reporter = RedmineRestoreReporter(id: id, backup: { updates.yield(.backup($0)) }) {
+            let reporter = RedmineRestoreReporter(id: id,
+                destination: { updates.yield(.destination($0)) }, backup: { updates.yield(.backup($0)) }) {
                 updates.yield(.step($0))
             }
             return try Localization.$languageOverride.withValue(language) { try action(stack, reporter) }
         }
         for await event in events where restoreProgress?.id == id {
             switch event {
+            case .destination(let creation): restoreProgress?.importCreationID = creation
             case .step(let value): restoreProgress?.receive(value)
             case .backup(let generation): restoreProgress?.backup = generation
             }
@@ -1581,7 +1586,7 @@ extension DashboardModel {
             let warnings = try await model.runRestore(stack, id: progress.id) { stack, reporter in
                 var warnings: [String] = []
                 try stack.importRedmineGeneration(from: file, id: id, name: name, cipherKey: key,
-                    withoutCipherKey: withoutKey, warning: { warnings.append($0) }, reporter: reporter)
+                    withoutCipherKey: withoutKey, warning: { warnings.append(restoreDisplayText($0)) }, reporter: reporter)
                 return warnings
             }
             model.restoreProgress?.warnings = warnings
@@ -1887,6 +1892,8 @@ extension DashboardModel {
         default: break
         }
         let executable = Self.redmineCLI
+        let recoveryID = action == .recover && restoreProgress?.site == id && restoreProgress?.failure != nil
+            ? restoreProgress?.id : nil
         update(appText(action.key), observeDatabaseAfter: action == .start || action == .restart || action == .stop) { stack, model in
             if action == .stop { model.message = nil }
             model.redmineLANVerified.remove(id)
@@ -1914,7 +1921,15 @@ extension DashboardModel {
                     }
                     if let stopResult { model.showRedmineStopResult(stopResult) }
                 }
+                if let recoveryID, model.restoreProgress?.id == recoveryID {
+                    model.restoreProgress?.recovery = .returned
+                    model.message = nil
+                    model.messageNeedsAttention = false
+                }
             } catch {
+                if let recoveryID, model.restoreProgress?.id == recoveryID {
+                    model.restoreProgress?.recovery = .failed(RestoreCause(error))
+                }
                 guard action == .start || action == .restart || action == .stop else { throw error }
                 var message = await model.safeError(error)
                 if action == .start || action == .restart {
@@ -1974,10 +1989,11 @@ extension DashboardModel {
                 try stack.restoreRedmine(id: id, generation: generation, executable: executable,
                                          cipherKey: key, withoutCipherKey: withoutKey, reporter: reporter)
             }
-            model.restoreProgress?.warnings = result.warnings
+            let warnings = result.warnings.map(restoreDisplayText)
+            model.restoreProgress?.warnings = warnings
             let summary = result.previousDataAvailable == false ? appText("redmine.restored-first-installation")
-                : appText("redmine.restored", result.backup.path)
-            model.message = ([summary] + result.warnings).joined(separator: "\n")
+                : appText("redmine.restored", restoreDisplayText(result.backup.path))
+            model.message = ([summary] + warnings).joined(separator: "\n")
             model.messageNeedsAttention = !result.warnings.isEmpty
         }
     }

@@ -418,7 +418,28 @@ struct RedmineServiceTiles {
     }
 }
 
+// Only the dashboard abbreviates paths. Keep the original URLs for Finder.
+func restoreDisplayText(_ text: String) -> String {
+    text.replacingOccurrences(of: NSHomeDirectory(), with: "~")
+        .replacingOccurrences(of: #"/Users[/](?!Shared(?:/|$))[^/\s"'<>]+"#, with: "~", options: .regularExpression)
+}
+
 struct RestoreProgress {
+    enum Recovery: Equatable {
+        case returned
+        case failed(RestoreCause)
+
+        func summary(required: Bool?) -> String {
+            switch self {
+            case .failed(let cause):
+                return appText("restore.recoveryFailed", appText("restore.cause." + cause.rawValue))
+            case .returned:
+                guard let required else { return appText("restore.recoveryUnverified") }
+                return appText(required ? "restore.outcome.recoveryNeeded" : "restore.recovered")
+            }
+        }
+    }
+
     struct Timing {
         let start: Date
         var finish: Date?
@@ -438,6 +459,8 @@ struct RestoreProgress {
     private(set) var end: Date?
     private(set) var failure: RestoreOutcome?
     private(set) var cause: RestoreCause?
+    var recovery: Recovery?
+    var importCreationID: UUID?
     var backup: RedmineGeneration?
     var warnings: [String] = []
 
@@ -446,6 +469,11 @@ struct RestoreProgress {
         self.importing = importing
         self.id = id
         self.start = start
+    }
+
+    func matches(_ candidate: DashboardSite) -> Bool {
+        candidate.kind == .redmine && candidate.id == site &&
+            (!importing || (importCreationID != nil && candidate.redmineCreationID == importCreationID))
     }
 
     mutating func receive(_ event: RestoreEvent) {
@@ -475,6 +503,7 @@ struct RestoreProgress {
         case .failed(let outcome, let reason):
             current = step
             timings[step]?.finish = event.time
+            detail = event.detail
             failure = outcome
             cause = reason
             end = event.time
@@ -510,7 +539,9 @@ struct RestoreProgress {
 
     var errorSummary: String? {
         guard let cause else { return nil }
-        return appText("restore.cause." + cause.rawValue)
+        let reason = appText("restore.cause." + cause.rawValue)
+        if detail == .commit { return appText("restore.detail.commit") + Localization.listSeparator + reason }
+        return reason
     }
 
     var backupLabel: String? {

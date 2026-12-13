@@ -308,7 +308,7 @@ struct RedminePanel: View {
                              generationLabel(generation)))
                 if !isUninstalled {
                     Text(appText("redmine.restore-local-protection",
-                                 model.stack.home.appending(path: "backups/redmine").path))
+                                 restoreDisplayText(model.stack.home.appending(path: "backups/redmine").path)))
                 }
                 Button(cipherKey?.lastPathComponent ?? appText("redmine.select-cipher-key")) {
                     let picker = NSOpenPanel()
@@ -372,7 +372,7 @@ struct RedminePanel: View {
         } catch {
             guard !Task.isCancelled else { return nil }
             status = nil
-            statusError = RedmineServiceObservation.withServiceGuidance(model.stack.redacted(error.localizedDescription))
+            statusError = RedmineServiceObservation.withServiceGuidance(restoreDisplayText(model.stack.redacted(error.localizedDescription)))
             return nil
         }
     }
@@ -640,7 +640,7 @@ struct RedminePanel: View {
     @ViewBuilder
     private func generationIssues(_ issues: [String]) -> some View {
         ForEach(Array(issues.enumerated()), id: \.offset) { issue in
-            Label(issue.element, systemImage: "exclamationmark.triangle")
+            Label(restoreDisplayText(issue.element), systemImage: "exclamationmark.triangle")
                 .font(.callout).textSelection(.enabled)
         }
     }
@@ -777,7 +777,7 @@ struct RedminePanel: View {
 
     private func generationLabel(_ generation: RedmineGeneration, shortID: Bool = false) -> String {
         let id = generation.id.uuidString
-        return [AppLocalization.date(generation.createdAt), generation.sourceMac, shortID ? String(id.prefix(8)) : id]
+        return [AppLocalization.date(generation.createdAt), generation.sourceMac.map(restoreDisplayText), shortID ? String(id.prefix(8)) : id]
             .compactMap { $0 }.joined(separator: " · ")
     }
 
@@ -1043,12 +1043,13 @@ struct RestoreProgressPanel: View {
     @State private var locations: [URL] = []
 
     private var site: DashboardSite? {
-        model.configuration?.sites.first { $0.id == progress.site && $0.kind == .redmine }
+        model.configuration?.sites.first(where: progress.matches)
     }
 
     var body: some View {
         ScrollView {
             RestoreProgressView(progress: progress, service: service, locations: locations,
+                recoveryRequired: model.busy ? nil : status?.restoreRecoveryRequired,
                 start: canStart ? { if let site { model.controlRedmineSite(site, action: .start) } } : nil,
                 open: openAction, recover: recoveryAction, close: {
                     model.closeRestore(progress.id)
@@ -1056,7 +1057,7 @@ struct RestoreProgressPanel: View {
                 })
                 .padding(18)
         }
-        .task(id: model.busy) {
+        .task(id: model.busy ? nil : model.configurationRevision) {
             status = nil
             locations = []
             guard !model.busy, progress.end != nil, let site else { return }
@@ -1081,8 +1082,16 @@ struct RestoreProgressPanel: View {
 
     private var service: String {
         if let site, let status, !model.busy {
-            if status.responding && model.redmineServiceState(site) == .running { return appText("restore.responding") }
-            if status.installed && model.redmineServiceState(site) == .stopped { return appText("redmine.stopped") }
+            let state = model.redmineServiceState(site)
+            if status.responding && state == .running { return appText("restore.responding") }
+            if status.installed && !status.responding && state == .stopped { return appText("redmine.stopped") }
+            if progress.recovery != nil {
+                switch state {
+                case .databaseOnly, .unresponsive, .startupFailed, .stopFailed, .scopePending, .installRequired:
+                    return state.label
+                default: break
+                }
+            }
         }
         if progress.succeeded, progress.steps.contains(.placeSite) { return appText("restore.placedStopped") }
         return appText("redmine.state-unverified")
@@ -1102,7 +1111,10 @@ struct RestoreProgressPanel: View {
 
     private var recoveryAction: (() -> Void)? {
         guard !progress.importing, let site, !model.busy, status?.restoreRecoveryRequired == true else { return nil }
-        return { model.controlRedmine(site.id, action: .recover) }
+        return {
+            status = nil
+            model.controlRedmine(site.id, action: .recover)
+        }
     }
 }
 
@@ -1110,6 +1122,7 @@ struct RestoreProgressView: View {
     let progress: RestoreProgress
     var service: String
     var locations: [URL] = []
+    var recoveryRequired: Bool?
     var start: (() -> Void)?
     var open: (() -> Void)?
     var recover: (() -> Void)?
@@ -1130,7 +1143,7 @@ struct RestoreProgressView: View {
                     Button(appText("dashboardPanels.close"), action: close)
                 }
             }
-            LabeledContent(appText("restore.destination"), value: progress.site)
+            LabeledContent(appText("restore.destination"), value: restoreDisplayText(progress.site))
             if let plan = progress.plan {
                 HStack {
                     Text(appText("restore.number", String(progress.number), String(plan.count))).font(.headline)
@@ -1164,8 +1177,10 @@ struct RestoreProgressView: View {
                 .accessibilityLabel(Text(stepLabel(step) + Localization.listSeparator + label))
             }
             Divider()
-            DisclosureGroup(appText("restore.details"), isExpanded: $expanded) {
+            DisclosureGroup(appText("restore.details"), isExpanded: $expanded) { EmptyView() }
+            if expanded {
                 details.font(.callout).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1190,7 +1205,12 @@ struct RestoreProgressView: View {
         if let failure = progress.failure {
             Label(stepLabel(progress.current), systemImage: "xmark.circle.fill").font(.headline).foregroundStyle(.red)
             if let summary = progress.errorSummary { Text(summary) }
-            Text(appText("restore.outcome." + failure.rawValue))
+            if let recovery = progress.recovery {
+                Text(recovery.summary(required: recoveryRequired)).fontWeight(.medium)
+                LabeledContent(appText("redmine.service-status"), value: service)
+            } else {
+                Text(appText("restore.outcome." + failure.rawValue))
+            }
             if let recover { Button(appText("redmine.recover"), action: recover) }
         } else {
             if let backup = progress.backupLabel { LabeledContent(appText("restore.backup"), value: backup) }
@@ -1205,7 +1225,7 @@ struct RestoreProgressView: View {
 
     private func elapsed(_ now: Date) -> some View {
         HStack {
-            Text(appText("restore.elapsed", RestoreProgress.elapsed(now.timeIntervalSince(progress.start))))
+            Text(appText(progress.end == nil ? "restore.elapsed" : "restore.total", RestoreProgress.elapsed(now.timeIntervalSince(progress.start))))
             Spacer()
             if progress.end == nil, let timing = progress.timings[progress.current] {
                 Text(appText("restore.stepElapsed", RestoreProgress.elapsed(now.timeIntervalSince(timing.start))))
@@ -1225,7 +1245,15 @@ struct RestoreProgressView: View {
             if let summary = progress.errorSummary { LabeledContent(appText("restore.reason"), value: summary) }
             if !locations.isEmpty {
                 Text(appText("restore.records")).fontWeight(.medium)
-                ForEach(locations, id: \.self) { file in Text(verbatim: file.path) }
+                ForEach(locations, id: \.self) { file in
+                    HStack {
+                        Text(verbatim: restoreDisplayText(file.path))
+                        Spacer()
+                        Button(appText("restore.showInFinder")) {
+                            NSWorkspace.shared.activateFileViewerSelecting([file])
+                        }.fixedSize()
+                    }
+                }
             }
         }.padding(.top, 6)
     }

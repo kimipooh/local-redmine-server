@@ -49,7 +49,7 @@ The **Local Environment Folder** holds this Mac’s live databases, logs, socket
 
 1. Click **Add Site… → Create New**, enter a site ID and the language code for the initial data. The display name is optional.
 2. Click **Create**. The details show the download, verification, installation, and HTTP check. If a stage fails, review the reason and choose **Retry**.
-3. Use the site’s **Start** button if stopped, then click **Open Site**. Sign in as the initial administrator and change the initial password.
+3. Use the site’s **Start** button if stopped, then click **Open Site**. For a new site, sign in as the initial administrator `admin` and change the initial password. For a restored or imported site, use an account from the backup.
 4. To stop the site, use its **Stop Redmine “&lt;site name&gt;”** button. Back up first if you want to save the latest changes. See [Backup and restore](backup.md) and [LAN access](lan.md).
 
 ### Check for Redmine updates
