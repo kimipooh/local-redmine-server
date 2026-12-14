@@ -607,6 +607,13 @@
 
 "redmine.periodic-title" = "定期バックアップ";
 "redmine.periodic-enable" = "定期バックアップを有効にする";
+"redmine.periodic-mode" = "方式";
+"redmine.periodic-calendar" = "時刻指定";
+"redmine.periodic-time" = "現地時刻（HH:mm）";
+"redmine.periodic-days" = "繰り返し";
+"redmine.periodic-daily" = "毎日";
+"redmine.periodic-weekdays" = "曜日を選択";
+"redmine.periodic-apply" = "予定を適用";
 "redmine.periodic-interval" = "保存間隔";
 "redmine.periodic-minutes" = "%1$@ 分";
 "redmine.periodic-hours" = "%1$@ 時間";
@@ -619,7 +626,7 @@
 "redmine.periodic-change" = "変更…";
 "redmine.periodic-local" = "ローカルのみ";
 "redmine.periodic-shared" = "共有フォルダ";
-"redmine.periodic-app-open" = "定期バックアップは Local Redmine Server の起動中に実行します。アプリを閉じている間は動きません。";
+"redmine.periodic-app-open" = "アプリを終了すると、サイトが稼働していても定期バックアップは実行されません。";
 "redmine.periodic-next" = "次回の予定";
 "redmine.periodic-disabled" = "無効";
 "redmine.periodic-over-limit" = "検証済みアーカイブを %1$@ 件保持しています（設定 %2$@ 件）。";

@@ -8,7 +8,71 @@ public struct RedmineBackupSchedule: Codable, Equatable, Sendable {
     public var intervalSeconds = 86400
     public var keep = 7
 
+    package var calendar: RedmineCalendarRule?
+    package private(set) var revision: UUID?
+    package private(set) var effectiveFrom: Date?
+
     public init() {}
+
+    private enum CodingKeys: CodingKey {
+        case enabled, intervalSeconds, keep, schema, mode, time, weekdays, revision, effectiveFrom
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try values.decode(Bool.self, forKey: .enabled)
+        intervalSeconds = try values.decode(Int.self, forKey: .intervalSeconds)
+        keep = try values.decode(Int.self, forKey: .keep)
+        try validate()
+        let extended: [CodingKeys] = [.schema, .mode, .time, .weekdays, .revision, .effectiveFrom]
+        guard extended.contains(where: values.contains) else { return }
+        guard try values.decode(Int.self, forKey: .schema) == 2 else { throw Self.invalid }
+        revision = try values.decode(UUID.self, forKey: .revision)
+        let timestamp = try values.decode(String.self, forKey: .effectiveFrom)
+        guard matches(timestamp, #"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z\z"#),
+              let date = try? Date(timestamp, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: timestamp.contains(".")))
+        else { throw Self.invalid }
+        effectiveFrom = date
+        switch try values.decode(String.self, forKey: .mode) {
+        case "calendar":
+            let days = try values.decode([Int].self, forKey: .weekdays)
+            guard days == days.sorted(), intervalSeconds == 86400 else { throw Self.invalid }
+            calendar = try RedmineCalendarRule(time: values.decode(String.self, forKey: .time), weekdays: days)
+        case "interval":
+            guard !values.contains(.time), !values.contains(.weekdays) else { throw Self.invalid }
+        default: throw Self.invalid
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(enabled, forKey: .enabled)
+        try values.encode(intervalSeconds, forKey: .intervalSeconds)
+        try values.encode(keep, forKey: .keep)
+        if let revision, let effectiveFrom {
+            try values.encode(2, forKey: .schema)
+            try values.encode(revision, forKey: .revision)
+            try values.encode(effectiveFrom.ISO8601Format(Date.ISO8601FormatStyle(includingFractionalSeconds: true)), forKey: .effectiveFrom)
+            try values.encode(calendar == nil ? "interval" : "calendar", forKey: .mode)
+            try values.encodeIfPresent(calendar?.time, forKey: .time)
+            try values.encodeIfPresent(calendar?.weekdays, forKey: .weekdays)
+        }
+    }
+
+    static var invalid: LocalWebError { LocalWebError(StoredMessage("redmine.invalid-schedule-file")) }
+
+    mutating func prepare(previous: Self, now: Date) throws {
+        if calendar != nil { intervalSeconds = 86400 }
+        try validate()
+        if calendar != previous.calendar || enabled != previous.enabled {
+            revision = UUID()
+            // Occurrences have whole-second precision. Never round the lower bound down.
+            effectiveFrom = Date(timeIntervalSince1970: now.timeIntervalSince1970.rounded(.up))
+        } else {
+            revision = previous.revision
+            effectiveFrom = previous.effectiveFrom
+        }
+    }
 
     func validate() throws {
         guard intervalSeconds >= 60 else {
@@ -72,19 +136,19 @@ extension LocalStack {
         try validateProductHome(allowingEmpty: true)
         if entryIsMissing(redmineScheduleFile) { return RedmineBackupSchedule() }
         try requireRedminePrivate(redmineScheduleFile, mode: 0o600, type: S_IFREG)
-        let schedule = try redmineBackupJSON(RedmineBackupSchedule.self, from: redmineScheduleFile)
-        try schedule.validate()
-        return schedule
+        do { return try redmineBackupJSON(RedmineBackupSchedule.self, from: redmineScheduleFile) }
+        catch is DecodingError { throw RedmineBackupSchedule.invalid }
     }
 
     @discardableResult
-    public func updateRedmineBackupSchedule(_ update: (inout RedmineBackupSchedule) throws -> Void) throws -> RedmineBackupSchedule {
+    public func updateRedmineBackupSchedule(now: () -> Date = Date.init, _ update: (inout RedmineBackupSchedule) throws -> Void) throws -> RedmineBackupSchedule {
         try validateProductHome(allowingEmpty: true)
         try directory(layout.root, privateAccess: true)
         return try locked {
-            var schedule = try redmineBackupSchedule()
+            let previous = try redmineBackupSchedule()
+            var schedule = previous
             try update(&schedule)
-            try schedule.validate()
+            try schedule.prepare(previous: previous, now: now())
             if redmineOnly { try ProductRoot.initialize(layout.root) }
             try directory(layout.config, privateAccess: true)
             try writeRedminePrivate(JSONEncoder().encode(schedule), to: redmineScheduleFile, privateParent: false)

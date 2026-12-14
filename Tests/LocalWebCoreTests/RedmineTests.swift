@@ -3700,6 +3700,132 @@ extension RedmineTests {
         }
     }
 
+    func testCalendarLockedRecheckAndPersistence() throws {
+        try withQuitSaveFixture(running: true) { stack, context, probe in
+            let id = context.site.id
+            let due = try Date("2026-12-14T02:00:00Z", strategy: .iso8601)
+            let initial = try stack.updateRedmineBackupSchedule(now: { due - 120 }) {
+                $0.calendar = try RedmineCalendarRule(time: "02:00", weekdays: [1])
+            }
+            func clock(_ date: Date) -> RedmineScheduleClock {
+                .init(now: { date }, zone: { .gmt }, elapsed: { 160 })
+            }
+            func snapshot(_ date: Date) throws -> RedminePeriodicSnapshot {
+                try stack.redminePeriodicSnapshot(clock: clock(date), started: 100)
+            }
+            XCTAssertNil(try snapshot(due - 1).decisions[id]?.ticket)
+            let ticket = try XCTUnwrap(snapshot(due).decisions[id]?.ticket)
+            XCTAssertEqual(ticket.lowerBound, due - 1)
+            XCTAssertEqual(ticket.revision, initial.revision)
+            func save(_ ticket: RedmineCalendarTicket, _ date: Date, creation: UUID? = nil) throws -> RedmineSaveResult? {
+                try stack.saveRedminePeriodically(id: id, creationID: creation ?? context.creationId,
+                    lastSuccess: nil, ticket: ticket, clock: clock(date), started: 100)
+            }
+            XCTAssertNil(try save(ticket, due, creation: UUID()))
+            XCTAssertNil(try save(ticket, due - 1))
+            try stack.locked {
+                XCTAssertTrue(try snapshot(due).lockBusy)
+                XCTAssertNil(try save(ticket, due))
+            }
+            XCTAssertEqual(try snapshot(due + 10).decisions[id]?.ticket, ticket)
+            try stack.updateRedmineBackupSchedule(now: { due }) {
+                $0.calendar = try RedmineCalendarRule(time: "02:00", weekdays: [1, 3])
+            }
+            XCTAssertNil(try save(ticket, due))
+            XCTAssertTrue(probe.captures.isEmpty)
+            let changed = try XCTUnwrap(snapshot(due).decisions[id]?.ticket)
+            XCTAssertTrue(try XCTUnwrap(save(changed, due)).published)
+            XCTAssertNil(try save(changed, due))
+            XCTAssertNil(try snapshot(due).decisions[id]?.ticket)
+            XCTAssertEqual(try RedmineCalendarState.read(context)?.processedThrough, "2026-12-14")
+            XCTAssertEqual(try RedmineSaveStatus.read(context).lastSuccessStartedAt, due)
+            XCTAssertEqual(probe.captures, [.full])
+            let file = RedmineCalendarState.url(context)
+            let corrupt = Data("{}".utf8)
+            try writeRedminePrivate(corrupt, to: file)
+            let blocked = try snapshot(due + 172800)
+            XCTAssertNotNil(blocked.warnings[id])
+            XCTAssertNil(blocked.sites[id])
+            XCTAssertEqual(try Data(contentsOf: file), corrupt)
+        }
+    }
+
+    func testCalendarPublicationRetryAndDataSwitch() throws {
+        try withQuitSaveFixture(running: true) { stack, context, probe in
+            let due = try Date("2026-12-14T02:00:00Z", strategy: .iso8601)
+            let id = context.site.id
+            try stack.updateRedmineBackupSchedule(now: { due - 120 }) {
+                $0.calendar = try RedmineCalendarRule(time: "02:00", weekdays: RedmineCalendarRule.daily)
+            }
+            func clock(_ date: Date) -> RedmineScheduleClock {
+                .init(now: { date }, zone: { .gmt }, elapsed: { 60 })
+            }
+            func ticket(_ date: Date) throws -> RedmineCalendarTicket? {
+                try stack.redminePeriodicSnapshot(clock: clock(date), started: 0).decisions[id]?.ticket
+            }
+            _ = try ticket(due - 10)
+            let first = try XCTUnwrap(ticket(due))
+            let store = RedmineGenerationStore(context: context)
+            try store.checkSharedDirectories(create: true)
+            XCTAssertEqual(chmod(store.shared.path, 0o500), 0)
+            defer { _ = chmod(store.shared.path, 0o700) }
+            let failed = try XCTUnwrap(stack.saveRedminePeriodically(id: id, creationID: context.creationId,
+                lastSuccess: nil, ticket: first, clock: clock(due)))
+            XCTAssertNotNil(failed.publicationError)
+            XCTAssertNil(try RedmineSaveStatus.read(context).lastSuccessStartedAt)
+            XCTAssertNil(try ticket(due + 299))
+            XCTAssertEqual(chmod(store.shared.path, 0o700), 0)
+            let retry = try XCTUnwrap(ticket(due + 300))
+            XCTAssertEqual(retry.attempt, 2)
+            XCTAssertNil(try stack.saveRedminePeriodically(id: id, creationID: context.creationId,
+                lastSuccess: nil, ticket: first, clock: clock(due + 300)))
+            let saved = try XCTUnwrap(stack.saveRedminePeriodically(id: id, creationID: context.creationId,
+                lastSuccess: nil, ticket: retry, clock: clock(due + 300)))
+            XCTAssertTrue(saved.published && saved.reused)
+            XCTAssertEqual(saved.generation.id, failed.generation.id)
+            let stale = try XCTUnwrap(ticket(due + 86400))
+            var journal = try context.journal()
+            journal.restoredAt = due + 86401
+            try writeRedmineJournal(journal, context: context)
+            XCTAssertNil(try stack.saveRedminePeriodically(id: id, creationID: context.creationId,
+                lastSuccess: due + 300, ticket: stale, clock: clock(due + 86402)))
+            XCTAssertNil(try ticket(due + 86402))
+            XCTAssertEqual(try RedmineCalendarState.read(context)?.lowerBound, journal.restoredAt)
+            journal.installedAt = due + 172801
+            try writeRedmineJournal(journal, context: context)
+            XCTAssertNil(try ticket(due + 172802))
+            XCTAssertEqual(try RedmineCalendarState.read(context)?.lowerBound, journal.installedAt)
+            XCTAssertEqual(probe.captures, [.full, .full])
+        }
+    }
+
+    func testCalendarManualAndQuitSuccessSatisfyOnlyAfterCaptureStarts() throws {
+        try withQuitSaveFixture(running: true) { stack, context, _ in
+            let due = try Date("2026-12-14T02:00:00Z", strategy: .iso8601)
+            try stack.updateRedmineBackupSchedule(now: { due - 120 }) {
+                $0.calendar = try RedmineCalendarRule(time: "02:00", weekdays: RedmineCalendarRule.daily)
+            }
+            func clock(_ date: Date) -> RedmineScheduleClock {
+                .init(now: { date }, zone: { .gmt }, elapsed: { 60 })
+            }
+            func decision(_ date: Date) throws -> RedmineCalendarDecision {
+                try XCTUnwrap(stack.redminePeriodicSnapshot(clock: clock(date), started: 0).decisions[context.site.id])
+            }
+            XCTAssertNil(try decision(due - 60).ticket)
+            _ = try stack.saveRedmine(id: context.site.id, quitting: false, clock: clock(due - 1))
+            var status = try RedmineSaveStatus.read(context)
+            status.lastSuccessAt = due + 1
+            try status.write(context)
+            XCTAssertNotNil(try decision(due + 2).ticket)
+            for (index, quitting) in [false, true].enumerated() {
+                let date = due + Double(index) * 86400 + 3
+                _ = try stack.saveRedmine(id: context.site.id, quitting: quitting, clock: clock(date))
+                XCTAssertNil(try decision(date + 1).ticket)
+                XCTAssertEqual(try RedmineSaveStatus.read(context).lastSuccessStartedAt, date)
+            }
+        }
+    }
+
     func testPeriodicSettingsAndDeadline() throws {
         try withFixture(markProduct: true) { fixture, _ in
             let stack = LocalStack(home: fixture.home, redmineOnly: true)

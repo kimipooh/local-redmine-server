@@ -3,6 +3,46 @@ import XCTest
 @testable import LocalRedmineServer
 
 final class DashboardModelTests: XCTestCase {
+    func testCalendarPreflightFailureDelaysOnlyFailedCreation() throws {
+        let due = try Date("2026-12-14T02:00:00Z", strategy: .iso8601)
+        var schedule = RedmineBackupSchedule()
+        schedule.calendar = try RedmineCalendarRule(time: "02:00", weekdays: RedmineCalendarRule.daily)
+        try schedule.prepare(previous: .init(), now: due - 60)
+        let revision = try XCTUnwrap(schedule.revision)
+        let failed = UUID(), other = UUID()
+        var state = RedmineCalendarState(creationID: failed, revision: revision, lowerBound: due - 60)
+        var delay = DashboardModel.CalendarDelay()
+        var attempts: [TimeInterval] = []
+        for offset in stride(from: 0, through: 300, by: 3) {
+            let elapsed = 80 + TimeInterval(offset)
+            delay.observe(revision: revision)
+            let decision = state.evaluate(schedule, now: due + TimeInterval(offset), zone: .gmt,
+                                          elapsed: elapsed, full: true, successStarted: nil)
+            // A failure before begin leaves the same first attempt due on every poll.
+            XCTAssertEqual(decision.ticket?.attempt, 1)
+            let candidates = [failed, other].filter { delay.canRetry($0, elapsed: elapsed) }
+            XCTAssertTrue(candidates.contains(other))
+            if candidates.first == failed {
+                attempts.append(elapsed)
+                delay.recordFailure(for: failed, at: elapsed)
+            }
+        }
+        XCTAssertEqual(attempts, [80, 380])
+        XCTAssertFalse(delay.canRetry(failed, elapsed: 381))
+        delay.observe(revision: UUID())
+        XCTAssertTrue(delay.canRetry(failed, elapsed: 381))
+    }
+
+    func testCalendarDelayUsesMonotonicTimeForBusyAndLockContention() {
+        var delay = DashboardModel.CalendarDelay()
+        XCTAssertFalse(delay.canStart(elapsed: 80, busy: true))
+        XCTAssertFalse(delay.canStart(elapsed: 89, busy: false))
+        XCTAssertTrue(delay.canStart(elapsed: 90, busy: false))
+        delay.deferSave(at: 91)
+        XCTAssertFalse(delay.canStart(elapsed: 100, busy: false))
+        XCTAssertTrue(delay.canStart(elapsed: 101, busy: false))
+    }
+
     @MainActor
     func testSavingLANFromPreviousCreationCannotDisableReplacementLAN() async throws {
         let (root, stack, _, _) = try pendingQuitFixture()

@@ -149,7 +149,9 @@ struct RedmineJournal: Codable, Equatable {
     var dataIdentity: FolderIdentity?
     var databaseCreationPending: Bool?
     var restoredGeneration: UUID?
+    var installedAt: Date?
     var restoredAt: Date?
+    var dataChangedAt: Date { max(installedAt ?? .distantPast, restoredAt ?? .distantPast) }
     var requiresDatabaseCipherKey: Bool?
     var testSite: Bool?
 

@@ -978,7 +978,12 @@
 
 "redmine.save-publication-failed" = "Saved locally. Writing to the shared folder failed: %1$@";
 
-"cli.backup-schedule-usage" = "Use localredmine backup schedule show [--site <id>], backup schedule set [--enabled true|false] [--interval-seconds <seconds>] [--keep <count>], or backup schedule set --site <id> --keep <count>.";
+"cli.backup-schedule-usage" = "Use localredmine backup schedule show [--site <id>], backup schedule set [--enabled true|false] [--interval-seconds <seconds> | --at HH:mm [--days daily|mon,tue,...]] [--keep <count>], or backup schedule set --site <id> --keep <count>.";
+"redmine.invalid-schedule-file" = "The backup schedule is incomplete or invalid. Check redmine-backup-schedule.json.";
+"redmine.invalid-calendar-time" = "Enter a local time from 00:00 to 23:59 using two digits for each part (HH:mm).";
+"redmine.invalid-calendar-days" = "Select at least one weekday. Each day can appear only once.";
+"redmine.calendar-future" = "The last processed backup date (%1$@) is in the future. Check the Mac’s clock and time zone.";
+"redmine.calendar-state-error" = "Periodic backups for this site are paused. Could not read or update the local backup state. %1$@";
 "redmine.invalid-backup-schedule" = "The backup interval must be at least 60 seconds and the retained count must be between 1 and 30.";
 "redmine.archive-pruned" = "The shared archive for generation %1$@ has been marked for pruning.";
 "redmine.retention-unclassified" = "Kept an unrecognized or unverifiable shared item (%1$@).";

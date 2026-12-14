@@ -9,8 +9,27 @@ A generation is a saved point in the site’s history. It includes a database ex
 ## Manual, periodic, and quit backups
 
 - **Manual**. In **Save and restore**, click **Back Up Now** before a change you may want to undo. A stopped site can use a temporary database process. A running site may briefly stop responding. Unchanged data may reuse a verified generation.
-- **Periodic**. In **Settings → Periodic Backups**, choose **Backup interval** (30 minutes or 1, 3, 6, 12 or 24 hours). New setups start enabled at 24 hours. The app must be open for at least a minute and the interval since the last success must have passed. Check the last result and next backup in **Save and restore**.
+- **Periodic**. Choose a schedule in Settings → Periodic Backups and click Apply Schedule. Check the last result and next backup for each site in Save and restore.
 - **On quit**. Closing the window or choosing **Quit Local Redmine Server** triggers a separate backup even with periodic backups off. Both automatic modes cover running regular sites only. They skip stopped sites, database-only operation and test sites. If saving fails on quit, retry or cancel quitting to investigate before leaving without a backup.
+
+### Schedule periodic backups
+
+Backup interval counts from the last successful save. New setups start enabled at 24 hours. Choose 30 minutes or 1, 3, 6, 12 or 24 hours. The app also preserves custom CLI intervals such as 73 seconds.
+
+Time of day uses one local time (HH:mm) on this Mac, every day or on selected weekdays. Settings shows the next date, weekday and time. A daily 02:00 backup stays at 02:00 even if yesterday’s backup ran late. If daylight saving time skips that time, the backup runs at the first valid time afterward. If the time repeats, only the first occurrence counts.
+
+Both schedules require the GUI app to have been open for at least one minute and a regular site to be running. Quitting the app stops periodic backups even if the site keeps running. The app never starts stopped, database-only or test sites for a periodic backup.
+
+After sleep or a restart, a time-of-day schedule catches up at most once, for the latest missed time. It skips times before activation, while disabled, before the app first saw the site in this mode or before a restore. A successful backup that began capturing data at or after the scheduled time counts, including a manual or quit backup. Publication must also succeed when configured. A failed backup gets up to three retries five minutes apart. A newer scheduled time takes priority.
+
+The first command schedules 02:00 daily. The second schedules 02:00 Monday through Friday.
+
+```sh
+localredmine backup schedule set --at 02:00
+localredmine backup schedule set --at 02:00 --days mon,tue,wed,thu,fri
+```
+
+Use `localredmine backup schedule show` to check the schedule. To return to an interval, run `localredmine backup schedule set --interval-seconds 86400`. Version 1.1.0 reads a time-of-day schedule as a 24-hour interval and preserves the enabled setting.
 
 ## Keep generations and open the destination
 

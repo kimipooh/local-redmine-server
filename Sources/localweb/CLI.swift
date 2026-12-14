@@ -103,7 +103,7 @@ struct CLI {
         case "site-backup":
             try fullBackup(rest, stack: stack)
         case "backup":
-            try backupSchedule(rest, stack: stack)
+            print(String(decoding: try backupSchedule(rest, stack: stack), as: UTF8.self))
         case "db-admin":
             try databaseAdmin(rest, stack: stack)
         case "redmine":
@@ -122,7 +122,7 @@ struct CLI {
         }
     }
 
-    private static func backupSchedule(_ args: ArraySlice<String>, stack: LocalStack) throws {
+    static func backupSchedule(_ args: ArraySlice<String>, stack: LocalStack) throws -> Data {
         let usage = cliText("backup-schedule-usage")
         guard args.first == "schedule" else { throw UsageError(usage) }
         let words = args.dropFirst()
@@ -135,28 +135,44 @@ struct CLI {
         case "show":
             let options = try Options(words.dropFirst(), values: ["--site"], reportOption: false)
             if let site = options.values["--site"] {
-                print(String(decoding: try encoder.encode(["keep": stack.redmineBackupKeep(id: site)]), as: UTF8.self))
-                return
+                return try encoder.encode(["keep": stack.redmineBackupKeep(id: site)])
             }
             schedule = try stack.redmineBackupSchedule()
         case "set":
-            let options = try Options(words.dropFirst(), values: ["--enabled", "--interval-seconds", "--keep", "--site"], reportOption: false)
+            let options = try Options(words.dropFirst(), values: ["--enabled", "--interval-seconds", "--keep", "--site", "--at", "--days"], reportOption: false)
             guard !options.values.isEmpty else { throw UsageError(usage) }
             if let site = options.values["--site"] {
                 guard options.values.count == 2, let value = options.values["--keep"], let keep = Int(value) else {
                     throw UsageError(usage)
                 }
                 try stack.setRedmineBackupKeep(keep, id: site)
-                print(String(decoding: try encoder.encode(["keep": keep]), as: UTF8.self))
-                return
+                return try encoder.encode(["keep": keep])
+            }
+            let time = options.values["--at"]
+            let days = options.values["--days"]
+            guard days == nil || time != nil, time == nil || options.values["--interval-seconds"] == nil else {
+                throw UsageError(usage)
+            }
+            let rule = try time.map { time in
+                var weekdays = RedmineCalendarRule.daily
+                if let days, days != "daily" {
+                    weekdays = try days.components(separatedBy: ",").map { name in
+                        guard let index = RedmineCalendarRule.days.firstIndex(of: name) else { throw UsageError(usage) }
+                        return index + 1
+                    }
+                }
+                do { return try RedmineCalendarRule(time: time, weekdays: weekdays) }
+                catch { throw UsageError(error.localizedDescription + " " + usage) }
             }
             schedule = try stack.updateRedmineBackupSchedule {
+                if let rule { $0.calendar = rule }
                 if let value = options.values["--enabled"] {
                     guard let enabled = Bool(value) else { throw UsageError(usage) }
                     $0.enabled = enabled
                 }
                 if let value = options.values["--interval-seconds"] {
                     guard let seconds = Int(value) else { throw UsageError(usage) }
+                    $0.calendar = nil
                     $0.intervalSeconds = seconds
                 }
                 if let value = options.values["--keep"] {
@@ -167,7 +183,20 @@ struct CLI {
         default:
             throw UsageError(usage)
         }
-        print(String(decoding: try encoder.encode(schedule), as: UTF8.self))
+        struct Output: Encodable {
+            let enabled: Bool
+            let intervalSeconds: Int
+            let keep: Int
+            let mode: String?
+            let time: String?
+            let weekdays: [String]?
+            let next: String?
+        }
+        let rule = schedule.calendar
+        return try encoder.encode(Output(enabled: schedule.enabled, intervalSeconds: schedule.intervalSeconds,
+            keep: schedule.keep, mode: rule == nil ? nil : "calendar", time: rule?.time,
+            weekdays: rule?.weekdays.map { RedmineCalendarRule.days[$0 - 1] },
+            next: schedule.enabled ? rule?.nextLabel(after: Date(), zone: .current, language: "en_US_POSIX") : nil))
     }
 
     private static func fullBackup(_ rest: ArraySlice<String>, stack: LocalStack) throws {
@@ -705,7 +734,7 @@ struct CLI {
           redmine <start|stop|restart|status|agent-register|agent-unregister> --site <id>
           redmine save --site <id>
           backup schedule show [--site <id>]
-          backup schedule set [--enabled true|false] [--interval-seconds <seconds>] [--keep <count>]
+          backup schedule set [--enabled true|false] [--interval-seconds <seconds> | --at HH:mm [--days daily|mon,tue,...]] [--keep <count>]
           backup schedule set --site <id> --keep <count>
           redmine publish --site <id> [--generation <uuid>]
           redmine restore --site <id> --generation <uuid> [--archive <file>] [--gem-cache <folder>] [--cipher-key-file <file> | --without-cipher-key]

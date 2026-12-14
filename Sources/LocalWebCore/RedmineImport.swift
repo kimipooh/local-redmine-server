@@ -588,6 +588,7 @@ extension LocalStack {
         var journal = try context.journal()
         guard saved.workspace == journal.workspace, !journal.savedLAN.enabled else { throw CreationMismatch() }
         journal.stage = .complete
+        journal.installedAt = Date()
         try writeRedmineJournal(journal, context: context)
         try checkImportCancellation(termination)
         try SiteRegistry.apply(.add(SiteRegistry.registration(for: context.site)), id: context.site.id, in: context.settings)

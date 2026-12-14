@@ -2,6 +2,11 @@
 
 English · [日本語](CHANGELOG.ja.md)
 
+## 1.2.0 - Unreleased
+
+- Schedule periodic backups at a fixed local time daily (`--at 02:00`) or on selected days such as weekdays (`--at 02:00 --days mon,tue,wed,thu,fri`). A 24-hour interval still counts from the last success. Version 1.1.0 treats a time-of-day schedule as a 24-hour interval.
+- While the GUI app and a regular site are running, time-of-day backups catch up only the latest missed time. Failed backups retry up to three times at five-minute intervals. The retry count survives a restart.
+
 ## 1.1.0 - 2026-12-13
 
 - Restoring a saved generation or importing one from Local Web Stack now shows each step, measured progress where available, elapsed time, and the result, including which step failed. After an interrupted restore, you can check the recovery result and current service status separately.

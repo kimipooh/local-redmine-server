@@ -36,6 +36,7 @@ Sources/LocalWebCore/Redmine.swift
 Sources/LocalWebCore/RedmineArchive.swift
 Sources/LocalWebCore/RedmineBackup.swift
 Sources/LocalWebCore/RedmineBackupSchedule.swift
+Sources/LocalWebCore/RedmineCalendar.swift
 Sources/LocalWebCore/RedmineComponents.swift
 Sources/LocalWebCore/RedmineConfiguration.swift
 Sources/LocalWebCore/RedmineDistribution.swift
@@ -113,6 +114,7 @@ Tests/LocalWebCoreTests/LocalizationTests.swift
 Tests/LocalWebCoreTests/MAMPServerVersionTests.swift
 Tests/LocalWebCoreTests/MAMPSiteImportTests.swift
 Tests/LocalWebCoreTests/ProductBoundaryTests.swift
+Tests/LocalWebCoreTests/RedmineCalendarTests.swift
 Tests/LocalWebCoreTests/RedmineImportTests.swift
 Tests/LocalWebCoreTests/RedmineTests.swift
 Tests/LocalWebCoreTests/RedmineUnregistrationTests.swift

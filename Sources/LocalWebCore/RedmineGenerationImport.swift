@@ -162,6 +162,7 @@ extension LocalStack {
         }.finishing { try cleanRedmineChildren(candidate) }
         trace?.update(.commit)
         journal.stage = .complete
+        journal.installedAt = Date()
         journal.requiresDatabaseCipherKey = manifest.requiresDatabaseCipherKey || cipher.key != nil || sql.encryptedValues > 0
         try writeRedmineJournal(journal, context: candidate)
         return (journal, warnings)

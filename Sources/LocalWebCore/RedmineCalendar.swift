@@ -1,0 +1,262 @@
+import Foundation
+
+package struct RedmineCalendarRule: Equatable, Sendable {
+    package static let days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+    package static let daily = Array(1...7)
+    package let time: String
+    package let weekdays: [Int]
+
+    package init(time: String, weekdays: [Int]) throws {
+        guard matches(time, #"^([01][0-9]|2[0-3]):[0-5][0-9]\z"#) else {
+            throw LocalWebError(StoredMessage("redmine.invalid-calendar-time"))
+        }
+        guard !weekdays.isEmpty, weekdays.allSatisfy(Self.daily.contains),
+              Set(weekdays).count == weekdays.count else {
+            throw LocalWebError(StoredMessage("redmine.invalid-calendar-days"))
+        }
+        self.time = time
+        self.weekdays = weekdays.sorted()
+    }
+
+    static func localCalendar(_ zone: TimeZone) -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        return calendar
+    }
+
+    static func day(_ date: Date, in calendar: Calendar) -> String {
+        let c = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", c.year!, c.month!, c.day!)
+    }
+
+    func occurrence(relativeTo now: Date, zone: TimeZone, future: Bool) -> RedmineOccurrence? {
+        let calendar = Self.localCalendar(zone)
+        let start = calendar.startOfDay(for: now)
+        let hour = Int(time.prefix(2))!, minute = Int(time.suffix(2))!
+        for offset in 0...14 {
+            guard let day = calendar.date(byAdding: .day, value: future ? offset : -offset, to: start),
+                  weekdays.contains((calendar.component(.weekday, from: day) + 5) % 7 + 1),
+                  let date = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day,
+                                           matchingPolicy: .nextTime, repeatedTimePolicy: .first),
+                  calendar.isDate(date, inSameDayAs: day), (date > now) == future else { continue }
+            return RedmineOccurrence(day: Self.day(date, in: calendar), date: date)
+        }
+        return nil
+    }
+
+    package func next(after now: Date, zone: TimeZone) -> Date? {
+        occurrence(relativeTo: now, zone: zone, future: true)?.date
+    }
+
+    package func nextLabel(after now: Date, zone: TimeZone, language: String) -> String? {
+        guard let date = next(after: now, zone: zone) else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: language)
+        formatter.calendar = Self.localCalendar(zone)
+        formatter.timeZone = zone
+        formatter.dateFormat = "yyyy-MM-dd (EEE) HH:mm"
+        return formatter.string(from: date)
+    }
+}
+
+struct RedmineOccurrence: Equatable, Sendable {
+    let day: String
+    let date: Date
+}
+
+package struct RedmineScheduleClock: Sendable {
+    package let now: @Sendable () -> Date
+    package let zone: @Sendable () -> TimeZone
+    package let elapsed: @Sendable () -> TimeInterval
+
+    package init(now: @escaping @Sendable () -> Date = { Date() },
+                 zone: @escaping @Sendable () -> TimeZone = { .current },
+                 elapsed: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.now = now
+        self.zone = zone
+        self.elapsed = elapsed
+    }
+}
+
+package struct RedmineCalendarTicket: Equatable, Sendable {
+    let revision: UUID
+    let occurrence: RedmineOccurrence
+    let lowerBound: Date
+    let attempt: Int
+}
+
+struct RedmineCalendarState: Codable, Equatable, Sendable {
+    let creationID: UUID
+    var revision: UUID
+    var lowerBound: Date
+    var processedThrough = ""
+    enum Phase: Codable, Equatable {
+        case idle
+        case attempt(day: String, count: Int, retryAt: Date, inProgress: Bool)
+    }
+    var phase = Phase.idle
+
+    mutating func begin(_ ticket: RedmineCalendarTicket, now: Date) {
+        phase = .attempt(day: ticket.occurrence.day, count: ticket.attempt, retryAt: now + 300, inProgress: true)
+    }
+
+    mutating func finish(success: Bool, now: Date) {
+        guard case let .attempt(day, count, _, _) = phase else { return }
+        if success || count == 4 {
+            processedThrough = day
+            phase = .idle
+        } else {
+            phase = .attempt(day: day, count: count, retryAt: now + 300, inProgress: false)
+        }
+    }
+
+    // The caller holds the root lock. A surviving in-progress marker is an interrupted attempt.
+    mutating func evaluate(_ schedule: RedmineBackupSchedule, now: Date, zone: TimeZone,
+                           elapsed: TimeInterval, full: Bool, successStarted: Date?) -> RedmineCalendarDecision {
+        var decision = RedmineCalendarDecision()
+        guard let rule = schedule.calendar, let current = schedule.revision,
+              let effective = schedule.effectiveFrom else { return decision }
+        if revision != current {
+            revision = current
+            processedThrough = ""
+            phase = .idle
+        }
+        guard schedule.enabled else { return decision }
+        let calendar = RedmineCalendarRule.localCalendar(zone)
+        let lower = max(effective, lowerBound)
+        let latest = rule.occurrence(relativeTo: now, zone: zone, future: false)
+        if case let .attempt(day, count, retryAt, true) = phase {
+            // A crash after writing save-status but before clearing the marker also counts as success.
+            if count == 4 {
+                processedThrough = day
+                phase = .idle
+            } else {
+                phase = .attempt(day: day, count: count, retryAt: retryAt, inProgress: false)
+            }
+        }
+        if let tomorrow = calendar.date(byAdding: .day, value: 1, to: now) {
+            decision.futureWarning = processedThrough > RedmineCalendarRule.day(tomorrow, in: calendar)
+        }
+        if full {
+            let next = rule.occurrence(relativeTo: max(now, lower - 1), zone: zone, future: true)
+            if let next, next.day > processedThrough { decision.next = next.date }
+        }
+        guard let latest, latest.date >= lower, latest.day > processedThrough else { return decision }
+        var attempt = 1
+        var earliest = latest.date
+        if case let .attempt(day, count, retryAt, _) = phase {
+            guard latest.day >= day else { return decision }
+            if latest.day == day {
+                attempt = count + 1
+                earliest = max(earliest, retryAt)
+            } else {
+                processedThrough = day
+                phase = .idle
+            }
+        }
+        if let successStarted, successStarted >= latest.date {
+            processedThrough = latest.day
+            phase = .idle
+            return decision
+        }
+        guard full else { return decision }
+        if elapsed < 60 { earliest = max(earliest, now + (60 - elapsed)) }
+        decision.next = min(earliest, decision.next ?? .distantFuture)
+        if earliest <= now {
+            decision.ticket = RedmineCalendarTicket(revision: current, occurrence: latest,
+                                                    lowerBound: lowerBound, attempt: attempt)
+        }
+        return decision
+    }
+
+    static func url(_ context: RedmineContext) -> URL {
+        context.files.state.appending(path: "backup-calendar.json")
+    }
+
+    static func read(_ context: RedmineContext) throws -> Self? {
+        let file = url(context)
+        if entryIsMissing(file) { return nil }
+        try requireRedminePrivate(file, mode: 0o600, type: S_IFREG)
+        let state = try redmineBackupJSON(Self.self, from: file)
+        func valid(_ day: String) -> Bool {
+            guard let date = try? Date(day + "T00:00:00Z", strategy: .iso8601) else { return false }
+            return RedmineCalendarRule.day(date, in: RedmineCalendarRule.localCalendar(.gmt)) == day
+        }
+        guard state.creationID == context.creationId,
+              state.processedThrough.isEmpty || valid(state.processedThrough) else { throw CreationMismatch() }
+        if case let .attempt(day, count, _, inProgress) = state.phase {
+            guard valid(day), day > state.processedThrough, (1...4).contains(count),
+                  count < 4 || inProgress else { throw CreationMismatch() }
+        }
+        return state
+    }
+
+    func write(_ context: RedmineContext) throws {
+        try writeRedminePrivate(JSONEncoder().encode(self), to: Self.url(context))
+    }
+}
+
+package struct RedmineCalendarDecision: Sendable {
+    package var ticket: RedmineCalendarTicket?
+    package var next: Date?
+    package var futureWarning = false
+}
+
+package struct RedminePeriodicSnapshot: Sendable {
+    package let schedule: RedmineBackupSchedule
+    package var sites: [String: RedmineSaveStatus] = [:]
+    package var decisions: [String: RedmineCalendarDecision] = [:]
+    package var warnings: [String: String] = [:]
+    package var lockBusy = false
+}
+
+extension LocalStack {
+    package func redminePeriodicSnapshot(clock: RedmineScheduleClock, started: TimeInterval) throws -> RedminePeriodicSnapshot {
+        let schedule = try redmineBackupSchedule()
+        var snapshot = RedminePeriodicSnapshot(schedule: schedule)
+        guard schedule.calendar != nil, let revision = schedule.revision else {
+            snapshot.sites = try redmineBackupScheduleSites()
+            return snapshot
+        }
+        guard !entryIsMissing(layout.settings) else { return snapshot }
+        do {
+            try locked(deadline: .now) {
+                guard try redmineBackupSchedule().revision == revision else { return }
+                for site in try redmineQuitCandidates() {
+                    guard let context = try? redmineShutdownContext(site.id) else { continue }
+                    do {
+                        let journal = try RedmineContext.readLocalJournal(context.files)
+                        guard journal.stage == .complete, journal.testSite != true,
+                              entryIsMissing(context.restoreJournal) else { continue }
+                        let status = try RedmineSaveStatus.read(context)
+                        let previous = try RedmineCalendarState.read(context)
+                        let full = (try? confirmedRedmineMaintenanceScope(context, allowDatabaseOnly: true)) == .full
+                        let now = clock.now()
+                        // Observe stopped sites too, so a later return to full can catch up.
+                        var state = previous ?? RedmineCalendarState(creationID: context.creationId,
+                                                                     revision: revision, lowerBound: now)
+                        if journal.dataChangedAt > state.lowerBound {
+                            state.lowerBound = journal.dataChangedAt
+                            state.phase = .idle
+                        }
+                        let decision = state.evaluate(schedule, now: now, zone: clock.zone(),
+                            elapsed: clock.elapsed() - started, full: full, successStarted: status.lastSuccessStartedAt)
+                        if previous != state { try state.write(context) }
+                        if decision.futureWarning {
+                            snapshot.warnings[site.id] = coreText("redmine.calendar-future", state.processedThrough)
+                        }
+                        if full {
+                            snapshot.sites[site.id] = status
+                            snapshot.decisions[site.id] = decision
+                        }
+                    } catch {
+                        snapshot.warnings[site.id] = coreText("redmine.calendar-state-error", redacted(error.localizedDescription))
+                    }
+                }
+            }
+        } catch is LocalLockTimeout {
+            snapshot.lockBusy = true
+        }
+        return snapshot
+    }
+}

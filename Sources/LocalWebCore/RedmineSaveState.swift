@@ -103,6 +103,7 @@ struct RedmineStoppedFingerprint {
 
 public struct RedmineSaveStatus: Codable, Sendable {
     public internal(set) var lastSuccessAt: Date?
+    var lastSuccessStartedAt: Date?
     public internal(set) var lastFailureAt: Date?
     public internal(set) var lastFailureReason: String?
     public internal(set) var lastResult: RedmineSaveResult?

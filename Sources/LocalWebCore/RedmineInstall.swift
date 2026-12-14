@@ -558,6 +558,7 @@ extension LocalStack {
         let current = preparingImport ? context : try redmineContext(context.site.id)
         try journal.verify(current)
         journal.stage = stage
+        if stage == .complete { journal.installedAt = Date() }
         try writeRedmineJournal(journal, context: context)
     }
 

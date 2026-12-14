@@ -607,6 +607,13 @@
 
 "redmine.periodic-title" = "Periodic Backups";
 "redmine.periodic-enable" = "Enable periodic backups";
+"redmine.periodic-mode" = "Schedule";
+"redmine.periodic-calendar" = "Time of day";
+"redmine.periodic-time" = "Local time (HH:mm)";
+"redmine.periodic-days" = "Repeat";
+"redmine.periodic-daily" = "Every day";
+"redmine.periodic-weekdays" = "Selected days";
+"redmine.periodic-apply" = "Apply Schedule";
 "redmine.periodic-interval" = "Backup interval";
 "redmine.periodic-minutes" = "%1$@ minutes";
 "redmine.periodic-hours" = "%1$@ hours";
@@ -619,7 +626,7 @@
 "redmine.periodic-change" = "Change…";
 "redmine.periodic-local" = "Local only";
 "redmine.periodic-shared" = "Shared folder";
-"redmine.periodic-app-open" = "Periodic backups run only while Local Redmine Server is open.";
+"redmine.periodic-app-open" = "Quitting Local Redmine Server stops periodic backups, even if sites keep running.";
 "redmine.periodic-next" = "Next scheduled backup";
 "redmine.periodic-disabled" = "Disabled";
 "redmine.periodic-over-limit" = "Kept %1$@ verified archives (retention setting %2$@).";

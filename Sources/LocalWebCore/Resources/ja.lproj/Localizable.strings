@@ -978,7 +978,12 @@
 
 "redmine.save-publication-failed" = "ローカルに保存済み。共有先への書き出しに失敗：%1$@";
 
-"cli.backup-schedule-usage" = "localredmine backup schedule show [--site <ID>]、backup schedule set [--enabled true|false] [--interval-seconds <秒>] [--keep <世代数>]、または backup schedule set --site <ID> --keep <世代数> を使用してください。";
+"cli.backup-schedule-usage" = "localredmine backup schedule show [--site <ID>]、backup schedule set [--enabled true|false] [--interval-seconds <秒> | --at HH:mm [--days daily|mon,tue,...]] [--keep <世代数>]、または backup schedule set --site <ID> --keep <世代数> を使用してください。";
+"redmine.invalid-schedule-file" = "定期バックアップの設定が不足しているか不正です。redmine-backup-schedule.json を確認してください。";
+"redmine.invalid-calendar-time" = "現地時刻を 00:00〜23:59 の範囲で半角数字とコロン（HH:mm）で入力してください。";
+"redmine.invalid-calendar-days" = "曜日を重複せずに 1 つ以上選択してください。";
+"redmine.calendar-future" = "処理済みの最終日（%1$@）が未来です。Mac の時計とタイムゾーンを確認してください。";
+"redmine.calendar-state-error" = "このサイトの定期保存を一時停止しています。ローカルの保存状態を読み取るか更新できません。%1$@";
 "redmine.invalid-backup-schedule" = "保存間隔は 60 秒以上、保持世代数は 1〜30 に設定してください。";
 "redmine.archive-pruned" = "世代 %1$@ の共有アーカイブには整理の印が付いています。";
 "redmine.retention-unclassified" = "形式不明または未検証の共有項目を保持しました（%1$@）。";

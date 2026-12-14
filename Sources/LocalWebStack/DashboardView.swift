@@ -882,6 +882,85 @@ private struct ServiceTile: View {
     }
 }
 
+private struct PeriodicScheduleEditor: View {
+    @ObservedObject var model: DashboardModel
+    @State private var calendar = false
+    @State private var time = "02:00"
+    @State private var daily = true
+    @State private var days: Set<Int> = []
+    @State private var seconds = 86400
+
+    private func load(_ schedule: RedmineBackupSchedule) {
+        calendar = schedule.calendar != nil
+        seconds = schedule.intervalSeconds
+        time = schedule.calendar?.time ?? "02:00"
+        daily = schedule.calendar?.weekdays.count == 7 || schedule.calendar == nil
+        days = daily ? [] : Set(schedule.calendar?.weekdays ?? [])
+    }
+
+    var body: some View {
+        let schedule = model.redmineSchedule
+        let intervals = Set(RedmineBackupSchedule.intervals + [schedule.intervalSeconds]).sorted()
+        let draft = Result { try RedmineCalendarRule(time: time, weekdays: daily ? RedmineCalendarRule.daily : Array(days)) }
+        let rule = calendar ? try? draft.get() : nil
+        VStack(alignment: .leading, spacing: 8) {
+            Picker(appText("redmine.periodic-mode"), selection: $calendar) {
+                Text(appText("redmine.periodic-interval")).tag(false)
+                Text(appText("redmine.periodic-calendar")).tag(true)
+            }.pickerStyle(.segmented)
+            if calendar {
+                TextField(appText("redmine.periodic-time"), text: $time).frame(maxWidth: 240)
+                Picker(appText("redmine.periodic-days"), selection: $daily) {
+                    Text(appText("redmine.periodic-daily")).tag(true)
+                    Text(appText("redmine.periodic-weekdays")).tag(false)
+                }.pickerStyle(.radioGroup).horizontalRadioGroupLayout()
+                if !daily {
+                    HStack {
+                        ForEach(RedmineCalendarRule.daily, id: \.self) { day in
+                            Toggle(AppLocalization.locale.shortWeekday(day), isOn: Binding(
+                                get: { days.contains(day) },
+                                set: { if $0 { days.insert(day) } else { days.remove(day) } }))
+                        }
+                    }
+                }
+                if case .failure(let error) = draft {
+                    Text(error.localizedDescription).foregroundStyle(.red)
+                } else if let rule, schedule.enabled {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        LabeledContent(appText("redmine.periodic-next"),
+                            value: rule.nextLabel(after: context.date, zone: .current, language: Localization.language) ?? "—")
+                    }
+                }
+            } else {
+                Picker(appText("redmine.periodic-interval"), selection: $seconds) {
+                    ForEach(intervals, id: \.self) { seconds in
+                        Text(RedmineBackupSchedule.intervals.contains(seconds)
+                            ? (seconds == 1800 ? appText("redmine.periodic-minutes", "30") : appText("redmine.periodic-hours", String(seconds / 3600)))
+                            : appText("redmine.periodic-seconds", String(seconds))).tag(seconds)
+                    }
+                }
+            }
+            Button(appText("redmine.periodic-apply")) {
+                var edited = schedule
+                edited.calendar = rule
+                edited.intervalSeconds = seconds
+                model.configureRedmineSchedule(edited)
+            }.disabled((calendar && rule == nil) || (rule == schedule.calendar && seconds == schedule.intervalSeconds))
+        }
+        .onAppear { load(schedule) }
+        .onChange(of: schedule.calendar) { _ in load(model.redmineSchedule) }
+        .onChange(of: schedule.intervalSeconds) { seconds = $0 }
+    }
+}
+
+private extension Locale {
+    func shortWeekday(_ isoDay: Int) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = self
+        return calendar.shortWeekdaySymbols[isoDay % 7]
+    }
+}
+
 private struct SettingsView: View {
     @ObservedObject var model: DashboardModel
     let chooseSharedRoot: () -> Void
@@ -943,17 +1022,13 @@ private struct SettingsView: View {
 
     private var periodicBackupSettings: some View {
         let schedule = model.redmineSchedule
-        let intervals = Set(RedmineBackupSchedule.intervals + [schedule.intervalSeconds]).sorted()
         return VStack(alignment: .leading, spacing: 8) {
             Text(appText("redmine.periodic-title")).font(.headline)
             Toggle(appText("redmine.periodic-enable"), isOn: periodicSetting(\.enabled))
-            Picker(appText("redmine.periodic-interval"), selection: periodicSetting(\.intervalSeconds)) {
-                ForEach(intervals, id: \.self) { seconds in
-                    Text(RedmineBackupSchedule.intervals.contains(seconds)
-                        ? (seconds == 1800 ? appText("redmine.periodic-minutes", "30") : appText("redmine.periodic-hours", String(seconds / 3600)))
-                        : appText("redmine.periodic-seconds", String(seconds))).tag(seconds)
-                }
+            if let warning = model.redmineScheduleWarning {
+                Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.red).textSelection(.enabled)
             }
+            PeriodicScheduleEditor(model: model)
             Stepper(value: periodicSetting(\.keep), in: RedmineBackupSchedule.keepRange) {
                 LabeledContent(appText("redmine.periodic-keep"), value: String(schedule.keep))
             }

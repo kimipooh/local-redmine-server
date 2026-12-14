@@ -78,9 +78,12 @@ extension LocalStack {
         }
     }
 
-    package func saveRedminePeriodically(id: String, creationID: UUID, lastSuccess: Date?) throws -> RedmineSaveResult? {
+    package func saveRedminePeriodically(id: String, creationID: UUID, lastSuccess: Date?,
+                                          ticket: RedmineCalendarTicket? = nil,
+                                          clock: RedmineScheduleClock = .init(), started: TimeInterval = 0) throws -> RedmineSaveResult? {
         do {
-            return try saveRedmine(id: id, quitting: false, scheduled: (creationID, lastSuccess))
+            return try saveRedmine(id: id, quitting: false, scheduled: (creationID, lastSuccess, ticket),
+                                   clock: clock, started: started)
         } catch is LocalLockTimeout {
             redmineScheduleLog.info("Deferred periodic save for \(id, privacy: .public): save or root lock busy")
             return nil
@@ -90,7 +93,8 @@ extension LocalStack {
     }
 
     func saveRedmine(id: String, handoffFrom expectedCreationID: UUID? = nil, quitting: Bool,
-                     scheduled: (creationID: UUID, lastSuccess: Date?)? = nil,
+                     scheduled: (creationID: UUID, lastSuccess: Date?, ticket: RedmineCalendarTicket?)? = nil,
+                     clock: RedmineScheduleClock = .init(), started: TimeInterval = 0,
                      progress: (RedmineSaveProgress) -> Void = { _ in }) throws -> RedmineSaveResult {
         progress(.checking)
         let automatic = quitting || scheduled != nil
@@ -102,16 +106,42 @@ extension LocalStack {
                 if automatic { throw RedmineAutomaticSaveSkipped() }
                 throw LocalWebError(StoredMessage("redmine.trial.unavailable"))
             }
-            var status = (try? RedmineSaveStatus.read(context)) ?? RedmineSaveStatus(creationID: context.creationId)
+            var status: RedmineSaveStatus
+            if scheduled?.ticket != nil {
+                status = try RedmineSaveStatus.read(context)
+            } else {
+                status = (try? RedmineSaveStatus.read(context)) ?? RedmineSaveStatus(creationID: context.creationId)
+            }
+            var attempt: RedmineCalendarState?
+            var beforeAttempt: RedmineCalendarState?
             if let scheduled {
+                let schedule = try redmineBackupSchedule()
                 guard !Task.isCancelled, context.creationId == scheduled.creationID,
-                      status.lastSuccessAt == scheduled.lastSuccess, try redmineBackupSchedule().enabled else {
+                      status.lastSuccessAt == scheduled.lastSuccess, schedule.enabled,
+                      (schedule.calendar != nil) == (scheduled.ticket != nil) else {
                     throw RedmineAutomaticSaveSkipped()
                 }
+                if let ticket = scheduled.ticket {
+                    guard schedule.revision == ticket.revision,
+                          try confirmedRedmineMaintenanceScope(context, allowDatabaseOnly: true) == .full,
+                          var state = try RedmineCalendarState.read(context),
+                          state.revision == ticket.revision,
+                          try RedmineContext.readLocalJournal(context.files).dataChangedAt <= state.lowerBound
+                    else { throw RedmineAutomaticSaveSkipped() }
+                    let now = clock.now()
+                    let decision = state.evaluate(schedule, now: now, zone: clock.zone(), elapsed: clock.elapsed() - started,
+                                                  full: true, successStarted: status.lastSuccessStartedAt)
+                    guard decision.ticket == ticket, !Task.isCancelled else { throw RedmineAutomaticSaveSkipped() }
+                    beforeAttempt = state
+                    state.begin(ticket, now: now)
+                    try state.write(context)
+                    attempt = state
+                }
             }
-            if automatic, try confirmedRedmineMaintenanceScope(context, allowDatabaseOnly: true) != .full {
+            if automatic, attempt == nil, try confirmedRedmineMaintenanceScope(context, allowDatabaseOnly: true) != .full {
                 throw RedmineAutomaticSaveSkipped()
             }
+            let result: RedmineSaveResult
             do {
                 try context.requireRedmineRegistered()
                 try requireNoRedmineRestore(context)
@@ -146,6 +176,7 @@ extension LocalStack {
                 }
                 let record: RedmineGenerationReceipt
                 let reused: Bool
+                var captureStarted = clock.now()
                 if scope == nil, let previous, status.stoppedGeneration == previous.record.generation.id,
                    !termination.requested, let fingerprint = status.stoppedFingerprint,
                    (try? stoppedRedmineFingerprint(context)) == fingerprint {
@@ -160,6 +191,7 @@ extension LocalStack {
                     let kind: RedmineBackupKind = scheduled != nil ? .periodic : quitting ? .quit : expectedCreationID != nil ? .handoff : .manual
                     let generation = RedmineGeneration(context, parent: history.parent, backupKind: kind)
                     let stoppedInputs = scope == nil ? try? stoppedRedmineInputs(context) : nil
+                    captureStarted = clock.now()
                     let (manifest, attachmentFiles) = try captureRedmineSave(config, generation: generation, contents: contents,
                                                                            work: work, scope: scope, requireRunning: automatic,
                                                                            termination: termination)
@@ -202,31 +234,37 @@ extension LocalStack {
                     try publishRedmineSave(record, store: store, sharedIdentity: journal.sharedIdentity, termination: termination)
                     publicationError = nil
                 } catch { publicationError = redacted(error.localizedDescription) }
-                let result = RedmineSaveResult(generation: record.generation, published: publicationError == nil,
+                result = RedmineSaveResult(generation: record.generation, published: publicationError == nil,
                                                publicationError: publicationError, reused: reused,
                                                databaseRunning: scope != nil)
                 status.lastResult = result
                 if let publicationError {
-                    status.lastFailureAt = Date()
+                    status.lastFailureAt = clock.now()
                     status.lastFailureReason = coreText("redmine.save-publication-failed", publicationError)
                 } else {
-                    status.lastSuccessAt = Date()
+                    status.lastSuccessAt = clock.now()
+                    status.lastSuccessStartedAt = captureStarted
                 }
                 try status.write(context)
                 if publicationError == nil {
                     recordRedminePruning(status, store: store, journal: journal, confirmed: record.generation.id,
                                           termination: termination)
                 }
-                return result
             } catch let skipped as RedmineAutomaticSaveSkipped {
+                try beforeAttempt?.write(context)
                 throw skipped
             } catch {
                 status.lastResult = nil
-                status.lastFailureAt = Date()
+                status.lastFailureAt = clock.now()
                 status.lastFailureReason = redacted(error.localizedDescription)
                 try? status.write(context)
+                attempt?.finish(success: false, now: clock.now())
+                try attempt?.write(context)
                 throw error
             }
+            attempt?.finish(success: result.publicationError == nil, now: clock.now())
+            try attempt?.write(context)
+            return result
         }
     }
 
