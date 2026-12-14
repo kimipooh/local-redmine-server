@@ -265,6 +265,9 @@ final class DashboardModel: ObservableObject {
     @Published private(set) var checkingSoftware = false
     @Published var showingHelp = false
     @Published var panel: Panel?
+    @Published private(set) var verificationProgress: RestoreProgress?
+    @Published private(set) var verificationResult: RedmineGenerationVerification?
+    private var verificationCancellation: RedmineImportCancellation?
     @Published private(set) var restoreProgress: RestoreProgress?
     @Published var restore: GenerationSummary?
     var choosingSharedRoot = false
@@ -1294,6 +1297,7 @@ final class DashboardModel: ObservableObject {
         databaseObservationRetryPending = false
         databaseObservationAfterOperation = false
         databaseObservationOnActivation = false
+        verificationCancellation?.cancel()
         let pending = task
         let periodic = periodicSave
         periodic?.cancel()
@@ -1666,6 +1670,49 @@ extension DashboardModel {
             }
         }
     }
+
+    func generationCopies(_ id: String, creationID: UUID) async throws -> RedmineGenerationListing {
+        try await Self.background(stack) { try $0.redmineGenerationCopies(id: id, creationID: creationID) }
+    }
+
+    nonisolated static func inspectCopy(_ copy: RedmineGenerationCopy, site: String, creationID: UUID,
+                                        stack: LocalStack, cancellation: RedmineImportCancellation,
+                                        reporter: RedmineRestoreReporter? = nil) -> RedmineGenerationVerification {
+        stack.verifyRedmineGeneration(id: site, generation: copy.generation, source: copy.source,
+            creationID: creationID, cancellation: cancellation, reporter: reporter)
+    }
+
+    // Do not use update() here. Its post-operation refresh can recover or clean up site state.
+    func verifyGeneration(_ copy: RedmineGenerationCopy, site: String, creationID: UUID) {
+        guard !busy else { return }
+        let progress = RestoreProgress(site: site, importing: false)
+        let cancellation = RedmineImportCancellation()
+        verificationCancellation = cancellation
+        verificationProgress = progress
+        verificationResult = nil
+        operation = appText("redmine.verify")
+        task = Task { [stack] in
+            let (events, updates) = AsyncStream<RestoreEvent>.makeStream()
+            let language = Localization.languageOverride
+            let worker = Task.detached(priority: .userInitiated) {
+                defer { updates.finish() }
+                let reporter = RedmineRestoreReporter(id: progress.id) { updates.yield($0) }
+                return Localization.$languageOverride.withValue(language) {
+                    Self.inspectCopy(copy, site: site, creationID: creationID, stack: stack,
+                                     cancellation: cancellation, reporter: reporter)
+                }
+            }
+            for await event in events { verificationProgress?.receive(event) }
+            verificationResult = await worker.value
+            verificationProgress = nil
+            verificationCancellation = nil
+            operation = nil
+            task = nil
+        }
+    }
+
+    func cancelVerification() { verificationCancellation?.cancel() }
+    func clearVerification() { verificationResult = nil }
 
     private enum RestoreUpdate: Sendable {
         case destination(UUID)

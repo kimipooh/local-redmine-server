@@ -113,6 +113,9 @@ localredmine backup schedule set --at 02:00 --days mon,tue,wed,thu,fri</code></p
 <img src="diagram-backup-restore.svg" alt="From saving a generation to checking, restoring and opening the site">
 <figcaption>Choose a saved point in time, then check the restored site in your browser.</figcaption>
 </figure>
+<h3>Check integrity</h3>
+<p>Open <strong>Save and restore → Check Integrity</strong>. Match the UUID and location, then click <strong>Check Integrity</strong> on that row. Choose an unpublished local save (pending), a local copy kept after publication (retained), or the current (shared) or older (legacy) Data Folder location. You can check <strong>Needs review</strong> rows here. This screen cannot restore data.</p>
+<p>The app uses temporary space to verify the receipt, sizes, SHA-256, required files, configuration and SQL. You can cancel. The check skips attachment references, row counts and database replay. Passing does not guarantee a successful restore or a valid cipher key. Restore verifies the data again.</p>
 <h3>Before you confirm</h3>
 <ol>
 <li>Finish editing and back up any changes you want to keep. Restore replaces the selected site’s local database and attachments with the saved versions. Later edits will be absent. The app retains the previous data locally for recovery and disables LAN access on the restored site.</li>

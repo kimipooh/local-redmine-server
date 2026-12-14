@@ -91,4 +91,6 @@ localredmine redmine check-updates --site tracker
 localredmine redmine logs --site tracker
 ```
 
+To [check a generation](backup.md), use `localredmine redmine verify-generation --site <id> --generation <uuid> --source pending|retained|shared|legacy [--json]`. Choose one source. JSON includes `code`, `stage`, `site`, `generation`, `source`, `checked`, `unchecked` and `warnings`.
+
 Use `--home <directory>` before the command or set `LOCALREDMINE_HOME` to select a separate Local Environment Folder. `init --shared-root <directory>` selects its Data Folder. For an isolated GUI instance, use `open -n --env LOCALREDMINE_HOME=/path/to/local-runtime "/path/to/Local Redmine Server.app"`.

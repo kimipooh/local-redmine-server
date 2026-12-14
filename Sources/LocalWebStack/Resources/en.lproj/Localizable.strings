@@ -797,3 +797,10 @@
 "restore.step.checkResponse" = "Checking that Redmine responds";
 "restore.step.startRedmine" = "Starting Redmine";
 "restore.step.cleanUp" = "Cleaning up";
+
+"redmine.verify" = "Check Integrity";
+"redmine.verify.back" = "Choose another copy";
+"redmine.verify.empty" = "No generation copies found.";
+"redmine.verify.choose" = "Choose a location and generation. This checks only the selected copy and leaves the site unchanged.";
+"redmine.verify.unreadable" = "Cannot list generations for %1$@.";
+"redmine.verify.review" = "Needs review";

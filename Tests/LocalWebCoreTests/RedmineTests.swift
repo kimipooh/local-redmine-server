@@ -3,6 +3,8 @@ import Foundation
 import XCTest
 import SystemConfiguration
 @testable import LocalWebCore
+@testable import LocalRedmineServer
+@testable import localredmine
 
 final class RedmineTests: XCTestCase {
     func testLegacyFolderDevicesDoNotHideInstalledRedmineFromDatabaseAdmin() throws {
@@ -1206,7 +1208,7 @@ final class RedmineTests: XCTestCase {
 
     private func generationSQLFixture(_ store: RedmineGenerationStore, application: String, body: String,
                                       needsKey: Bool = false, release: RedmineDistribution? = nil,
-                                      plugins: [String: String] = [:]) throws -> (RedmineGeneration, URL) {
+                                      plugins: [String: String] = [:], withDigest: Bool = false) throws -> (RedmineGeneration, URL) {
         let context = store.context
         let generation = RedmineGeneration(context, parent: nil)
         let staging = context.files.root.appending(path: UUID().uuidString)
@@ -1228,20 +1230,24 @@ final class RedmineTests: XCTestCase {
         try RedmineArchive.pack(["."], in: attachments, to: staging.appending(path: "files.tar.gz"))
         try encode(RedmineBackupOptions(production: [:]), to: staging.appending(path: RedmineBackupManifest.configuration))
         let files = try Dictionary(uniqueKeysWithValues: RedmineBackupManifest.members.map { ($0, try RedminePayload(staging.appending(path: $0))) })
-        let manifest = RedmineBackupManifest(generation: generation,
+        var manifest = RedmineBackupManifest(generation: generation,
             versions: .init(redmine: release?.version ?? RedmineRelease.version, ruby: "4.0.10", mariaDB: "11.8.10", bundler: "4.0.0",
                             application: application),
             charset: "utf8mb4", collation: "utf8mb4_unicode_ci", plugins: plugins, locale: "ja",
             sourceRoot: String(repeating: "a", count: 24), sourceMac: "Fixture", requiresDatabaseCipherKey: needsKey,
             files: files, counts: Dictionary(uniqueKeysWithValues: RedmineBackupManifest.tables.map { ($0, 0) }),
             distributionSHA256: release?.sha256)
+        if withDigest {
+            manifest.contentDigest = try manifest.digest(sql: sql, attachments: attachments, paths: [],
+                                                        options: .init(production: [:]), cancelled: { false })
+        }
         try encode(manifest, to: staging.appending(path: "manifest.json"))
         let folder = store.pending.appending(path: generation.id.uuidString)
         try directory(folder, privateAccess: true)
         let archive = store.archive(folder, generation.id)
         try RedmineArchive.pack(["manifest.json", "db.sql.gz", "files.tar.gz", "config"], in: staging, to: archive)
         let receipt = try RedmineGenerationReceipt(generation: generation, archive: RedminePayload(archive))
-        try encode(receipt, to: store.metadata(folder, generation.id))
+        try writeRedminePrivate(JSONEncoder().encode(receipt), to: store.metadata(folder, generation.id))
         return (generation, archive)
     }
 
@@ -4883,6 +4889,313 @@ extension RedmineTests {
             XCTAssertEqual(retry.events.last?.step, .prepare)
             XCTAssertEqual(retry.events.last?.phase, .failed(.recoveryNeeded, .other))
             XCTAssertTrue(retry.events.contains { $0.detail == .restartOriginal })
+        }
+    }
+}
+#endif
+
+#if DEBUG
+extension RedmineTests {
+    private struct VerificationStamp: Equatable {
+        let sha: String?
+        let mode: mode_t
+        let seconds, nanoseconds: Int
+    }
+
+    private func verificationSnapshot(_ root: URL) throws -> [String: VerificationStamp] {
+        var result: [String: VerificationStamp] = [:]
+        for name in try fs.subpathsOfDirectory(atPath: root.path) {
+            let file = root.appending(path: name)
+            var info = stat()
+            XCTAssertEqual(lstat(file.path, &info), 0)
+            let readable = info.st_mode & S_IFMT == S_IFREG && info.st_mode & 0o400 != 0
+            result[name] = .init(sha: readable ? try fileDigest(file).sha256 : nil, mode: info.st_mode,
+                                 seconds: info.st_mtimespec.tv_sec, nanoseconds: info.st_mtimespec.tv_nsec)
+        }
+        return result
+    }
+
+    @discardableResult
+    private func checkCopy(_ expected: RedmineGenerationVerification.Code, _ stack: LocalStack, _ context: RedmineContext,
+                           _ id: UUID, _ source: RedmineGenerationSource, changing: Bool = false,
+                           cancelDuringCopy: Bool = false, file: StaticString = #filePath, line: UInt = #line) throws
+        -> RedmineGenerationVerification {
+        let root = stack.home.deletingLastPathComponent()
+        let copy = RedmineGenerationCopy(generation: id, source: source)
+        let args = ["--site", context.site.id, "--generation", id.uuidString, "--source", source.rawValue, "--json"]
+        func temporary() throws -> Set<String> {
+            Set(try fs.contentsOfDirectory(atPath: "/private/tmp").filter { $0.hasPrefix("lrs-verify-") })
+        }
+        let before = try verificationSnapshot(root)
+        let folders = try temporary()
+        return try ExecutionProbe.$reject.withValue({ XCTFail("Unexpected command or service: \($0)") }) {
+            let listing = try stack.redmineGenerationCopies(id: context.site.id, creationID: context.creationId)
+            XCTAssertTrue(listing.copies.contains(copy), file: file, line: line)
+            var reports: [RedmineGenerationVerification] = []
+            for cli in [false, true] {
+                let cancellation = RedmineImportCancellation()
+                let run = {
+                    if cli {
+                        let (result, json) = try CLI.verifyGeneration(args[...], stack: stack, cancellation: cancellation)
+                        XCTAssertTrue(json)
+                        return result
+                    }
+                    return DashboardModel.inspectCopy(copy, site: context.site.id, creationID: context.creationId,
+                                                      stack: stack, cancellation: cancellation)
+                }
+                let report = try cancelDuringCopy
+                    ? GenerationInspection.$copying.withValue({ cancellation.cancel() }, operation: run) : run()
+                XCTAssertEqual(report.code, expected, file: file, line: line)
+                XCTAssertEqual(report.source, source)
+                XCTAssertEqual(report.generation, id)
+                XCTAssertTrue(report.unchecked.contains(.attachmentReferences) && report.unchecked.contains(.rowCounts))
+                XCTAssertTrue(Set(report.checked).isDisjoint(with: report.unchecked))
+                XCTAssertEqual(try temporary(), folders, file: file, line: line)
+                if !changing { XCTAssertEqual(try verificationSnapshot(root), before, file: file, line: line) }
+                reports.append(report)
+            }
+            XCTAssertEqual(reports[0], reports[1], file: file, line: line)
+            return reports[0]
+        }
+    }
+
+    func testVerifyGenerationLocationsAndReadOnlyFailures() throws {
+        try withFixture(markProduct: true) { stack, _ in
+            let (context, _) = try workspace(stack, installed: true)
+            let store = RedmineGenerationStore(context: context)
+            try store.prepareLocal()
+            let (generation, pending) = try generationSQLFixture(store, application: "1.2.0", body: "-- fixture", withDigest: true)
+            let id = generation.id
+            let receipt = store.metadata(pending.deletingLastPathComponent(), id)
+            let bytes = try Data(contentsOf: pending)
+            let metadata = try Data(contentsOf: receipt)
+            let folders = [store.retained.appending(path: id.uuidString), store.shared, store.legacy]
+            for folder in folders {
+                try directory(folder, privateAccess: true)
+                try writeRedminePrivate(bytes, to: store.archive(folder, id))
+                try writeRedminePrivate(metadata, to: store.metadata(folder, id))
+            }
+            try directory(context.attachments, privateAccess: true)
+            try directory(context.files.run, privateAccess: true)
+            for file in [context.attachments.appending(path: "example"), context.files.data.appending(path: "fixture"),
+                         context.files.record("mariadb"), context.restoreJournal, store.pruneMarker(UUID()),
+                         store.metadata(store.receipts, id)] {
+                try writeRedminePrivate(Data("fixture".utf8), to: file)
+            }
+            try RedmineSaveStatus(lastSuccessAt: Date(), creationID: context.creationId).write(context)
+            var history = try RedmineRunHistory.read(context)
+            history.lastLocalAt = Date()
+            history.lastPublishedAt = Date()
+            try writeRedminePrivate(history.encoded(), to: RedmineRunHistory.url(context))
+            try removeIfPresent(stack.home.appending(path: ".lock"))
+            for location in RedmineGenerationSource.allCases {
+                let result = try checkCopy(.passed, stack, context, id, location)
+                XCTAssertEqual(result.unchecked, [.attachmentReferences, .rowCounts, .cipherKey, .restore])
+                XCTAssertTrue(result.warnings.isEmpty)
+                for language in ["ja", "en"] {
+                    let text = Localization.$languageOverride.withValue(language) { result.summary }
+                    XCTAssertFalse(text.contains("verify."))
+                }
+            }
+            let archive = store.archive(store.shared, id)
+            let record = store.metadata(store.shared, id)
+            try fs.removeItem(at: record)
+            try checkCopy(.missingReceipt, stack, context, id, .shared)
+            try writeRedminePrivate(metadata, to: record)
+            try fs.removeItem(at: archive)
+            try checkCopy(.missingArchive, stack, context, id, .shared)
+            try checkCopy(.passed, stack, context, id, .legacy)
+            try writeRedminePrivate(bytes, to: archive)
+            XCTAssertEqual(chmod(archive.path, 0), 0)
+            try checkCopy(.unreadable, stack, context, id, .shared)
+            XCTAssertEqual(chmod(archive.path, 0o600), 0)
+            var altered = bytes
+            altered[0] ^= 1
+            try writeRedminePrivate(altered, to: archive)
+            try checkCopy(.sha256Mismatch, stack, context, id, .shared)
+            try writeRedminePrivate(bytes + Data([0]), to: archive)
+            try checkCopy(.sizeMismatch, stack, context, id, .shared)
+            try writeRedminePrivate(bytes, to: archive)
+            for (field, value, expected) in [
+                ("id", UUID().uuidString as Any, RedmineGenerationVerification.Code.identityMismatch),
+                ("creationId", UUID().uuidString, .identityMismatch), ("site", "other", .identityMismatch),
+                ("database", "other", .identityMismatch), ("version", 99, .unsupportedFormat),
+                ("format", "other", .unsupportedFormat)
+            ] {
+                var json = try XCTUnwrap(JSONSerialization.jsonObject(with: metadata) as? [String: Any])
+                var info = try XCTUnwrap(json["generation"] as? [String: Any])
+                info[field] = value
+                json["generation"] = info
+                try writeRedminePrivate(JSONSerialization.data(withJSONObject: json), to: record)
+                try checkCopy(expected, stack, context, id, .shared)
+            }
+            try writeRedminePrivate(Data("{".utf8), to: record)
+            try checkCopy(.invalidStructure, stack, context, id, .shared)
+            try writeRedminePrivate(metadata, to: record)
+            let marker = RedminePruneMarker(generation: id, prunedAt: Date(), mac: "fixture",
+                                            reason: "retention", archive: try RedminePayload(archive))
+            try encode(marker, to: store.pruneMarker(id))
+            try checkCopy(.pruning, stack, context, id, .shared)
+            try fs.moveItem(at: archive, to: store.pruningArchive(id))
+            try checkCopy(.pruning, stack, context, id, .shared)
+            try fs.removeItem(at: store.pruningArchive(id))
+            try checkCopy(.pruned, stack, context, id, .shared)
+            try checkCopy(.passed, stack, context, id, .retained)
+            try fs.removeItem(at: store.archive(store.legacy, id))
+            try fs.createSymbolicLink(at: store.archive(store.legacy, id), withDestinationURL: pending)
+            try checkCopy(.unreadable, stack, context, id, .legacy)
+        }
+    }
+
+    func testVerifyGenerationChangesSpaceAndCancellation() throws {
+        try withFixture { stack, _ in
+            let (context, _) = try workspace(stack, installed: true)
+            let store = RedmineGenerationStore(context: context)
+            try store.prepareLocal()
+            let (generation, archive) = try generationSQLFixture(store, application: "1.2.0", body: "-- fixture")
+            let id = generation.id
+            let record = store.metadata(archive.deletingLastPathComponent(), id)
+            try checkCopy(.cancelled, stack, context, id, .pending, cancelDuringCopy: true)
+            for target in [archive, record] {
+                let data = try Data(contentsOf: target)
+                try GenerationInspection.$copying.withValue({
+                    do { try writeRedminePrivate(data, to: target) } catch { XCTFail("replacement failed") }
+                }) {
+                    try checkCopy(.changed, stack, context, id, .pending, changing: true)
+                }
+            }
+            for stage in ["", "generation.tar.gz", "archive/db.sql.gz", "db.sql"] {
+                let report = try GenerationInspection.$availableBytes.withValue({ work in
+                    XCTAssertTrue((try? requireRedminePrivate(work, mode: 0o700, type: S_IFDIR)) != nil)
+                    return stage.isEmpty || !entryIsMissing(work.appending(path: stage)) ? 0 : UInt64.max
+                }) {
+                    try checkCopy(.insufficientSpace, stack, context, id, .pending)
+                }
+                if stage == "db.sql" { XCTAssertEqual(report.stage, .expansion) }
+            }
+        }
+    }
+
+    func testVerifyGenerationArchiveSQLAndRestoreRecheck() throws {
+        try withFixture(markProduct: true) { stack, _ in
+            let (context, _) = try workspace(stack, installed: true)
+            try directory(context.files.run, privateAccess: true)
+            try context.prepareRuntime()
+            let store = RedmineGenerationStore(context: context)
+            try store.prepareLocal()
+            let (invalid, _) = try generationSQLFixture(store, application: "1.2.0", body: "GRANT;")
+            try checkCopy(.invalidSQL, stack, context, invalid.id, .pending)
+            let (generation, archive) = try generationSQLFixture(store, application: "1.2.0", body: "-- fixture")
+            let id = generation.id
+            let receipt = store.metadata(archive.deletingLastPathComponent(), id)
+            let good = try checkCopy(.passed, stack, context, id, .pending)
+            XCTAssertTrue(good.unchecked.contains(.contentDigest))
+            let cli = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appending(path: "localredmine")
+            func invoke(_ source: String) -> CommandResult {
+                command(cli, ["--home", stack.home.path, "redmine", "verify-generation", "--site", context.site.id,
+                              "--generation", id.uuidString, "--source", source, "--json"])
+            }
+            let success = invoke("pending")
+            XCTAssertEqual(success.code, 0)
+            XCTAssertEqual(try JSONDecoder().decode(RedmineGenerationVerification.self, from: Data(success.text.utf8)).code, .passed)
+            XCTAssertEqual(invoke("published").code, 2)
+            func refreshReceipt() throws {
+                let record = try RedmineGenerationReceipt(generation: generation, archive: RedminePayload(archive))
+                try writeRedminePrivate(JSONEncoder().encode(record), to: receipt)
+            }
+            try writeRedminePrivate(Data("broken".utf8), to: archive)
+            try refreshReceipt()
+            try checkCopy(.invalidStructure, stack, context, id, .pending)
+            let failure = invoke("pending")
+            XCTAssertEqual(failure.code, 1)
+            XCTAssertEqual(try JSONDecoder().decode(RedmineGenerationVerification.self, from: Data(failure.text.utf8)).code, .invalidStructure)
+            XCTAssertThrowsError(try stack.restoreRedmine(id: context.site.id, generation: id, executable: cli)) {
+                XCTAssertEqual($0.localizedDescription, coreText("redmine.invalid-archive"))
+            }
+            try fs.removeItem(at: archive)
+            XCTAssertTrue(command(URL(fileURLWithPath: "/usr/bin/gzip"), ["-cn", receipt.path], outputFile: archive).ok)
+            try refreshReceipt()
+            try checkCopy(.invalidStructure, stack, context, id, .pending)
+            try fs.removeItem(at: archive)
+            try directory(context.attachments, privateAccess: true)
+            try RedmineArchive.pack(["."], in: context.attachments, to: archive)
+            try refreshReceipt()
+            try checkCopy(.missingContent, stack, context, id, .pending)
+            try fs.removeItem(at: archive)
+            try fs.removeItem(at: receipt)
+            let folder = archive.deletingLastPathComponent()
+            for member in RedmineImportInput.archives + ["SHA256SUMS"] {
+                try save("fixture", to: folder.appending(path: member))
+            }
+            let unsupported = try checkCopy(.unsupportedFormat, stack, context, id, .pending)
+            XCTAssertTrue(unsupported.summary.contains("redmine import --check-only"))
+            try directory(store.shared)
+            try save("fixture", to: store.shared.appending(path: "\(id).lws"))
+            let full = try checkCopy(.unsupportedFormat, stack, context, id, .shared)
+            XCTAssertTrue(full.summary.contains("site-backup verify"))
+        }
+    }
+
+    func testVerifyGenerationRehashesMembersAndContent() throws {
+        try withFixture { stack, _ in
+            let (context, _) = try workspace(stack, installed: true)
+            let store = RedmineGenerationStore(context: context)
+            try store.prepareLocal()
+            let (generation, archive) = try generationSQLFixture(store, application: "1.2.0", body: "-- fixture", withDigest: true)
+            let id = generation.id
+            let contents = context.files.root.appending(path: "fixture")
+            try directory(contents, privateAccess: true)
+            _ = try RedmineArchive.unpack(archive, into: contents)
+            let manifestURL = contents.appending(path: "manifest.json")
+            var manifest = try decode(RedmineBackupManifest.self, from: manifestURL)
+            manifest.contentDigest = String(repeating: "0", count: 64)
+            try encode(manifest, to: manifestURL)
+            func repackage() throws {
+                try fs.removeItem(at: archive)
+                try RedmineArchive.pack(["manifest.json", "db.sql.gz", "files.tar.gz", "config"], in: contents, to: archive)
+                let record = try RedmineGenerationReceipt(generation: generation, archive: RedminePayload(archive))
+                try writeRedminePrivate(JSONEncoder().encode(record), to: store.metadata(archive.deletingLastPathComponent(), id))
+                try RedmineBackupManifest.verifyForListing(record, archive: archive)
+            }
+            try repackage()
+            XCTAssertEqual(try checkCopy(.sha256Mismatch, stack, context, id, .pending).stage, .contentDigest)
+            let payload = contents.appending(path: "files.tar.gz")
+            var data = try Data(contentsOf: payload)
+            data[0] ^= 1
+            try writeRedminePrivate(data, to: payload)
+            try repackage()
+            XCTAssertEqual(try checkCopy(.sha256Mismatch, stack, context, id, .pending).stage, .payloads)
+        }
+    }
+
+    @MainActor
+    func testVerifyGenerationDashboardWorkerAndCancellation() async throws {
+        let root = fs.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? removeIfPresent(root) }
+        let stack = LocalStack(home: root.appending(path: "runtime"), redmineOnly: true)
+        try stack.initialize(sharedRoot: root.appending(path: "shared"))
+        let (context, _) = try workspace(stack, installed: true)
+        let store = RedmineGenerationStore(context: context)
+        try store.prepareLocal()
+        let (generation, _) = try generationSQLFixture(store, application: "1.2.0", body: "-- fixture")
+        let model = DashboardModel(stack: stack, readStatus: { _ in
+            XCTFail("Verification must not refresh status")
+            throw CreationMismatch()
+        })
+        let before = try verificationSnapshot(root)
+        let listing = try await model.generationCopies(context.site.id, creationID: context.creationId)
+        let copy = try XCTUnwrap(listing.copies.first)
+        XCTAssertEqual(copy.generation, generation.id)
+        for cancel in [false, true] {
+            model.verifyGeneration(copy, site: context.site.id, creationID: context.creationId)
+            XCTAssertNotNil(model.verificationProgress)
+            if cancel { model.cancelVerification() }
+            let deadline = ContinuousClock.now + .seconds(10)
+            while model.busy && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertNil(model.verificationProgress)
+            XCTAssertEqual(model.verificationResult?.code, cancel ? .cancelled : .passed)
+            XCTAssertNil(model.configuration)
+            XCTAssertEqual(try verificationSnapshot(root), before)
         }
     }
 }

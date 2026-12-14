@@ -407,12 +407,33 @@ struct CLI {
         }
     }
 
+    static func verifyGeneration(_ words: ArraySlice<String>, stack: LocalStack,
+                                 cancellation: RedmineImportCancellation) throws -> (RedmineGenerationVerification, Bool) {
+        let options = try Options(words, values: ["--site", "--generation", "--source"], flags: ["--json"], reportOption: false)
+        let site = try options.require("--site")
+        guard site.range(of: #"^[a-z][a-z0-9_-]{0,31}\z"#, options: .regularExpression) != nil,
+              let generation = UUID(uuidString: try options.require("--generation")),
+              let source = RedmineGenerationSource(rawValue: try options.require("--source")) else {
+            throw UsageError(cliText("redmine.verify-usage"))
+        }
+        return (stack.verifyRedmineGeneration(id: site, generation: generation, source: source,
+                                              cancellation: cancellation), options.flags.contains("--json"))
+    }
+
     private static func redmine(_ args: ArraySlice<String>, stack: LocalStack) throws {
         let usage = cliText("redmine.usage")
         guard let action = args.first else { throw UsageError(usage) }
         let executable = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
         let words = args.dropFirst()
         switch action {
+        case "verify-generation":
+            let (report, json) = try verifyGeneration(words, stack: stack, cancellation: .init(handleSignals: true))
+            if json {
+                print(String(decoding: try JSONEncoder().encode(report), as: UTF8.self))
+            } else {
+                print(report.summary)
+            }
+            if report.code != .passed { exit(1) }
         case "scope-protocol":
             guard words.isEmpty else { throw UsageError(usage) }
             print("2")
@@ -737,6 +758,8 @@ struct CLI {
           backup schedule set [--enabled true|false] [--interval-seconds <seconds> | --at HH:mm [--days daily|mon,tue,...]] [--keep <count>]
           backup schedule set --site <id> --keep <count>
           redmine publish --site <id> [--generation <uuid>]
+          redmine verify-generation --site <id> --generation <uuid> --source pending|retained|shared|legacy [--json]
+            \(cliText("help.verify-generation"))
           redmine restore --site <id> --generation <uuid> [--archive <file>] [--gem-cache <folder>] [--cipher-key-file <file> | --without-cipher-key]
           redmine recover --site <id>
           redmine lan --site <id> [--auto [--interface <name|default>] | --address <ip> --port <port> --allow <ip-or-cidr,...>]

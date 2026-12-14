@@ -43,6 +43,7 @@ Sources/LocalWebCore/RedmineDistribution.swift
 Sources/LocalWebCore/RedmineGenerationCipher.swift
 Sources/LocalWebCore/RedmineGenerationImport.swift
 Sources/LocalWebCore/RedmineGenerationPruning.swift
+Sources/LocalWebCore/RedmineGenerationVerification.swift
 Sources/LocalWebCore/RedmineGenerations.swift
 Sources/LocalWebCore/RedmineImport.swift
 Sources/LocalWebCore/RedmineImportMigrations.swift

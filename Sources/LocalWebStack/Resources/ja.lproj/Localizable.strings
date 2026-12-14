@@ -797,3 +797,10 @@
 "restore.step.checkResponse" = "Redmine の応答確認";
 "restore.step.startRedmine" = "Redmine の起動";
 "restore.step.cleanUp" = "後片付け";
+
+"redmine.verify" = "整合性を確認";
+"redmine.verify.back" = "別のコピーを選択";
+"redmine.verify.empty" = "世代のコピーが見つかりません。";
+"redmine.verify.choose" = "場所と世代を選んでください。選択したコピーだけを検査し、サイトは変更しません。";
+"redmine.verify.unreadable" = "%1$@ の世代一覧を取得できません。";
+"redmine.verify.review" = "要確認";

@@ -41,12 +41,16 @@ extension RedmineGenerationStore {
         let file = pruneMarker(record.generation.id, in: folder)
         if entryIsMissing(file) { return nil }
         let marker = try redmineBackupJSON(RedminePruneMarker.self, from: file)
+        try validate(marker, for: record)
+        return marker
+    }
+
+    func validate(_ marker: RedminePruneMarker, for record: RedmineGenerationReceipt) throws {
         guard marker.generation == record.generation.id, marker.archive == record.archive,
               marker.prunedAt.timeIntervalSinceReferenceDate.isFinite,
               !marker.mac.isEmpty, marker.mac.utf8.count <= 255, marker.reason == "retention" else {
             throw CreationMismatch()
         }
-        return marker
     }
 
     func pruneShared(keeping limit: Int, confirmed: UUID, restored: UUID?, sharedIdentity: FolderIdentity,

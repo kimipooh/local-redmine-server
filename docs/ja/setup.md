@@ -91,4 +91,6 @@ localredmine redmine check-updates --site tracker
 localredmine redmine logs --site tracker
 ```
 
+[保存世代の整合性検査](backup.md)には `localredmine redmine verify-generation --site <id> --generation <uuid> --source pending|retained|shared|legacy [--json]` を使います。場所は 1 つ選びます。JSON には `code`、`stage`、`site`、`generation`、`source`、`checked`、`unchecked`、`warnings` が入ります。
+
 コマンドの前の `--home <フォルダ>` または `LOCALREDMINE_HOME` で別のローカル環境フォルダを選べます。その環境のデータ保存フォルダは `init --shared-root <フォルダ>` で指定します。GUI を隔離して開く場合は `open -n --env LOCALREDMINE_HOME=/path/to/local-runtime "/path/to/Local Redmine Server.app"` を使います。

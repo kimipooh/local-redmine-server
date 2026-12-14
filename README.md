@@ -26,7 +26,7 @@ In site details, [check for a Redmine patch update](docs/en/setup.md#check-for-r
 
 ## Backup, restore and moving to another Mac
 
-Use **Save and restore → Back Up Now** to save a point in time called a generation. Periodic backups run while the app is open. Quitting separately backs up running regular sites. [Restoring a generation](docs/en/backup.md) replaces local site data with the saved data.
+Use **Save and restore → Back Up Now** to save a point in time called a generation. Periodic backups run while the app is open. Quitting separately backs up running regular sites. Before restoring, use **Check Integrity** to check a generation at a specific location. [Restoring a generation](docs/en/backup.md) replaces local site data with the saved data.
 
 To [move to another Mac](docs/en/another-mac.md), stop the source site and end database administration. Once Apache and Puma have stopped, choose **Save to the Shared Folder**. Wait for the whole Data Folder to finish copying or syncing before restoring. After handoff, use the site only on the destination Mac. Never sync the Local Environment Folder containing the live database.
 

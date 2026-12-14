@@ -17,7 +17,7 @@ let package = Package(
         .executableTarget(name: "localredmine", dependencies: ["LocalWebCore"], path: "Sources/localweb"),
         .executableTarget(name: "LocalRedmineServer", dependencies: ["LocalWebCore"], path: "Sources/LocalWebStack",
                           resources: [.process("Resources")]),
-        .testTarget(name: "LocalWebCoreTests", dependencies: ["LocalWebCore", "localredmine"]),
+        .testTarget(name: "LocalWebCoreTests", dependencies: ["LocalWebCore", "localredmine", "LocalRedmineServer"]),
         .testTarget(name: "LocalWebStackTests", dependencies: ["LocalRedmineServer"], path: "Tests/LocalWebStackTests"),
     ]
 )

@@ -73,6 +73,7 @@ public final class RedmineImportCancellation: Sendable {
         termination = RedmineTermination(handleSignals: handleSignals)
     }
 
+    var requested: Bool { termination.requested }
     public func cancel() { termination.request() }
 }
 

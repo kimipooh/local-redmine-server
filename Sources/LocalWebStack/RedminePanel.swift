@@ -148,6 +148,7 @@ struct RedminePanel: View {
     @State private var lanNetworkError: String?
     @State private var lanDetails = false
     @State private var confirmingEmptyInstall = false
+    @State private var showingVerification = false
     @State private var pendingRestore: RedmineGeneration?
     @State private var cipherKey: URL?
     @State private var confirmRestoreWithoutKey = false
@@ -174,6 +175,7 @@ struct RedminePanel: View {
                 if isUninstalled {
                     Text(model.redmineStatusLabel(site)).font(.callout)
                     handoffRestore
+                    verifyButton
                     if canEditInitialLocale { initialLocaleField }
                     Button(appText("redmine.install-empty")) { confirmingEmptyInstall = true }.disabled(model.busy)
                 }
@@ -215,6 +217,7 @@ struct RedminePanel: View {
                 }
                 if status == nil && !isUninstalled && site.redmineTrial == nil {
                     Text(model.redmineStatusLabel(site)).font(.callout)
+                    verifyButton
                     RedmineServiceControls(site: site, model: model)
                 }
                 if let statusError, statusError != model.redmineServiceError(site) {
@@ -233,7 +236,7 @@ struct RedminePanel: View {
             guard !model.busy else { return }
             var previous: RedmineStatus?
             while !Task.isCancelled {
-                previous = await refreshStatus(previous: previous) ?? previous
+                if !showingVerification { previous = await refreshStatus(previous: previous) ?? previous }
                 do { try await Task.sleep(for: .seconds(10)) }
                 catch { return }
             }
@@ -301,6 +304,12 @@ struct RedminePanel: View {
                         unregistrationPlan = nil
                     }.disabled(model.busy)
                 }
+            }
+        }
+        .sheet(isPresented: $showingVerification, onDismiss: model.clearVerification) {
+            if let creationID = site.redmineCreationID {
+                GenerationVerificationSheet(model: model, site: site.id, creationID: creationID,
+                                            known: knownCopies, cleanup: cleanupLabels, close: { showingVerification = false })
             }
         }
         .sheet(item: $pendingRestore, onDismiss: { cipherKey = nil }) { generation in
@@ -781,6 +790,7 @@ struct RedminePanel: View {
             }.disabled(model.busy || status.restoreRecoveryRequired ||
                        (status.unregistration != nil && status.unregistration?.stage != .unregistered))
         }
+        verifyButton
         let pruning = status.pruningGenerations ?? []
         let pruned = status.prunedGenerations ?? []
         if !pruning.isEmpty || !pruned.isEmpty {
@@ -794,6 +804,38 @@ struct RedminePanel: View {
                 }
             }
         }
+    }
+
+    private var verifyButton: some View {
+        Button(appText("redmine.verify")) { showingVerification = true }
+            .disabled(model.busy || site.redmineCreationID == nil)
+    }
+
+    private var cleanupLabels: [RedmineGenerationCopy: String] {
+        let history = model.redmineHistory(site)
+        let legacy = status?.legacyGenerationIDs ?? history?.legacyGenerationIDs ?? []
+        var labels: [RedmineGenerationCopy: String] = [:]
+        for (items, key) in [(status?.prunedGenerations ?? history?.prunedGenerations ?? [], "redmine.periodic-pruned"),
+                             (status?.pruningGenerations ?? history?.pruningGenerations ?? [], "redmine.periodic-pruning")] {
+            for item in items {
+                labels[.init(generation: item.id, source: legacy.contains(item.id) ? .legacy : .shared)] = appText(key)
+            }
+        }
+        return labels
+    }
+
+    private var knownCopies: [RedmineGenerationCopy: RedmineGeneration] {
+        var copies: [RedmineGenerationCopy: RedmineGeneration] = [:]
+        let history = model.redmineHistory(site)
+        let legacy = status?.legacyGenerationIDs ?? history?.legacyGenerationIDs ?? []
+        for item in status?.availableGenerations ?? history?.generations ?? [] {
+            copies[.init(generation: item.id, source: legacy.contains(item.id) ? .legacy : .shared)] = item
+        }
+        let pending = Set(status?.pendingGenerations.map(\.id) ?? [])
+        for item in status?.localVerifiedGenerations ?? [] {
+            copies[.init(generation: item.id, source: pending.contains(item.id) ? .pending : .retained)] = item
+        }
+        return copies
     }
 
     private func sharedDestination(_ status: RedmineStatus, _ generation: RedmineGeneration) -> String {
@@ -1200,7 +1242,7 @@ struct RestoreProgressView: View {
                 result
                 elapsed(end)
             } else {
-                running
+                BackupStepProgress(progress: progress, title: stepLabel(progress.current))
                 TimelineView(.periodic(from: progress.start, by: 1)) { context in elapsed(context.date) }
             }
             Divider()
@@ -1226,21 +1268,6 @@ struct RestoreProgressView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    @ViewBuilder private var running: some View {
-        Text(stepLabel(progress.current)).font(.headline)
-        if let detail = progress.detail {
-            Text(appText("restore.detail." + detail.rawValue)).font(.callout)
-        }
-        if let amount = progress.amount, amount.total > 0 {
-            ProgressView(value: Double(amount.completed), total: Double(amount.total))
-                .accessibilityLabel(stepLabel(progress.current))
-            Text(amountLabel(amount)).monospacedDigit().font(.callout)
-        } else {
-            ProgressView().progressViewStyle(.linear).accessibilityLabel(stepLabel(progress.current))
-            Text(appText("restore.wait")).font(.callout).foregroundStyle(.secondary)
-        }
     }
 
     @ViewBuilder private var result: some View {
@@ -1300,16 +1327,6 @@ struct RestoreProgressView: View {
         }.padding(.top, 6)
     }
 
-    private func amountLabel(_ amount: RestoreEvent.Amount) -> String {
-        if amount.unit == .items {
-            return appText("restore.items", amount.completed.formatted(), amount.total.formatted())
-        }
-        func bytes(_ value: UInt64) -> String {
-            Int64(value).formatted(.byteCount(style: .file).locale(AppLocalization.locale))
-        }
-        return appText("restore.bytes", bytes(amount.completed), bytes(amount.total))
-    }
-
     private func stepLabel(_ step: RestoreStep) -> String { appText("restore.step." + step.rawValue) }
 
     private func icon(_ state: RestoreProgress.State) -> String {
@@ -1327,6 +1344,116 @@ struct RestoreProgressView: View {
         case .running: .accentColor
         case .pending: .secondary
         case .failed: .red
+        }
+    }
+}
+
+private struct BackupStepProgress: View {
+    let progress: RestoreProgress
+    let title: String
+
+    var body: some View {
+        Text(title).font(.headline)
+        if let detail = progress.detail {
+            Text(appText("restore.detail." + detail.rawValue)).font(.callout)
+        }
+        if let amount = progress.amount, amount.total > 0 {
+            ProgressView(value: Double(amount.completed), total: Double(amount.total))
+                .accessibilityLabel(title)
+            Text(amountLabel(amount)).monospacedDigit().font(.callout)
+        } else {
+            ProgressView().progressViewStyle(.linear).accessibilityLabel(title)
+            Text(appText("restore.wait")).font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    private func amountLabel(_ amount: RestoreEvent.Amount) -> String {
+        if amount.unit == .items {
+            return appText("restore.items", amount.completed.formatted(), amount.total.formatted())
+        }
+        func bytes(_ value: UInt64) -> String {
+            Int64(value).formatted(.byteCount(style: .file).locale(AppLocalization.locale))
+        }
+        return appText("restore.bytes", bytes(amount.completed), bytes(amount.total))
+    }
+}
+
+private struct GenerationVerificationSheet: View {
+    @ObservedObject var model: DashboardModel
+    let site: String
+    let creationID: UUID
+    let known: [RedmineGenerationCopy: RedmineGeneration]
+    let cleanup: [RedmineGenerationCopy: String]
+    let close: () -> Void
+    @State private var listing: RedmineGenerationListing?
+    @State private var failed = false
+    @State private var selected: RedmineGenerationCopy?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(appText("redmine.verify") + " · " + site).font(.headline)
+                Spacer()
+                if model.verificationProgress != nil {
+                    Button(appText("redmine.import.cancel"), action: model.cancelVerification)
+                } else {
+                    Button(appText("dashboardPanels.close"), action: close).keyboardShortcut(.cancelAction)
+                }
+            }
+            if let progress = model.verificationProgress {
+                if let selected { Text("\(selected.source.label) · \(selected.generation)") }
+                BackupStepProgress(progress: progress, title: progress.current == .prepare
+                    ? appText("redmine.verify") : appText("restore.step." + progress.current.rawValue))
+                Spacer()
+            } else if let report = model.verificationResult {
+                ScrollView {
+                    Text(verbatim: report.summary).textSelection(.enabled).lineSpacing(5)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Button(appText("redmine.verify.back"), action: model.clearVerification)
+            } else if let listing {
+                Text(appText(listing.copies.isEmpty ? "redmine.verify.empty" : "redmine.verify.choose"))
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(listing.unreadable, id: \.self) { source in
+                            Label(appText("redmine.verify.unreadable", source.label), systemImage: "exclamationmark.triangle")
+                        }
+                        ForEach(listing.copies, id: \.self) { copy in
+                            HStack {
+                                VStack(alignment: .leading) {
+                                    Text(copy.source.label).fontWeight(.medium)
+                                    if let label = cleanup[copy] {
+                                        Text(label)
+                                    } else if let generation = known[copy] {
+                                        Text(AppLocalization.date(generation.createdAt))
+                                    } else {
+                                        Label(appText("redmine.verify.review"), systemImage: "exclamationmark.triangle")
+                                    }
+                                    Text(copy.generation.uuidString).font(.callout.monospaced()).textSelection(.enabled)
+                                }
+                                Spacer()
+                                Button(appText("redmine.verify")) {
+                                    selected = copy
+                                    model.verifyGeneration(copy, site: site, creationID: creationID)
+                                }.disabled(model.busy)
+                            }
+                            Divider()
+                        }
+                    }
+                }
+            } else if failed {
+                Text(appText("redmine.verify.unreadable", site))
+                Spacer()
+            } else {
+                ProgressView()
+                Spacer()
+            }
+        }
+        .padding(20).frame(width: 660, height: 435)
+        .interactiveDismissDisabled(model.verificationProgress != nil)
+        .task {
+            do { listing = try await model.generationCopies(site, creationID: creationID) }
+            catch { failed = true }
         }
     }
 }

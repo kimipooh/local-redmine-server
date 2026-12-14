@@ -4,7 +4,7 @@ import Foundation
 
 extension RedmineBackupManifest {
     func digest(sql: URL, attachments: URL, paths: Set<String>, options: RedmineBackupOptions,
-                cancelled: () -> Bool) throws -> String {
+                inspecting: Bool = false, cancelled: () -> Bool) throws -> String {
         struct Attachment: Encodable {
             let path: String
             let size: UInt64
@@ -15,10 +15,20 @@ extension RedmineBackupManifest {
         let dump = try comparableDump(sql)
         var hash = SHA256()
         hash.update(data: dump.prefix)
-        hash.update(data: dump.sql)
+        if inspecting {
+            var remaining = dump.sql[...]
+            while !remaining.isEmpty {
+                if cancelled() { throw CancellationError() }
+                let block = remaining.prefix(1_048_576)
+                hash.update(data: block)
+                remaining = remaining.dropFirst(block.count)
+            }
+        } else {
+            hash.update(data: dump.sql)
+        }
         let files = try paths.sorted().map { path in
             guard !cancelled() else { throw CreationMismatch() }
-            let digest = try fileDigest(attachments.appending(path: path))
+            let digest = try fileDigest(attachments.appending(path: path)) { inspecting && cancelled() }
             return Attachment(path: path, size: digest.size, sha256: digest.sha256)
         }
         // Hash a structured record so paths and option values cannot alias one another.

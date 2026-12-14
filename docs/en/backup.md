@@ -51,6 +51,25 @@ Set the default in **Settings → Periodic Backups → Generations to keep (defa
 
 Verified older generations in `db-dumps/.redmine/<site ID>/` remain available as **Legacy backup folder** and are outside retention cleanup. When both locations contain the same generation, the current destination takes precedence.
 
+## Check a copy before restoring
+
+In **Save and restore → Check Integrity**, match the generation UUID and location, then click **Check Integrity** on that row. **Needs review** includes copies missing from the restore list. This screen offers no restore or publication actions. The check never switches to another copy with the same UUID.
+
+- `pending` is an unpublished save on this Mac. `retained` is a local copy kept after publication.
+- `shared` is in `redmine-backups/<site ID>/` in the Data Folder. `legacy` is in the older `db-dumps/.redmine/<site ID>/` location.
+
+For regular v1 generations, the check covers the receipt and cleanup marker, archive size and SHA-256, compressed file structure, required files and configuration, and the content digest when recorded. It checks SQL syntax and order without executing SQL. Allow temporary disk space for copying and unpacking. You can cancel during the check. The site and backup history stay unchanged.
+
+The result lists completed and outstanding checks. Verification skips attachment references, row counts, cipher key validation and database replay. Passing does not guarantee a successful restore or a valid key. Restore verifies the data again. If the copy changed during verification, check whether a save or copy is still running before retrying.
+
+For the CLI, substitute your site ID, generation UUID and location.
+
+```sh
+localredmine redmine verify-generation --site tracker --generation 12345678-1234-4234-8234-123456789ABC --source shared --json
+```
+
+Exit codes are 0 for a pass, 1 for a failed, unavailable or cancelled check, and 2 for usage errors. Omit `--json` for text. Use `redmine import --check-only` for Hyper-V exports and `site-backup verify` for full-site .lws backups. The latter can update its receipt.
+
 ## Restore on the same Mac
 
 Restore uses the Redmine version and distribution SHA-256 checksum recorded at backup time. For older 7.0.4 generations without a recorded checksum the app uses its known value. Other versions require internet access for official verification. Even 7.0.4 may need downloads for the distribution and gems.

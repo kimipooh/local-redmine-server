@@ -173,7 +173,8 @@ struct GenerationHistory {
     }
 }
 
-func fileDigest(_ url: URL, trace: RestoreTrace? = nil, total: UInt64 = 0) throws -> (size: UInt64, sha256: String) {
+func fileDigest(_ url: URL, trace: RestoreTrace? = nil, total: UInt64 = 0,
+                cancelled: () -> Bool = { false }) throws -> (size: UInt64, sha256: String) {
     let flags = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
     guard flags.isRegularFile == true, flags.isSymbolicLink != true else {
         throw LocalWebError(StoredMessage("generations.cannot-read-regular-file"))
@@ -182,6 +183,7 @@ func fileDigest(_ url: URL, trace: RestoreTrace? = nil, total: UInt64 = 0) throw
     var sha = SHA256()
     var size: UInt64 = 0
     while let data = try file.read(upToCount: 1_048_576), !data.isEmpty {
+        if cancelled() { throw CancellationError() }
         size += UInt64(data.count)
         sha.update(data: data)
         trace?.amount(size, of: total)

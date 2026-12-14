@@ -66,6 +66,7 @@ enum RedmineArchive {
 
     struct Inventory {
         var files = Set<String>()
+        var entries = 0
         var bytes: UInt64 = 0
         var selected: Data?
     }
@@ -142,6 +143,7 @@ enum RedmineArchive {
                 guard try reader.exact(padding).allSatisfy({ $0 == 0 }) else { throw invalid }
             }
         }
+        inventory.entries = entries.count
         return inventory
     }
 
@@ -187,6 +189,14 @@ enum RedmineArchive {
         return total
     }
 
+    static func expandedSize(_ archive: URL, cancelled: @escaping () -> Bool) throws -> UInt64 {
+        var size: UInt64 = 0
+        try readGzip(archive, limit: limit, cancelled: cancelled) { reader in
+            while let data = try reader.next(1_048_576) { size += UInt64(data.count) }
+        }
+        return size
+    }
+
     static func inflateSQL(_ archive: URL, to file: URL, cancelled: @escaping () -> Bool = { false }) throws {
         let output = try newFile(file)
         defer { try? output.close() }
@@ -206,6 +216,11 @@ enum RedmineArchive {
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
               info.st_size >= 0, UInt64(info.st_size) <= limit else { throw invalid }
+        try copy(input, size: UInt64(info.st_size), to: destination, limit: limit, trace: trace, cancelled: cancelled)
+    }
+
+    static func copy(_ input: FileHandle, size expected: UInt64, to destination: URL, limit: UInt64,
+                     trace: RestoreTrace?, cancelled: () -> Bool) throws {
         let output = try newFile(destination)
         defer { try? output.close() }
         var size: UInt64 = 0
@@ -213,9 +228,9 @@ enum RedmineArchive {
             size += UInt64(data.count)
             guard size <= limit, !cancelled() else { throw invalid }
             try output.write(contentsOf: data)
-            trace?.amount(size, of: UInt64(info.st_size))
+            trace?.amount(size, of: expected)
         }
-        guard size == UInt64(info.st_size) else { throw invalid }
+        guard size == expected else { throw invalid }
     }
 
     static func digest(_ file: URL, cancelled: () -> Bool) throws -> (size: UInt64, sha256: String) {

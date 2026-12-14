@@ -9,16 +9,16 @@ struct RedminePayload: Codable, Equatable {
         try self.init(file, trace: nil)
     }
 
-    private init(_ file: URL, trace: RestoreTrace?) throws {
+    private init(_ file: URL, trace: RestoreTrace?, cancelled: () -> Bool = { false }) throws {
         let total = try RedmineArchive.regularSize(file)
-        (size, sha256) = try fileDigest(file, trace: trace, total: total)
+        (size, sha256) = try fileDigest(file, trace: trace, total: total, cancelled: cancelled)
     }
 
     var valid: Bool { size > 0 && size <= RedmineArchive.limit && matches(sha256, #"^[0-9a-f]{64}\z"#) }
 
-    func verify(_ file: URL, trace: RestoreTrace? = nil) throws {
+    func verify(_ file: URL, trace: RestoreTrace? = nil, cancelled: () -> Bool = { false }) throws {
         trace?.update(.hash)
-        guard valid, try RedmineArchive.regularSize(file) == size, try Self(file, trace: trace) == self else {
+        guard valid, try RedmineArchive.regularSize(file) == size, try Self(file, trace: trace, cancelled: cancelled) == self else {
             throw LocalWebError(StoredMessage("redmine.backup-integrity-mismatch"))
         }
     }
@@ -131,14 +131,17 @@ struct RedmineBackupManifest: Codable {
     // The caller verifies either the registered workspace identity (restore)
     // or the selected external receipt identity (new-site import).
     static func decodeVerifiedContents(_ receipt: RedmineGenerationReceipt, archive: URL, work: URL,
-                                       trace: RestoreTrace? = nil, cancelled: @escaping () -> Bool) throws -> RedmineBackupContents {
-        try receipt.archive.verify(archive, trace: trace)
+                                       trace: RestoreTrace? = nil, inspection: GenerationInspection? = nil,
+                                       cancelled: @escaping () -> Bool) throws -> RedmineBackupContents {
+        try receipt.archive.verify(archive, trace: trace) { inspection != nil && cancelled() }
+        inspection?.complete(.archive, next: .structure)
         trace?.begin(.unpackBackup)
         let unpacked = work.appending(path: "archive")
         let attachments = work.appending(path: "files")
         for folder in [unpacked, attachments] {
             try fs.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         }
+        try inspection?.preflight(archive, required: Self.members.union(["manifest.json"]))
         let members = try RedmineArchive.unpack(archive, into: unpacked, trace: trace, cancelled: cancelled)
         trace?.update(.contents)
         guard members == Self.members.union(["manifest.json"]),
@@ -146,20 +149,36 @@ struct RedmineBackupManifest: Codable {
               try fs.contentsOfDirectory(atPath: unpacked.appending(path: "config").path) == ["configuration.yml"] else {
             throw LocalWebError(StoredMessage("redmine.unexpected-backup-members"))
         }
-        let manifest = try redmineBackupJSON(Self.self, from: unpacked.appending(path: "manifest.json"))
+        inspection?.complete(.structure, next: .manifest)
+        let manifestURL = unpacked.appending(path: "manifest.json")
+        try inspection?.checkFormat(at: manifestURL)
+        let manifest = try redmineBackupJSON(Self.self, from: manifestURL)
+        try inspection?.check(manifest, against: receipt)
         try manifest.verify(receipt)
         trace?.backup(receipt, manifest: manifest)
-        for (name, digest) in manifest.files { try digest.verify(unpacked.appending(path: name)) }
+        inspection?.complete(.manifest, next: .payloads)
+        for (name, digest) in manifest.files {
+            let file = unpacked.appending(path: name)
+            if inspection != nil { try GenerationInspection.checkSize(digest, file: file) }
+            try digest.verify(file) { inspection != nil && cancelled() }
+        }
         let options = try redmineBackupJSON(RedmineBackupOptions.self, from: unpacked.appending(path: Self.configuration))
         try options.verify()
+        inspection?.complete(.payloads, next: .expansion)
         let sql = work.appending(path: "db.sql")
-        try RedmineArchive.inflateSQL(unpacked.appending(path: "db.sql.gz"), to: sql, cancelled: cancelled)
-        let files = try RedmineArchive.unpack(unpacked.appending(path: "files.tar.gz"), into: attachments, cancelled: cancelled)
+        let dump = unpacked.appending(path: "db.sql.gz")
+        let bundle = unpacked.appending(path: "files.tar.gz")
+        try inspection?.reserve(RedmineArchive.expandedSize(dump, cancelled: cancelled))
+        try RedmineArchive.inflateSQL(dump, to: sql, cancelled: cancelled)
+        try inspection?.preflight(bundle)
+        let files = try RedmineArchive.unpack(bundle, into: attachments, cancelled: cancelled)
+        inspection?.complete(.expansion, next: .contentDigest)
         if let digest = manifest.contentDigest {
             guard try manifest.digest(sql: sql, attachments: attachments, paths: files, options: options,
-                                      cancelled: cancelled) == digest else {
+                                      inspecting: inspection != nil, cancelled: cancelled) == digest else {
                 throw LocalWebError(StoredMessage("redmine.backup-integrity-mismatch"))
             }
+            inspection?.complete(.contentDigest, next: .sql)
         }
         return RedmineBackupContents(manifest: manifest, options: options, sql: sql, attachments: attachments, attachmentFiles: files)
     }

@@ -11,6 +11,13 @@ let commandEnvironment = [
     "PHP_INI_SCAN_DIR": "",
 ]
 
+#if DEBUG
+// Test-only barrier for read-only operations. Includes MariaDB clients and service launches.
+enum ExecutionProbe {
+    @TaskLocal static var reject: (@Sendable (String) -> Void)?
+}
+#endif
+
 struct CommandResult {
     let code: Int32
     let text: String
@@ -32,6 +39,12 @@ func command(_ url: URL, _ arguments: [String], input: String = "",
              inputFile: URL? = nil, outputFile: URL? = nil, captureErrors: Bool = true,
              discardOutput: Bool = false, workingDirectory: URL? = nil, progressLog: URL? = nil,
              cancelled: () -> Bool = { false }) -> CommandResult {
+    #if DEBUG
+    if let reject = ExecutionProbe.reject {
+        reject(url.lastPathComponent)
+        return CommandResult(code: -1, text: "")
+    }
+    #endif
     do {
         let output = try unlinkedFile()
         defer { try? output.close() }
@@ -180,6 +193,12 @@ func changedSupervisorPath(_ process: ProcessIdentity, home: URL, site: String, 
 func spawn(_ service: String, executable: URL, arguments: [String], layout: Layout,
            environment: [String: String], launcher: (URL, [String])? = nil,
            dataDirectory: FolderIdentity? = nil, databaseAdminIntent: UUID? = nil, reapOnExit: Bool = false) throws -> ProcessIdentity {
+    #if DEBUG
+    if let reject = ExecutionProbe.reject {
+        reject(service)
+        throw CreationMismatch()
+    }
+    #endif
     // Foundation shortens /private/tmp to /tmp. Use the physical path for
     // both exec and the exact identity comparison with proc_pidpath.
     let path = canonical(executable).path

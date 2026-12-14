@@ -7,6 +7,7 @@ English · [日本語](CHANGELOG.ja.md)
 - Schedule periodic backups at a fixed local time daily (`--at 02:00`) or on selected days such as weekdays (`--at 02:00 --days mon,tue,wed,thu,fri`). A 24-hour interval still counts from the last success. Version 1.1.0 treats a time-of-day schedule as a 24-hour interval.
 - While the GUI app and a regular site are running, time-of-day backups catch up only the latest missed time. Failed backups retry up to three times at five-minute intervals. The retry count survives a restart.
 - Save and restore shows the last attempt, local save and verified publication separately, plus the next scheduled backup or why it is waiting. A warning in the site list points to a failed periodic backup and recovery steps.
+- Check one generation at a specific location with **Check Integrity** in **Save and restore** or `redmine verify-generation` in the CLI. You can check copies missing from the restore list without changing the site.
 
 ## 1.1.0 - 2026-12-13
 
