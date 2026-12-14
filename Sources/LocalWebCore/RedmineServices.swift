@@ -53,6 +53,8 @@ public struct RedmineStatus: Codable, Sendable {
     public let lastLocalSaveAt: Date?
     public let lastPublishedAt: Date?
     public var saveStatus: RedmineSaveStatus? = nil
+    package var backupRuns: RedmineRunHistory?
+    package var backupSourceMacs: [UUID: String]?
     public internal(set) var backupKeepOverride: Int? = nil
     public var localRestoreGeneration: RedmineGeneration? = nil
     public var localVerifiedGenerations: [RedmineGeneration]? = nil
@@ -235,7 +237,10 @@ extension LocalStack {
                     try removeIfPresent(context.temporaryBackupDB)
                 }
             }
-            return try redmineStatus(context, registered: registered)
+            var status = try redmineStatus(context, registered: registered)
+            // Receipt labels are only needed in the dashboard, not in CLI status JSON.
+            status.backupSourceMacs = nil
+            return status
         }
     }
 
@@ -336,8 +341,16 @@ extension LocalStack {
         let journal = entryIsMissing(context.files.root) ? nil : try RedmineContext.readLocalJournal(context.files)
         if !recovery { try journal?.verifyLocalWorkspace(context) }
         let store = RedmineGenerationStore(context: context)
-        let pending = try previousStatus?.pendingGenerations ?? store.localRecords(in: store.pending, pending: true, toleratingInvalid: true).map(\.generation)
-        let published = try previousStatus == nil ? store.localRecords(in: store.receipts, pending: false) : []
+        let runs = try? RedmineRunHistory.read(context)
+        // A CLI save or publication can invalidate the dashboard's local receipt cache.
+        let cached = previousStatus.flatMap { previous -> RedmineStatus? in
+            guard let runs, previous.localRoot == layout.root, previous.backupRuns?.creationID == context.creationId,
+                  previous.backupRuns?.runs.first?.id == runs.runs.first?.id else { return nil }
+            return previous
+        }
+        let localPending = try cached == nil ? store.localRecords(in: store.pending, pending: true, toleratingInvalid: true) : []
+        let pending = cached?.pendingGenerations ?? localPending.map(\.generation)
+        let published = try cached == nil ? store.localRecords(in: store.receipts, pending: false) : []
         let history: RedmineSharedHistory
         if context.site.redmineTrial != nil {
             history = .init(generations: [], heads: [], issues: [])
@@ -375,9 +388,16 @@ extension LocalStack {
                              responding: responding, pendingGenerations: pending, availableGenerations: history.generations,
                              generationHeads: history.heads, hasGenerationBranches: history.heads.count > 1,
                              generationIssues: history.issues,
-                             lastLocalSaveAt: previousStatus?.lastLocalSaveAt ?? (pending + published.map(\.generation)).map(\.createdAt).max(),
-                             lastPublishedAt: previousStatus?.lastPublishedAt ?? published.compactMap(\.publishedAt).max(), restoreRecoveryRequired: recovery,
+                             lastLocalSaveAt: cached?.lastLocalSaveAt ?? (pending + published.map(\.generation)).map(\.createdAt).max(),
+                             lastPublishedAt: cached?.lastPublishedAt ?? published.compactMap(\.publishedAt).max(), restoreRecoveryRequired: recovery,
                              unregistration: unregistration)
+        status.backupRuns = runs
+        var macs = cached?.backupSourceMacs ?? [:]
+        let recent = Set(runs?.runs.compactMap(\.generationID) ?? [])
+        for receipt in localPending + published where recent.contains(receipt.generation.id) {
+            if let mac = receipt.sourceMac, !mac.isEmpty { macs[receipt.generation.id] = mac }
+        }
+        status.backupSourceMacs = macs
         status.trial = context.site.redmineTrial
         status.scope = runtime.scope
         status.backupKeepOverride = try? redmineBackupKeepOverride(creationID: context.creationId)
@@ -386,7 +406,7 @@ extension LocalStack {
         status.legacyGenerationIDs = history.legacyGenerationIDs
         if let journal, journal.stage == .complete {
             status.saveStatus = try? RedmineSaveStatus.read(context)
-            if let previousStatus {
+            if let previousStatus = cached {
                 status.localRestoreGeneration = previousStatus.localRestoreGeneration
                 status.localVerifiedGenerations = previousStatus.localVerifiedGenerations
             }

@@ -3509,6 +3509,162 @@ extension RedmineTests {
         }
     }
 
+    func testRunHistoryBoundsPermissionsCorruptionAndInterruption() throws {
+        try withQuitSaveFixture { stack, context, _ in
+            let file = RedmineRunHistory.url(context)
+            let recorder = RedmineRunRecorder(context, trigger: .periodic, retry: 3)
+            recorder.checkpoint()
+            let first = try RedmineRunHistory.read(context)
+            XCTAssertEqual(first.runs.first?.result, .interrupted)
+            XCTAssertTrue(first.periodicExhausted)
+            XCTAssertEqual(stack.redminePeriodicFailures([context.site.id])?[context.creationId], .checking)
+            recorder.checkpoint(.success)
+            var history = try RedmineRunHistory.read(context)
+            XCTAssertEqual(history.runs.count, 1)
+            XCTAssertEqual(history.runs.first?.id, first.runs.first?.id)
+            XCTAssertNil(history.periodicFailure)
+            try requireRedminePrivate(file, mode: 0o600, type: S_IFREG)
+
+            let now = Date()
+            history.lastLocalAt = now
+            history.lastPublishedAt = now
+            for index in 0..<55 {
+                let date = now + Double(index)
+                history.record(.init(id: UUID(), trigger: .manual, slot: nil, retry: 0,
+                                     startedAt: date, endedAt: date, result: .failed))
+            }
+            XCTAssertEqual(history.runs.count, 50)
+            XCTAssertEqual(history.runs.last?.startedAt, now + 5)
+            let newest = history.runs[0].id
+            let confirmation = RedmineRun.Confirmation(generationID: UUID(), at: now, rechecked: true)
+            for index in history.runs.indices {
+                history.runs[index].confirmations = Array(repeating: confirmation, count: 32)
+            }
+            let bytes = try history.encoded()
+            XCTAssertLessThanOrEqual(bytes.count, 128 * 1024)
+            XCTAssertLessThan(history.runs.count, 50)
+            XCTAssertEqual(history.runs.first?.id, newest)
+            XCTAssertEqual(history.lastPublishedAt, now)
+            XCTAssertEqual(history.lastLocalAt, now)
+            history.runs[0].confirmations = Array(repeating: confirmation, count: 1600)
+            XCTAssertLessThanOrEqual(try history.encoded().count, 128 * 1024)
+            XCTAssertEqual(history.runs.map(\.id), [newest])
+
+            let damaged = Data("broken".utf8)
+            try writeRedminePrivate(damaged, to: file)
+            XCTAssertThrowsError(try RedmineRunHistory.read(context))
+            XCTAssertNil(try stack.redmineStatusForDashboard(id: context.site.id).backupRuns)
+            XCTAssertEqual(try Data(contentsOf: file), damaged)
+            XCTAssertTrue(try stack.saveRedmine(id: context.site.id).published)
+            let archived = try XCTUnwrap(fs.contentsOfDirectory(at: context.files.state, includingPropertiesForKeys: nil)
+                .first { $0.lastPathComponent.hasPrefix("backup-runs.json.corrupt-") })
+            XCTAssertEqual(try Data(contentsOf: archived), damaged)
+            XCTAssertEqual(try RedmineRunHistory.read(context).runs.count, 1)
+            try requireRedminePrivate(file, mode: 0o600, type: S_IFREG)
+        }
+    }
+
+    func testRunHistoryWriteFailureDoesNotBlockSave() throws {
+        try withQuitSaveFixture { stack, context, _ in
+            let file = RedmineRunHistory.url(context)
+            try directory(file, privateAccess: true)
+            let result = try stack.saveRedmine(id: context.site.id)
+            XCTAssertTrue(result.published)
+            XCTAssertNotNil(try RedmineSaveStatus.read(context).lastSuccessAt)
+            try requireRedminePrivate(file, mode: 0o700, type: S_IFDIR)
+        }
+    }
+
+    func testRunHistoryManualHandoffFailureAndPrivateFields() throws {
+        try withQuitSaveFixture { stack, context, _ in
+            let id = context.site.id
+            var legacy = RedmineSaveStatus(creationID: context.creationId)
+            legacy.lastSuccessAt = Date()
+            try legacy.write(context)
+            let initial = try stack.redmineStatusForDashboard(id: id)
+            XCTAssertNil(initial.backupRuns?.lastAttemptAt)
+            let saved = try stack.saveRedmine(id: id)
+            let handoff = try stack.saveRedmine(id: id, handoffFrom: context.creationId)
+            XCTAssertEqual(saved.generation.id, handoff.generation.id)
+            let history = try RedmineRunHistory.read(context)
+            XCTAssertEqual(history.runs.map(\.trigger), [.handoff, .manual])
+            XCTAssertEqual(history.runs.map(\.reused), [true, false])
+            XCTAssertEqual(history.runs.map(\.rechecked), [true, false])
+            let latest = try XCTUnwrap(history.runs.first)
+            XCTAssertEqual(latest.generationID, saved.generation.id)
+            XCTAssertGreaterThan(try XCTUnwrap(latest.bytes), 0)
+            XCTAssertLessThanOrEqual(try XCTUnwrap(latest.localAt), try XCTUnwrap(latest.publishedAt))
+            XCTAssertEqual(latest.localAt, history.lastLocalAt)
+            XCTAssertEqual(latest.publishedAt, history.lastPublishedAt)
+            XCTAssertGreaterThan(latest.duration, 0)
+            XCTAssertEqual(try stack.redmineStatusForDashboard(id: id, previousStatus: initial)
+                .backupSourceMacs?[saved.generation.id], "Synthetic")
+
+            var broken = stack
+            try Data("changed".utf8).write(to: context.files.data.appending(path: "ibdata1"))
+            broken.redmineSaveCapture = { _, _, _, _, _ in
+                throw LocalWebError("/Users/fixture-user/private.sql fixture-host password=SENSITIVE SELECT * FROM issues")
+            }
+            XCTAssertThrowsError(try broken.saveRedmine(id: id))
+            let failed = try RedmineRunHistory.read(context)
+            XCTAssertEqual(failed.runs.count, 3)
+            XCTAssertEqual(failed.runs.first?.failureStage, .capture)
+            XCTAssertEqual(failed.runs.first?.cause, .other)
+            XCTAssertEqual(failed.runs.first?.result, .failed)
+            XCTAssertEqual(failed.lastLocalAt, history.lastLocalAt)
+            XCTAssertEqual(failed.lastPublishedAt, history.lastPublishedAt)
+            let json = try String(contentsOf: RedmineRunHistory.url(context), encoding: .utf8)
+            for fragment in ["Users", "fixture-user", "private.sql", "fixture-host", "password", "SENSITIVE", "SELECT", "Synthetic"] {
+                XCTAssertFalse(json.contains(fragment))
+            }
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+            let row = try XCTUnwrap((object["runs"] as? [[String: Any]])?.first)
+            let sample = try JSONSerialization.data(withJSONObject: row, options: .sortedKeys)
+            print("Synthetic backup run:", String(decoding: sample, as: UTF8.self))
+        }
+    }
+
+    func testPeriodicPublicationFailureSurvivesRestartAndExplicitPublish() throws {
+        try withQuitSaveFixture(running: true) { stack, context, _ in
+            let id = context.site.id
+            let store = RedmineGenerationStore(context: context)
+            let saved = try stack.saveRedmine(id: id, quitting: true)
+            let success = try RedmineSaveStatus.read(context).lastSuccessAt
+            let before = try RedmineRunHistory.read(context)
+            XCTAssertEqual(before.runs.first?.trigger, .quit)
+            XCTAssertEqual(chmod(store.shared.path, 0o500), 0)
+            defer { _ = chmod(store.shared.path, 0o700) }
+            let failed = try periodicFixtureSave(stack, context, revision: 2)
+            XCTAssertFalse(failed.published)
+            XCTAssertNotEqual(failed.generation.id, saved.generation.id)
+            let reopened = LocalStack(home: stack.home, redmineOnly: true)
+            let status = try reopened.redmineStatusForDashboard(id: id)
+            let history = try XCTUnwrap(status.backupRuns)
+            XCTAssertEqual(history.runs.map(\.trigger), [.periodic, .quit])
+            XCTAssertEqual(history.runs.first?.result, .savedNotPublished)
+            XCTAssertEqual(history.runs.first?.cause, .permission)
+            XCTAssertNotNil(history.runs.first?.localAt)
+            XCTAssertNil(history.runs.first?.publishedAt)
+            XCTAssertEqual(history.lastPublishedAt, before.lastPublishedAt)
+            XCTAssertEqual(status.pendingGenerations.map(\.id), [failed.generation.id])
+            XCTAssertEqual(reopened.redminePeriodicFailures([id])?[context.creationId], .publication)
+            XCTAssertEqual(chmod(store.shared.path, 0o700), 0)
+            _ = try reopened.publishRedmine(id: id)
+            let refreshed = try reopened.redmineStatusForDashboard(id: id, previousStatus: status)
+            XCTAssertTrue(refreshed.pendingGenerations.isEmpty)
+            XCTAssertEqual(refreshed.saveStatus?.lastSuccessAt, success)
+            let published = try XCTUnwrap(refreshed.backupRuns)
+            XCTAssertEqual(published.runs.map(\.trigger), [.publish, .periodic, .quit])
+            XCTAssertEqual(published.runs.first?.result, .success)
+            XCTAssertEqual(published.runs.first?.generationID, failed.generation.id)
+            XCTAssertEqual(published.lastLocalAt, history.lastLocalAt)
+            XCTAssertGreaterThan(try XCTUnwrap(published.lastPublishedAt), try XCTUnwrap(before.lastPublishedAt))
+            XCTAssertEqual(published.periodicFailure, .publication)
+            _ = try reopened.publishRedmine(id: id, generation: saved.generation.id)
+            XCTAssertEqual(try RedmineRunHistory.read(context).runs.first?.rechecked, true)
+        }
+    }
+
     func testStoppedSiteSkipsAutomaticSavesAndManualSaveCanReuse() throws {
         try withQuitSaveFixture { stack, context, probe in
             let parent = context.files.root.deletingLastPathComponent()
@@ -3527,6 +3683,7 @@ extension RedmineTests {
             XCTAssertTrue(probe.captures.isEmpty)
             XCTAssertTrue(entryIsMissing(context.temporaryBackupDB))
             XCTAssertNil(try RedmineSaveStatus.read(context).lastSuccessAt)
+            XCTAssertTrue(try RedmineRunHistory.read(context).runs.isEmpty)
 
             let first = try stack.saveRedmine(id: context.site.id)
             XCTAssertFalse(first.reused)
@@ -3745,6 +3902,7 @@ extension RedmineTests {
             try writeRedminePrivate(corrupt, to: file)
             let blocked = try snapshot(due + 172800)
             XCTAssertNotNil(blocked.warnings[id])
+            XCTAssertTrue(blocked.invalidStates.contains(context.creationId))
             XCTAssertNil(blocked.sites[id])
             XCTAssertEqual(try Data(contentsOf: file), corrupt)
         }
@@ -3783,6 +3941,12 @@ extension RedmineTests {
                 lastSuccess: nil, ticket: retry, clock: clock(due + 300)))
             XCTAssertTrue(saved.published && saved.reused)
             XCTAssertEqual(saved.generation.id, failed.generation.id)
+            let history = try RedmineRunHistory.read(context)
+            XCTAssertEqual(history.runs.map(\.retry), [1, 0])
+            XCTAssertEqual(history.runs.map(\.result), [.success, .savedNotPublished])
+            XCTAssertEqual(history.runs.first?.slot?.day, "2026-12-14")
+            XCTAssertEqual(history.runs.first?.slot?.revision, first.revision)
+            XCTAssertNil(history.periodicFailure)
             let stale = try XCTUnwrap(ticket(due + 86400))
             var journal = try context.journal()
             journal.restoredAt = due + 86401
@@ -3822,6 +3986,9 @@ extension RedmineTests {
                 _ = try stack.saveRedmine(id: context.site.id, quitting: quitting, clock: clock(date))
                 XCTAssertNil(try decision(date + 1).ticket)
                 XCTAssertEqual(try RedmineSaveStatus.read(context).lastSuccessStartedAt, date)
+                let history = try RedmineRunHistory.read(context)
+                XCTAssertEqual(history.runs.first?.result, .skippedEquivalent)
+                XCTAssertEqual(history.lastAttemptAt, date)
             }
         }
     }

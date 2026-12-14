@@ -277,9 +277,41 @@ final class DashboardModel: ObservableObject {
     @Published private(set) var redmineSchedule = RedmineBackupSchedule()
     @Published private(set) var redmineScheduleWarning: String?
     @Published private(set) var redmineBackupTimes: [String: RedmineBackupTimes] = [:]
+    @Published private var periodicFailures: [UUID: RedmineRun.Stage] = [:]
+    @Published private var backupMonitor = BackupMonitor()
     private var periodicSave: Task<Result<RedmineSaveResult?, Error>, Never>?
 
+    private struct BackupMonitor: Equatable {
+        var home: URL?
+        var invalidSchedule = false
+        var invalidStates: Set<UUID> = []
+        var futureStates: Set<UUID> = []
+        var grace = false
+        var busy = false
+    }
+
+    func periodicFailure(_ site: DashboardSite) -> RedmineRun.Stage? {
+        guard backupMonitor.home == stack.home, let creation = site.redmineCreationID else { return nil }
+        return periodicFailures[creation]
+    }
+
+    func backupActivity(_ site: DashboardSite, status: RedmineStatus) -> RedmineBackupActivity {
+        let id = site.redmineCreationID
+        let monitor = backupMonitor.home == stack.home ? backupMonitor : BackupMonitor()
+        let times = redmineBackupTimes[site.id].flatMap { $0.creationID == id && monitor.home != nil ? $0 : nil }
+        let next = RedmineNextBackup.resolve(service: redmineServiceState(site),
+            trial: site.redmineTrial != nil || status.trial != nil, enabled: redmineSchedule.enabled,
+            invalidSchedule: monitor.invalidSchedule, invalidState: id.map(monitor.invalidStates.contains) == true,
+            future: id.map(monitor.futureStates.contains) == true, grace: monitor.grace,
+            busy: busy || monitor.busy || times?.deferred == true, retry: times?.retrying == true, next: times?.next)
+        return RedmineBackupActivity(history: status.backupRuns, pendingCount: status.pendingGenerations.count,
+                                     next: next, times: times)
+    }
+
     struct RedmineBackupTimes: Equatable {
+        let creationID: UUID
+        let retrying: Bool
+        let deferred: Bool
         let success: Date?
         let next: Date?
         let failureDate: Date?
@@ -610,6 +642,8 @@ final class DashboardModel: ObservableObject {
             elapsed >= (retryAfter[creation] ?? 0)
         }
 
+        func deferred(at elapsed: TimeInterval) -> Bool { elapsed < until }
+
         mutating func deferSave(at elapsed: TimeInterval) {
             until = elapsed + 10
         }
@@ -638,14 +672,20 @@ final class DashboardModel: ObservableObject {
                     delay = CalendarDelay()
                     preflightFailures.removeAll()
                     redmineBackupTimes = [:]
+                    periodicFailures = [:]
+                    backupMonitor = BackupMonitor()
                 }
-                let snapshot = await Task.detached(priority: .utility) {
-                    Result { try stack.redminePeriodicSnapshot(clock: clock, started: started) }
+                let ids = configuration?.sites.filter { $0.kind == .redmine }.map(\.id) ?? []
+                let (snapshot, failures) = await Task.detached(priority: .utility) {
+                    (Result { try stack.redminePeriodicSnapshot(clock: clock, started: started) },
+                     stack.redminePeriodicFailures(ids))
                 }.value
                 if quitState == .idle, self.stack.home == home {
+                    if let failures, periodicFailures != failures { periodicFailures = failures }
                     switch snapshot {
                     case .success(let snapshot):
                         if snapshot.lockBusy {
+                            backupMonitor.busy = true
                             delay.deferSave(at: clock.elapsed())
                             break
                         }
@@ -657,6 +697,10 @@ final class DashboardModel: ObservableObject {
                         let notice = warning.isEmpty ? nil : warning
                         if redmineScheduleWarning != notice { redmineScheduleWarning = notice }
                         delay.observe(revision: schedule.revision)
+                        let monitor = BackupMonitor(home: home, invalidStates: snapshot.invalidStates,
+                            futureStates: snapshot.futureStates, grace: clock.elapsed() - started < 60,
+                            busy: calendar && delay.deferred(at: clock.elapsed()))
+                        if backupMonitor != monitor { backupMonitor = monitor }
                         if redmineSchedule != schedule { redmineSchedule = schedule }
                         deadlines = deadlines.filter { key, _ in sites.values.contains { $0.siteCreationID == key } }
                         let times = sites.map { site, status in
@@ -671,7 +715,13 @@ final class DashboardModel: ObservableObject {
                             let fallback = preflightFailures[id]
                             let useFallback = (fallback?.0 ?? .distantPast) > max(status.lastSuccessAt ?? .distantPast,
                                                                                   status.lastFailureAt ?? .distantPast)
-                            return (site, RedmineBackupTimes(success: status.lastSuccessAt, next: next,
+                            let retrying = calendar
+                                ? snapshot.decisions[site]?.retrying == true
+                                    || (snapshot.decisions[site]?.ticket != nil && !delay.canRetry(id, elapsed: clock.elapsed()))
+                                : (deadlines[id]?.retry ?? 0) > 0 && (next ?? .distantPast) > clock.now()
+                            let deferred = !calendar && deadlines[id]?.deferred(at: clock.now()) == true
+                            return (site, RedmineBackupTimes(creationID: id, retrying: retrying, deferred: deferred,
+                                success: status.lastSuccessAt, next: next,
                                 failureDate: useFallback ? fallback?.0 : status.lastFailureAt,
                                 failure: useFallback ? fallback?.1 : status.lastFailureReason))
                         }
@@ -687,10 +737,12 @@ final class DashboardModel: ObservableObject {
                         if !Task.isCancelled, let id = due?.key, let status = sites[id],
                            calendar ? delay.canStart(elapsed: clock.elapsed(), busy: busy) : !busy {
                             let creation = status.siteCreationID
+                            let retry = deadlines[creation]?.retry ?? 0
+                            backupMonitor.busy = true
                             let save = Task.detached(priority: .utility) {
                                 Result {
                                     try stack.saveRedminePeriodically(id: id, creationID: creation, lastSuccess: status.lastSuccessAt,
-                                        ticket: snapshot.decisions[id]?.ticket, clock: clock, started: started)
+                                        ticket: snapshot.decisions[id]?.ticket, retry: retry, clock: clock, started: started)
                                 }
                             }
                             periodicSave = save
@@ -712,6 +764,7 @@ final class DashboardModel: ObservableObject {
                             if !busy, self.stack.home == home { await refreshConfiguration() }
                         }
                     case .failure(let error):
+                        backupMonitor = BackupMonitor(home: home, invalidSchedule: true)
                         redmineScheduleWarning = stack.redacted(error.localizedDescription)
                         redmineBackupTimes = [:]
                         quitLog.error("Cannot read periodic backup schedule: \(error.localizedDescription, privacy: .private)")

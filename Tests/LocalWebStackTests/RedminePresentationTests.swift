@@ -3,6 +3,54 @@ import XCTest
 @testable import LocalRedmineServer
 
 final class RedminePresentationTests: XCTestCase {
+    func testNextBackupReasonsAndSchedule() {
+        let date = Date()
+        XCTAssertEqual(RedmineNextBackup.resolve(service: .running, next: date), .scheduled(date))
+        XCTAssertEqual(RedmineNextBackup.resolve(service: .stopped), .waiting(.stopped))
+        XCTAssertEqual(RedmineNextBackup.resolve(service: .databaseOnly), .waiting(.database))
+        XCTAssertEqual(RedmineNextBackup.resolve(service: .running, trial: true), .waiting(.trial))
+        XCTAssertEqual(RedmineNextBackup.resolve(service: .running, enabled: false), .waiting(.disabled))
+        XCTAssertEqual(RedmineNextBackup.resolve(service: .running, grace: true, next: date), .waiting(.grace, date))
+        XCTAssertEqual(RedmineNextBackup.resolve(service: .running, busy: true), .waiting(.busy))
+        XCTAssertEqual(RedmineNextBackup.resolve(service: .running, retry: true, next: date), .waiting(.retry, date))
+        XCTAssertEqual(RedmineNextBackup.resolve(service: .running, invalidSchedule: true), .waiting(.scheduleError))
+        XCTAssertEqual(RedmineNextBackup.resolve(service: .running, invalidState: true), .waiting(.stateError))
+        XCTAssertEqual(RedmineNextBackup.resolve(service: .running, future: true), .waiting(.future))
+        XCTAssertEqual(RedmineNextBackup.resolve(service: .unavailable), .waiting(.unavailable))
+    }
+
+    func testBackupRunPresentationInBothLanguages() throws {
+        let date = Date()
+        let run = RedmineRun(id: UUID(), trigger: .periodic, slot: nil, retry: 1, startedAt: date,
+                             endedAt: date + 2, duration: 2, result: .savedNotPublished,
+                             failureStage: .publication, generationID: UUID(), reused: true, bytes: 2048)
+        for language in ["en", "ja"] {
+            try Localization.$languageOverride.withValue(language) {
+                let ja = language == "ja"
+                let bundle = try XCTUnwrap(Localization.resourceBundle(in: AppLocalization.bundle))
+                let keys = RedmineRun.Trigger.allCases.map { "redmine.periodic-kind." + $0.rawValue }
+                    + RedmineRun.Result.allCases.map { "redmine.run.result." + $0.rawValue }
+                    + RedmineRun.Stage.allCases.map { "redmine.run.stage." + $0.rawValue }
+                    + RedmineNextBackup.Reason.allCases.map { "redmine.run.next." + $0.rawValue }
+                let causes = RedmineRun.Cause.allCases.filter { $0 != .other }.map { "redmine.run.cause." + $0.rawValue }
+                for key in keys + causes { XCTAssertNotEqual(bundle.localizedString(forKey: key, value: nil, table: nil), key) }
+                XCTAssertEqual(RedmineRunPresentation.date(nil), appText("redmine.none-yet"))
+                XCTAssertTrue(appText("redmine.run.scope").contains(ja ? "クラウド" : "Cloud sync"))
+                XCTAssertTrue(appText("redmine.run.pending", "tracker").contains("redmine publish --site tracker"))
+                XCTAssertTrue(RedmineNextBackup.waiting(.retry).label.contains(ja ? "再試行" : "retry"))
+                let heading = RedmineRunPresentation.heading(run)
+                XCTAssertTrue(heading.contains(ja ? "定期" : "Periodic"))
+                XCTAssertTrue(heading.contains(ja ? "発行未確認" : "unconfirmed"))
+                let detail = RedmineRunPresentation.detail(run, mac: nil)
+                XCTAssertTrue(detail.contains(ja ? "不明" : "Unknown"))
+                XCTAssertTrue(detail.contains(ja ? "再利用" : "Reused"))
+                XCTAssertTrue(detail.contains(String(try XCTUnwrap(run.generationID).uuidString.prefix(8))))
+                XCTAssertTrue(RedmineRunPresentation.detail(run, mac: "Fixture").contains("Fixture"))
+                XCTAssertTrue(RedmineRunPresentation.guidance(.publication).contains(ja ? "共有" : "shared"))
+            }
+        }
+    }
+
     func testRestorePlanAndLifecycle() throws {
         var progress = RestoreProgress(site: "tracker", importing: false)
         let id = progress.id

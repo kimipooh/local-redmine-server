@@ -157,7 +157,7 @@ struct DashboardView: View {
                 HSplitView {
                     siteList(configuration.sites).frame(minWidth: 300, idealWidth: 355)
                     if let site = model.selectedSite {
-                        RedminePanel(site: site, model: model).id(site.id)
+                        RedminePanel(site: site, model: model).id(site.redmineCreationID)
                             .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         Text(Localization.selectSite).foregroundStyle(.secondary)
@@ -508,7 +508,13 @@ struct DashboardView: View {
                         Text(site.name).font(.headline)
                         Spacer()
                         if site.kind == .redmine {
-                            if let backup = model.redmineBackupTimes[site.id], backup.hasCurrentFailure {
+                            if let stage = model.periodicFailure(site) {
+                                let warning = appText("redmine.run.warning") + " " + RedmineRunPresentation.guidance(stage)
+                                Label(appText("redmine.periodic-kind.periodic"), systemImage: "exclamationmark.triangle.fill")
+                                    .font(.callout).foregroundStyle(.orange)
+                                    .help(warning).accessibilityLabel(warning)
+                            } else if let backup = model.redmineBackupTimes[site.id],
+                                      backup.creationID == site.redmineCreationID, backup.hasCurrentFailure {
                                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                                     .help(backup.failure ?? "").accessibilityLabel(backup.failure ?? "")
                             }
@@ -540,7 +546,7 @@ struct DashboardView: View {
 
     @ViewBuilder
     private func siteDetail(_ site: DashboardSite) -> some View {
-        if site.kind == .redmine { RedminePanel(site: site, model: model).id(site.id) }
+        if site.kind == .redmine { RedminePanel(site: site, model: model).id(site.redmineCreationID) }
         else { detail(site) }
     }
 

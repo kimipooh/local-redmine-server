@@ -442,6 +442,7 @@ struct RedmineGenerationStore {
     }
 
     func publish(_ record: RedmineGenerationReceipt, sharedIdentity: FolderIdentity? = nil,
+                 run: RedmineRunRecorder? = nil,
                  cancelled: @escaping () -> Bool = { false }) throws {
         let id = record.generation.id
         try record.generation.verify(context, id: id)
@@ -479,7 +480,8 @@ struct RedmineGenerationStore {
         try checkSharedDirectories(create: false)
         guard !cancelled(), try FolderIdentity(shared) == folderIdentity else { throw CreationMismatch() }
         try requireUnprunedSharedArchive(id)
-        if entryIsMissing(receipt) {
+        let rechecked = !entryIsMissing(receipt)
+        if !rechecked {
             guard try redmineBackupJSON(RedmineGenerationReceipt.self, from: metadataUpload) == record else {
                 throw CreationMismatch()
             }
@@ -496,6 +498,7 @@ struct RedmineGenerationStore {
         guard sharedRecord.generation == record.generation, sharedRecord.archive == record.archive,
               sharedRecord.publishedAt == record.publishedAt else { throw CreationMismatch() }
         try record.archive.verify(final)
+        run?.confirmed(id, rechecked: rechecked)
         cleanStaleUploads(id)
         if entryIsMissing(metadata(receipts, id)) {
             var published = record

@@ -114,6 +114,9 @@ package struct RedmineBackupDeadline: Sendable {
         return max(earliest, successAt?.addingTimeInterval(interval) ?? earliest, deferredUntil ?? .distantPast)
     }
 
+    package var retry: Int { failures % 4 }
+    package func deferred(at now: Date) -> Bool { (deferredUntil ?? .distantPast) > now }
+
     package mutating func recordFailure(at date: Date) {
         if failures == 4 { failures = 0 }
         failures += 1

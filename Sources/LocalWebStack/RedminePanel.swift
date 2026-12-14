@@ -184,6 +184,7 @@ struct RedminePanel: View {
                 }
                 if let trial = status?.trial ?? site.redmineTrial {
                     trialDetails(trial)
+                    LabeledContent(appText("redmine.periodic-next"), value: RedmineNextBackup.waiting(.trial).label)
                     RedmineServiceControls(site: site, model: model)
                     Button(appText("redmine.trial.remove"), role: .destructive) { removingTrial = true }
                         .disabled(model.busy)
@@ -646,6 +647,49 @@ struct RedminePanel: View {
     }
 
     @ViewBuilder
+    private func backupResults(_ activity: RedmineBackupActivity, status: RedmineStatus) -> some View {
+        let history = activity.history
+        LabeledContent(appText("redmine.run.last"), value: RedmineRunPresentation.date(activity.lastAttempt))
+        LabeledContent(appText("redmine.last-save"), value: RedmineRunPresentation.date(activity.lastLocal))
+        LabeledContent(appText("redmine.last-publish"), value: RedmineRunPresentation.date(activity.lastPublished))
+        Text(appText("redmine.run.scope")).font(.callout).foregroundStyle(.secondary)
+        if activity.lastLocal == nil, let created = status.lastLocalSaveAt {
+            LabeledContent(appText("redmine.run.created"), value: date(created))
+        }
+        if activity.lastPublished == nil, let first = status.lastPublishedAt {
+            LabeledContent(appText("redmine.run.first"), value: date(first))
+        }
+        LabeledContent(appText("redmine.periodic-next"), value: activity.next.label)
+        LabeledContent(appText("redmine.pending"), value: String(activity.pendingCount))
+        if activity.pendingCount > 0 {
+            Text(appText("redmine.run.pending", site.id)).font(.callout).textSelection(.enabled)
+        }
+        if let stage = history?.periodicFailure ?? model.periodicFailure(site) {
+            Label(appText(history?.periodicExhausted == true ? "redmine.run.exhausted" : "redmine.run.warning"),
+                  systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            Text(RedmineRunPresentation.guidance(stage)).font(.callout)
+        }
+        if let history {
+            DisclosureGroup(appText("redmine.run.history")) {
+                if history.runs.isEmpty { Text(appText("redmine.none-yet")) }
+                ForEach(history.runs) { run in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(RedmineRunPresentation.heading(run)).bold()
+                        let mac = run.generationID.flatMap { status.backupSourceMacs?[$0] }
+                        Text(RedmineRunPresentation.detail(run, mac: mac)).foregroundStyle(.secondary)
+                        if let cause = run.cause, cause != .other { Text(appText("redmine.run.cause." + cause.rawValue)) }
+                        if let stage = run.failureStage { Text(RedmineRunPresentation.guidance(stage)) }
+                    }
+                    .font(.callout).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
+                }
+            }
+        } else {
+            Label(appText("redmine.run.corrupt"), systemImage: "exclamationmark.triangle")
+        }
+    }
+
+    @ViewBuilder
     private func generations(_ status: RedmineStatus) -> some View {
         let actions = availability(status)
         let service = model.redmineServiceState(site)
@@ -653,12 +697,10 @@ struct RedminePanel: View {
         Divider()
         Text(appText("redmine.generations")).font(.headline)
         if model.stack.redmineOnly { backupKeepSetting }
-        LabeledContent(appText("redmine.last-save"), value: date(status.lastLocalSaveAt))
-        LabeledContent(appText("redmine.last-publish"), value: date(status.lastPublishedAt))
-        let backup = model.redmineBackupTimes[site.id]
+        let activity = model.backupActivity(site, status: status)
+        let backup = activity.times
+        backupResults(activity, status: status)
         LabeledContent(appText("redmine.last-success"), value: date(backup?.success ?? status.saveStatus?.lastSuccessAt))
-        LabeledContent(appText("redmine.periodic-next"), value: stopped ? appText("redmine.periodic-stopped")
-            : model.redmineSchedule.enabled ? date(backup?.next) : appText("redmine.periodic-disabled"))
         if stopped, status.saveStatus?.mayHaveUnsavedChangesAtStop == true {
             Label(appText("redmine.stop-unsaved"), systemImage: "exclamationmark.triangle").font(.callout)
         }

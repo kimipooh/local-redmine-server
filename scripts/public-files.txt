@@ -50,6 +50,7 @@ Sources/LocalWebCore/RedmineImportSQL.swift
 Sources/LocalWebCore/RedmineInstall.swift
 Sources/LocalWebCore/RedmineLANNetwork.swift
 Sources/LocalWebCore/RedmineRestore.swift
+Sources/LocalWebCore/RedmineRunHistory.swift
 Sources/LocalWebCore/RedmineSaveState.swift
 Sources/LocalWebCore/RedmineScope.swift
 Sources/LocalWebCore/RedmineServices.swift

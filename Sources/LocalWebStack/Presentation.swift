@@ -256,6 +256,85 @@ enum SitePresentation {
     }
 }
 
+struct RedmineBackupActivity {
+    let history: RedmineRunHistory?
+    let pendingCount: Int
+    let next: RedmineNextBackup
+    let times: DashboardModel.RedmineBackupTimes?
+
+    var lastAttempt: Date? { history?.lastAttemptAt }
+    var lastLocal: Date? { history?.lastLocalAt }
+    var lastPublished: Date? { history?.lastPublishedAt }
+}
+
+enum RedmineNextBackup: Equatable {
+    enum Reason: String, CaseIterable {
+        case stopped, database, trial, disabled, grace, busy, retry, scheduleError, stateError, future, unavailable
+    }
+    case scheduled(Date)
+    case waiting(Reason, Date? = nil)
+
+    static func resolve(service: RedmineServicePresentation, trial: Bool = false, enabled: Bool = true,
+                        invalidSchedule: Bool = false, invalidState: Bool = false, future: Bool = false,
+                        grace: Bool = false, busy: Bool = false, retry: Bool = false, next: Date? = nil) -> Self {
+        if trial { return .waiting(.trial) }
+        if invalidSchedule { return .waiting(.scheduleError) }
+        if !enabled { return .waiting(.disabled) }
+        if invalidState { return .waiting(.stateError) }
+        if future { return .waiting(.future, next) }
+        switch service {
+        case .databaseOnly: return .waiting(.database)
+        case .stopped, .startupFailed: return .waiting(.stopped)
+        case .running: break
+        case .starting, .stopping, .scopePending: return .waiting(.busy)
+        default: return .waiting(.unavailable)
+        }
+        if busy { return .waiting(.busy) }
+        if grace { return .waiting(.grace, next) }
+        if retry { return .waiting(.retry, next) }
+        return next.map(Self.scheduled) ?? .waiting(.unavailable)
+    }
+
+    var label: String {
+        switch self {
+        case .scheduled(let date): return AppLocalization.date(date)
+        case .waiting(let reason, let date):
+            let message = appText("redmine.run.next." + reason.rawValue)
+            return [message, date.map(AppLocalization.date)].compactMap { $0 }.joined(separator: " · ")
+        }
+    }
+}
+
+enum RedmineRunPresentation {
+    static func date(_ date: Date?) -> String {
+        date?.formatted(.dateTime.year().month().day().hour().minute().second().locale(AppLocalization.locale))
+            ?? appText("redmine.none-yet")
+    }
+
+    static func guidance(_ stage: RedmineRun.Stage) -> String {
+        appText("redmine.run.stage." + stage.rawValue)
+    }
+
+    static func heading(_ run: RedmineRun) -> String {
+        let trigger = appText("redmine.periodic-kind." + run.trigger.rawValue)
+        let duration = appText("redmine.run.seconds", run.duration.formatted(
+            .number.precision(.fractionLength(1)).locale(AppLocalization.locale)))
+        let retry = run.retry > 0 ? appText("redmine.run.retry", String(run.retry)) : nil
+        return [trigger, retry, date(run.startedAt), duration, appText("redmine.run.result." + run.result.rawValue)]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+
+    static func detail(_ run: RedmineRun, mac: String?) -> String {
+        let id = run.generationID.map { String($0.uuidString.prefix(8)) } ?? "—"
+        let bytes = run.bytes.map { ByteCountFormatter.string(fromByteCount: Int64(clamping: $0), countStyle: .file) }
+        let kind = run.reused.map { appText($0 ? "redmine.run.reused" : "redmine.run.new") }
+        let source = mac.map(restoreDisplayText) ?? appText("redmine.periodic-kind.unknown")
+        let check = run.rechecked == true ? appText("redmine.run.rechecked") : nil
+        return [id, appText("redmine.run.mac", source), bytes ?? "—", kind ?? "—", check]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
 enum RedmineServicePresentation {
     case checking, unavailable, installRequired, installing, installFailed, starting, stopping
     case running, unresponsive, startupFailed, stopped, recoveryRequired, databaseOnly, stopFailed, scopePending

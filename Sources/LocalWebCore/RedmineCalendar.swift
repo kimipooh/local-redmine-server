@@ -155,11 +155,14 @@ struct RedmineCalendarState: Codable, Equatable, Sendable {
             }
         }
         if let successStarted, successStarted >= latest.date {
+            decision.equivalent = RedmineCalendarTicket(revision: current, occurrence: latest,
+                                                         lowerBound: lowerBound, attempt: attempt)
             processedThrough = latest.day
             phase = .idle
             return decision
         }
         guard full else { return decision }
+        decision.retrying = attempt > 1 && earliest > now
         if elapsed < 60 { earliest = max(earliest, now + (60 - elapsed)) }
         decision.next = min(earliest, decision.next ?? .distantFuture)
         if earliest <= now {
@@ -197,6 +200,8 @@ struct RedmineCalendarState: Codable, Equatable, Sendable {
 }
 
 package struct RedmineCalendarDecision: Sendable {
+    var equivalent: RedmineCalendarTicket?
+    package var retrying = false
     package var ticket: RedmineCalendarTicket?
     package var next: Date?
     package var futureWarning = false
@@ -207,6 +212,8 @@ package struct RedminePeriodicSnapshot: Sendable {
     package var sites: [String: RedmineSaveStatus] = [:]
     package var decisions: [String: RedmineCalendarDecision] = [:]
     package var warnings: [String: String] = [:]
+    package var invalidStates: Set<UUID> = []
+    package var futureStates: Set<UUID> = []
     package var lockBusy = false
 }
 
@@ -242,7 +249,12 @@ extension LocalStack {
                         let decision = state.evaluate(schedule, now: now, zone: clock.zone(),
                             elapsed: clock.elapsed() - started, full: full, successStarted: status.lastSuccessStartedAt)
                         if previous != state { try state.write(context) }
+                        if let ticket = decision.equivalent {
+                            RedmineRunRecorder(context, trigger: .periodic, clock: clock, ticket: ticket)
+                                .checkpoint(.skippedEquivalent)
+                        }
                         if decision.futureWarning {
+                            snapshot.futureStates.insert(context.creationId)
                             snapshot.warnings[site.id] = coreText("redmine.calendar-future", state.processedThrough)
                         }
                         if full {
@@ -250,6 +262,7 @@ extension LocalStack {
                             snapshot.decisions[site.id] = decision
                         }
                     } catch {
+                        snapshot.invalidStates.insert(context.creationId)
                         snapshot.warnings[site.id] = coreText("redmine.calendar-state-error", redacted(error.localizedDescription))
                     }
                 }

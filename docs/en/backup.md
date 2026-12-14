@@ -31,6 +31,14 @@ localredmine backup schedule set --at 02:00 --days mon,tue,wed,thu,fri
 
 Use `localredmine backup schedule show` to check the schedule. To return to an interval, run `localredmine backup schedule set --interval-seconds 86400`. Version 1.1.0 reads a time-of-day schedule as a 24-hour interval and preserves the enabled setting.
 
+### Check backup results
+
+In **Save and restore**, check the last attempt, last successful local save and last successful publication separately. Reusing a verified generation counts as a local save. Publication confirms that the shared folder contains a verified copy. Cloud sync to another Mac may still be in progress. A failed step leaves its previous success time intact. Earlier versions have no attempt time.
+
+The next backup shows a date or explains why the site is excluded or waiting. A warning in the site list flags a failed or interrupted periodic backup, even after a restart. Select the site and check the failed step in **Save and restore**. If generations are unpublished, check shared folder access and free space, then click **Publish** or run `localredmine redmine publish --site <id>` on the original Mac. Publishing alone leaves the backup interval unchanged.
+
+Expand **Recent runs on this Mac** for the trigger, start time, duration, result, short generation ID, source Mac, compressed size and whether the generation was new or reused. A missing source name appears as Unknown. Each site keeps up to 50 entries (128 KiB) locally. Removing old entries leaves saved generations, last success times and scheduling state intact. The app preserves a damaged history file before starting a new one.
+
 ## Keep generations and open the destination
 
 **Open Backup Folder** opens `redmine-backups/<site ID>/` in Finder. Publication means the app has written the generation to the Data Folder. A pending local save is still on this Mac. **Change…** under **Periodic Backups** selects the Data Folder for registrations and backups together. This setting applies to all sites and does not move existing backups. The app refuses to switch while the old folder exists or local site workspaces remain. To use a different Data Folder, choose a separate Local Environment Folder in Settings and reopen the app.
