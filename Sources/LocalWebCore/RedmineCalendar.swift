@@ -50,6 +50,10 @@ package struct RedmineCalendarRule: Equatable, Sendable {
 
     package func nextLabel(after now: Date, zone: TimeZone, language: String) -> String? {
         guard let date = next(after: now, zone: zone) else { return nil }
+        return Self.label(for: date, zone: zone, language: language)
+    }
+
+    package static func label(for date: Date, zone: TimeZone, language: String) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: language)
         formatter.calendar = Self.localCalendar(zone)

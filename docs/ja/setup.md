@@ -4,10 +4,10 @@
 
 ## 入手と初回起動
 
-GitHub リポジトリの「Releases」から `LocalRedmineServer-1.1.0-macos-arm64.zip` と `LocalRedmineServer-1.1.0-macos-arm64.zip.sha256` を入手します。ターミナルでダウンロード先に移動し、次を実行します。
+1.2.0 の公開後、GitHub リポジトリの「Releases」から `LocalRedmineServer-1.2.0-macos-arm64.zip` と `LocalRedmineServer-1.2.0-macos-arm64.zip.sha256` を入手します。ターミナルでダウンロード先に移動し、次を実行します。
 
 ```sh
-shasum -a 256 -c LocalRedmineServer-1.1.0-macos-arm64.zip.sha256
+shasum -a 256 -c LocalRedmineServer-1.2.0-macos-arm64.zip.sha256
 ```
 
 `OK` を確認して ZIP を展開し、**Local Redmine Server.app** を「アプリケーション」に移します。アプリは ad-hoc 署名で、Apple の公証を受けていません。macOS が起動を止めた場合は、入手元とチェックサムを確認します。一度アプリを開こうとしたあと、「システム設定」→「プライバシーとセキュリティ」で「このまま開く」が表示されていれば選びます。[Apple の手順](https://support.apple.com/ja-jp/102445)
@@ -54,7 +54,7 @@ brew install httpd mariadb@11.8 ruby
 
 ### Redmine の更新を確認する
 
-導入済みのサイトを選び、詳細の「更新を確認」をクリックするか、サイト ID を指定して `localredmine redmine check-updates --site tracker` を実行します。導入済みの版と、同じ系列（メジャー・マイナー番号が同じ）で利用できる最新パッチ版を表示します。候補がなければ、その系列に更新がないことを表示します。候補の SHA-256 は公式一覧と版ごとの SHA-256 ファイルで照合します。確認時に取得するのは公式のリリース情報だけで、サイトは変更しません。プレリリースは対象外です。1.1.0 の対応系列は 7.0 です。未検証の新しい系列は別に表示し、このアプリからは導入できません。
+導入済みのサイトを選び、詳細の「更新を確認」をクリックするか、サイト ID を指定して `localredmine redmine check-updates --site tracker` を実行します。導入済みの版と、同じ系列（メジャー・マイナー番号が同じ）で利用できる最新パッチ版を表示します。候補がなければ、その系列に更新がないことを表示します。候補の SHA-256 は公式一覧と版ごとの SHA-256 ファイルで照合します。確認時に取得するのは公式のリリース情報だけで、サイトは変更しません。プレリリースは対象外です。1.2.0 の対応系列は 7.0 です。未検証の新しい系列は別に表示し、このアプリからは導入できません。
 
 ![Sample Tracker のサイト詳細にある「更新を確認」と Redmine 7.0 系列に更新がないことを示す結果](../screenshots/update-check-ja.png)
 
@@ -64,7 +64,7 @@ brew install httpd mariadb@11.8 ruby
 
 ### 常時運転する
 
-GUI を閉じても、稼働中の Redmine は動き続けます。終了時には稼働中のサイトを別途バックアップします。定期バックアップには GUI の起動が必要です。
+ウィンドウを閉じるか GUI アプリを終了すると、稼働中の通常サイトを別途保存し、定期バックアップは止まります。サイトは監視プロセス（supervisor）の下で動き続けることがあります。[定期保存](backup.md#定期バックアップの予定)には、GUI アプリと通常サイトの両方を稼働させてください。
 
 停止中のサイトで LaunchAgent を登録すると、ログインセッションで運転できます。GUI を終了しても稼働し、ログアウトすると停止します。ログアウト後も運転するには LaunchDaemon の plist を書き出し、アプリが案内する管理者用コマンドに従います。
 
@@ -89,6 +89,15 @@ localredmine --help
 localredmine redmine status --site tracker --json
 localredmine redmine check-updates --site tracker
 localredmine redmine logs --site tracker
+```
+
+[定期保存の例](backup.md#定期バックアップの予定)と同じ設定を CLI から変更できます。時刻指定と間隔はどちらか一方を指定します。`--site` は保持世代数の確認・変更専用です。
+
+```text
+localredmine backup schedule show [--site <id>]
+localredmine backup schedule set [--enabled true|false] [--interval-seconds <seconds> | --at HH:mm [--days daily|mon,tue,...]] [--keep <count>]
+localredmine backup schedule set --site <id> --keep <count>
+localredmine redmine publish --site <id> [--generation <uuid>]
 ```
 
 [保存世代の整合性検査](backup.md)には `localredmine redmine verify-generation --site <id> --generation <uuid> --source pending|retained|shared|legacy [--json]` を使います。場所は 1 つ選びます。JSON には `code`、`stage`、`site`、`generation`、`source`、`checked`、`unchecked`、`warnings` が入ります。

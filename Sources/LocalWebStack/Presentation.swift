@@ -297,7 +297,8 @@ enum RedmineNextBackup: Equatable {
 
     var label: String {
         switch self {
-        case .scheduled(let date): return AppLocalization.date(date)
+        case .scheduled(let date):
+            return RedmineCalendarRule.label(for: date, zone: .current, language: Localization.language)
         case .waiting(let reason, let date):
             let message = appText("redmine.run.next." + reason.rawValue)
             return [message, date.map(AppLocalization.date)].compactMap { $0 }.joined(separator: " · ")

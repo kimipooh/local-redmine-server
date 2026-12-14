@@ -20,11 +20,13 @@ Redmine はプロジェクトやチケットを管理する Web サイトです�
 
 ## アプリと 2 つのフォルダ
 
-![アプリ本体、この Mac の稼働ファイル、データ保存フォルダの保存世代](../../Sources/LocalWebStack/Resources/ja.lproj/diagram-data-and-backup.svg)
+![この Mac の稼働ファイル・実行履歴・予定の状態と、データ保存フォルダの世代](../../Sources/LocalWebStack/Resources/ja.lproj/diagram-data-and-backup.svg)
 
 - **アプリ本体**には管理ツールとヘルプが入っています。アプリを入れ替えても、サイトのデータは次の 2 つのフォルダに残ります。
 - **ローカル環境フォルダ**は、この Mac でサイトを動かす場所です。`redmine/<サイト ID>/` に Redmine 本体、Ruby のライブラリ（gem）、稼働中の MariaDB のファイル、添付、設定、サービス用の秘密情報、ログが入ります。既定は `~/Documents/LocalRedmine` です。共有や同期はしないでください。「書類」を同期している場合は、サイト作成前に「設定」→「ローカル環境フォルダを選択…」で同期対象外の場所を選んでアプリを開き直します。
 - **データ保存フォルダ**は自分で選びます。サイトの登録情報（`sites.json`）と、ある時点のサイトを保存したバックアップ（**世代**）が入ります。登録情報があれば、この Mac にまだ復元していないサイトも一覧に表示されます。
+
+定期保存の設定はローカル環境フォルダの `config/redmine-backup-schedule.json` にあります。`redmine/<サイト ID>/state/` に実行履歴（`backup-runs.json`）と、時刻指定で処理済みの予定や再試行の状態（`backup-calendar.json`）が残ります。これらは世代に含まれず、別の Mac には引き継がれません。
 
 世代には DB の書き出し（ダンプ）、添付、対象の設定（`sudo_mode` と `common_mark_enable_hardbreaks`）、Redmine の版や照合用の値、件数などの管理情報が入ります。ファイルを手にした人がすべてのチケットや添付を読める可能性があります。サイトと同様にアクセスを制限してください。
 

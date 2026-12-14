@@ -20,6 +20,13 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s Tests/ReleaseScriptsTe
 
 Swift service tests use local sockets and need a short temporary path. The Python suite inspects release binaries and must use the release build’s root. With a writable output directory in `LOCALREDMINE_SCREENSHOTS_DIR`, the Swift screenshot tests render both GUI languages and help, including the dark appearance of help.
 
+To regenerate the English and Japanese backup screenshots, run the following test. It renders the schedule, run history with an unpublished generation, a passing integrity report, the dashboard and a mock 7.0.999 trial result using synthetic data. Review the images and copy only the intended PNGs into `docs/screenshots/`.
+
+```sh
+export LOCALREDMINE_SCREENSHOTS_DIR="$(mktemp -d /tmp/lrs-shots.XXXXXXXX)"
+scripts/swiftpm.sh test --no-parallel --filter DashboardScreenshotsTests.testRenderBackupScreenshots
+```
+
 For GUI integration tests, use a disposable app, an empty Data Folder, and a short path for the Local Environment Folder. Launch with `open -n --env LOCALREDMINE_HOME=<runtime> --env LOCALREDMINE_PREFERENCES_FILE=<preferences> <app>`. Use unused ports. See [CLI and folders](setup.md#cli) and `scripts/verify-redmine.sh` for Redmine integration tests. Use the official Redmine archive and gems, or pass `--archive` and `--gem-cache` with compatible local inputs where supported.
 
 ### Verify a Redmine update trial
@@ -43,7 +50,7 @@ For screenshots, launch a disposable debug app with `LOCALREDMINE_SCREENSHOT_REL
 
 ```sh
 scripts/package-app.sh --channel stable
-scripts/verify-app-zip.sh "$LOCALREDMINE_BUILD_ROOT/dist/LocalRedmineServer-1.1.0-macos-arm64.zip"
+scripts/verify-app-zip.sh "$LOCALREDMINE_BUILD_ROOT/dist/LocalRedmineServer-1.2.0-macos-arm64.zip"
 ```
 
 The stable package is ad-hoc signed. The verifier extracts it and checks app identity, versions, arm64 executables, icon, license, signature integrity, and the English and Japanese resources. The verified ZIP stays in the build root’s `dist/`. Use `--output-dir` only within `dist/`. This changes only the build copy.
@@ -51,7 +58,7 @@ The stable package is ad-hoc signed. The verifier extracts it and checks app ide
 The packager also places the ZIP and its `<zip>.sha256` file in the repository according to the release metadata. Run `shasum -a 256 -c <zip>.sha256` in the destination directory, substituting the ZIP filename for `<zip>`.
 
 - **Stable** — keep official artifacts directly in `releases/`. To change the build number without changing the version or ZIP name, pass `--build-revision N` and set `LOCALREDMINE_BUILD_REVISION=N` when running the verifier separately.
-- **Verify** — use `--channel verify --verify-number N`. These artifacts go in `releases/tests/`. Never mix the two channels or attach verify artifacts to a GitHub Release.
+- **Verify** — use `--channel verify --verify-number N`. These artifacts go in `releases/tests/`. Never mix the two channels or attach verify artifacts to a GitHub Release. For 1.2.0, `--verify-number 1` produces build `5.2.1` in `LocalRedmineServer-1.2.0-macos-arm64-test-5.2.1.zip`.
 
 Packaging stops if the destination ZIP or checksum already exists. Never delete earlier artifacts without the maintainer’s instruction. When replacing an official build, move the previous ZIP and checksum together to `releases/superseded/<version>-<first 8 hex of SHA-256>/` using the previous ZIP’s digest, as for 1.0.0.
 

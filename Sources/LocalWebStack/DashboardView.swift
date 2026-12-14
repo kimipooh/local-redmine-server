@@ -967,7 +967,7 @@ private extension Locale {
     }
 }
 
-private struct SettingsView: View {
+struct SettingsView: View {
     @ObservedObject var model: DashboardModel
     let chooseSharedRoot: () -> Void
     let focusDatabaseAdmin: Bool
@@ -1026,7 +1026,7 @@ private struct SettingsView: View {
 
     @State private var confirmPruning = false
 
-    private var periodicBackupSettings: some View {
+    var periodicBackupSettings: some View {
         let schedule = model.redmineSchedule
         return VStack(alignment: .leading, spacing: 8) {
             Text(appText("redmine.periodic-title")).font(.headline)

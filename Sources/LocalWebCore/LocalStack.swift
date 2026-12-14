@@ -3,7 +3,7 @@ import Darwin
 import OSLog
 
 public struct LocalStack: Sendable {
-    public static let version = "1.1.0"
+    public static let version = "1.2.0"
     public let redmineOnly: Bool
     let layout: Layout
     let pageMonitor = PageResponseMonitor()

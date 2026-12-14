@@ -4,11 +4,11 @@ English · [日本語](CHANGELOG.ja.md)
 
 ## 1.2.0 - Unreleased
 
-- Schedule periodic backups at a fixed local time daily (`--at 02:00`) or on selected days such as weekdays (`--at 02:00 --days mon,tue,wed,thu,fri`). A 24-hour interval still counts from the last success. Version 1.1.0 treats a time-of-day schedule as a 24-hour interval.
+- Schedule periodic backups at a fixed local time every day or on selected days. A 24-hour interval still counts from the last success. Version 1.1.0 treats a time-of-day schedule as a 24-hour interval.
 - While the GUI app and a regular site are running, time-of-day backups catch up only the latest missed time. Failed backups retry up to three times at five-minute intervals. The retry count survives a restart.
-- Save and restore shows the last attempt, local save and verified publication separately, plus the next scheduled backup or why it is waiting. A warning in the site list points to a failed periodic backup and recovery steps.
+- **Save and restore** shows recent runs on this Mac, the last attempt, the last successful local save and publication, unpublished generations and the date, weekday and time of the next backup or the reason for waiting. The site list flags failed or interrupted periodic backups.
 - Check one generation at a specific location with **Check Integrity** in **Save and restore** or `redmine verify-generation` in the CLI. You can check copies missing from the restore list without changing the site.
-- An overdue backup could trigger HTTP 503 just after startup. Both periodic schedules now wait one minute after the app detects a fully running site. Capturing data can still briefly interrupt web access, including during a manual backup.
+- To reduce HTTP 503 errors at startup, both periodic schedules now wait 60 seconds after the app detects a fully running site. Capturing data can still briefly interrupt web access, including during a manual backup.
 - Site ID suggestions for saved generations and Hyper-V folders now load in the background. Changing the selection discards earlier suggestions and errors, and typing an ID preserves it.
 
 ## 1.1.0 - 2026-12-13

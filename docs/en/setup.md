@@ -4,10 +4,10 @@
 
 ## Download and open
 
-Download `LocalRedmineServer-1.1.0-macos-arm64.zip` and `LocalRedmineServer-1.1.0-macos-arm64.zip.sha256` from **Releases** in the GitHub repository. Open Terminal in the download folder and run:
+Once 1.2.0 is released, download `LocalRedmineServer-1.2.0-macos-arm64.zip` and `LocalRedmineServer-1.2.0-macos-arm64.zip.sha256` from **Releases** in the GitHub repository. Open Terminal in the download folder and run:
 
 ```sh
-shasum -a 256 -c LocalRedmineServer-1.1.0-macos-arm64.zip.sha256
+shasum -a 256 -c LocalRedmineServer-1.2.0-macos-arm64.zip.sha256
 ```
 
 After the check reports `OK`, extract the ZIP and move **Local Redmine Server.app** to Applications. The app is ad-hoc signed and has no Apple notarization. If macOS blocks the first launch, confirm the source and checksum. Then try opening the app once and use **System Settings → Privacy & Security → Open Anyway** when available. [Apple’s instructions](https://support.apple.com/en-us/102445)
@@ -54,7 +54,7 @@ The **Local Environment Folder** holds this Mac’s live databases, logs, socket
 
 ### Check for Redmine updates
 
-Select an installed site and click **Check for Updates** in its details or run `localredmine redmine check-updates --site tracker` with your site ID. The result shows the installed version and the newest available patch in the same major.minor series, or reports that the series has no update. The check verifies a candidate against the official release list and its SHA-256 file. It only fetches metadata and leaves the site as it was. Prereleases are ignored. Version 1.1.0 supports the 7.0 series. Newer, unverified series are listed separately and are unavailable through the app.
+Select an installed site and click **Check for Updates** in its details or run `localredmine redmine check-updates --site tracker` with your site ID. The result shows the installed version and the newest available patch in the same major.minor series, or reports that the series has no update. The check verifies a candidate against the official release list and its SHA-256 file. It only fetches metadata and leaves the site as it was. Prereleases are ignored. Version 1.2.0 supports the 7.0 series. Newer, unverified series are listed separately and are unavailable through the app.
 
 ![Sample Tracker site details with Check for Updates and no newer Redmine 7.0 patch](../screenshots/update-check-en.png)
 
@@ -64,7 +64,7 @@ To try an upgrade across series, such as 7.0 to 7.1 or 8.0, make a copy of the s
 
 ### Keep a site running
 
-Running sites keep serving requests after you close the GUI. Closing the GUI triggers a separate backup of running sites. Periodic backups run only while the GUI is open.
+Closing the window or quitting the GUI triggers a separate backup of running regular sites and stops periodic backups. The supervisor can keep serving the site. For [periodic backups](backup.md#schedule-periodic-backups), keep both the GUI and the regular site running.
 
 While stopped, a site can register a LaunchAgent for your login session. It can keep running after quitting the GUI and stops at logout. For operation after logout, export a LaunchDaemon plist and follow the administrator commands shown by the app.
 
@@ -89,6 +89,15 @@ localredmine --help
 localredmine redmine status --site tracker --json
 localredmine redmine check-updates --site tracker
 localredmine redmine logs --site tracker
+```
+
+Use the [schedule examples](backup.md#schedule-periodic-backups) to set a time of day or an interval. Use `--site` only to check or change the number of generations to keep.
+
+```text
+localredmine backup schedule show [--site <id>]
+localredmine backup schedule set [--enabled true|false] [--interval-seconds <seconds> | --at HH:mm [--days daily|mon,tue,...]] [--keep <count>]
+localredmine backup schedule set --site <id> --keep <count>
+localredmine redmine publish --site <id> [--generation <uuid>]
 ```
 
 To [check a generation](backup.md), use `localredmine redmine verify-generation --site <id> --generation <uuid> --source pending|retained|shared|legacy [--json]`. Choose one source. JSON includes `code`, `stage`, `site`, `generation`, `source`, `checked`, `unchecked` and `warnings`.

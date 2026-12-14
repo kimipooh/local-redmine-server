@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 348" width="100%" lang="en">
   <title>Where your data lives</title>
-  <desc>Replace the app separately. Keep live files on this Mac. A generation in the Data Folder supplies the data for a rebuilt site.</desc>
+  <desc>Replace the app separately. Keep live files on this Mac. A generation in the Data Folder supplies the data for a rebuilt site. Run history and schedule state stay on this Mac.</desc>
   <style>
     text { font: 16px -apple-system, system-ui, sans-serif; fill: #192e43; text-anchor: middle }
     .heading { font-size: 18px; font-weight: 700 }
@@ -23,7 +23,7 @@
   <text x="141" y="118">~/Documents/LocalRedmine</text>
   <text x="141" y="141">Redmine and Ruby gems</text>
   <text x="141" y="163">Live MariaDB data · Attachments</text>
-  <text x="141" y="185">Settings and logs</text>
+  <text x="141" y="185">Logs · Run history · Schedule state</text>
   <text class="heading" x="141" y="209">This Mac only · Never sync</text>
   <text class="heading" x="340" y="135">Back up</text>
   <path d="M276 148H400m-8-6 8 6-8 6"/>

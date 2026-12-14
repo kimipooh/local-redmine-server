@@ -4,7 +4,7 @@ English · [日本語](README.ja.md)
 
 Run Redmine on an Apple silicon Mac for yourself or a small team on the same LAN. Each site has its own Apache, Puma, and MariaDB. The dashboard shows service status and gives you access to logs, LAN settings, backups, and restores.
 
-![Dashboard showing Sample Tracker running and its Redmine services](docs/screenshots/dashboard-en.png)
+![Dashboard showing Sample Tracker running, its latest backup results, the next backup at 02:00 and one unpublished generation](docs/screenshots/dashboard-en.png)
 
 ## How it works
 
@@ -18,7 +18,7 @@ Use macOS 13 or later and Homebrew. Install `httpd` (with `mod_proxy_http`), `ma
 
 ## Install and use
 
-1. Download the 1.1.0 Apple silicon ZIP and its matching SHA-256 file from **Releases** in the GitHub repository. Follow the [setup guide](docs/en/setup.md#download-and-open) to verify the checksum and open the app. The app is ad-hoc signed and has no Apple notarization. Check the source and checksum before opening it.
+1. Once 1.2.0 is released, download the Apple silicon ZIP and its matching SHA-256 file from **Releases** in the GitHub repository. Follow the [setup guide](docs/en/setup.md#download-and-open) to verify the checksum and open the app. The app is ad-hoc signed and has no Apple notarization. Check the source and checksum before opening it.
 2. Click **Choose Data Folder…** and select a dedicated folder. Run **Check Required Software…**. Choose **Add Site… → Create New**, enter an ID and the initial language code and click **Create**. Internet access is required to fetch the latest stable Redmine in the supported 7.0 series.
 3. Click **Start** if stopped, then **Open Site**. Sign in as `admin` on the new site and change the initial password. Closing the app leaves Redmine running. Use **Stop Redmine “&lt;site name&gt;”** to stop it.
 
@@ -26,7 +26,11 @@ In site details, [check for a Redmine patch update](docs/en/setup.md#check-for-r
 
 ## Backup, restore and moving to another Mac
 
-Use **Save and restore → Back Up Now** to save a point in time called a generation. Periodic backups run while the app is open, starting at least one minute after it detects that the site is fully running. Quitting separately backs up running regular sites. Before restoring, use **Check Integrity** to check a generation at a specific location. [Restoring a generation](docs/en/backup.md) replaces local site data with the saved data.
+Use **Save and restore → Back Up Now** to save a point in time called a generation. In 1.2.0 you can also do the following.
+
+- In **Settings → Periodic Backups**, [choose a local time](docs/en/backup.md#schedule-periodic-backups) every day or on selected days, or keep an interval from the last success. Periodic backups require the GUI to stay open and wait one minute after the app detects a fully running regular site. Quitting separately backs up running regular sites.
+- In **Save and restore**, [review recent runs on this Mac](docs/en/backup.md#check-backup-results), compare local saves with publication to the shared folder and check the next backup.
+- Use [Check Integrity](docs/en/backup.md#check-a-copy-before-restoring) to check one generation at a specific location. [Restoring a generation](docs/en/backup.md#restore-on-the-same-mac) is a separate action that replaces local site data.
 
 To [move to another Mac](docs/en/another-mac.md), stop the source site and end database administration. Once Apache and Puma have stopped, choose **Save to the Shared Folder**. Wait for the whole Data Folder to finish copying or syncing before restoring. After handoff, use the site only on the destination Mac. Never sync the Local Environment Folder containing the live database.
 

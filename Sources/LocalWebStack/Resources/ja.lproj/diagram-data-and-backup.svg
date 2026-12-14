@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 348" width="100%" lang="ja">
   <title>データの保存場所</title>
-  <desc>アプリは交換可能です。稼働データは Mac 内に置き、データ保存フォルダの世代からサイトを復元します。</desc>
+  <desc>アプリは交換可能です。稼働データは Mac 内に置き、データ保存フォルダの世代からサイトを復元します。実行履歴と予定の処理状態もこの Mac に残ります。</desc>
   <style>
     text { font: 16px -apple-system, system-ui, sans-serif; fill: #192e43; text-anchor: middle }
     .heading { font-size: 18px; font-weight: 700 }
@@ -23,7 +23,7 @@
   <text x="141" y="118">~/Documents/LocalRedmine</text>
   <text x="141" y="141">Redmine と Ruby の gem</text>
   <text x="141" y="163">稼働中の MariaDB データ・添付</text>
-  <text x="141" y="185">設定・ログ</text>
+  <text x="141" y="185">設定・ログ・実行履歴・予定の状態</text>
   <text class="heading" x="141" y="209">この Mac 専用・同期しない</text>
   <text class="heading" x="340" y="135">バックアップ</text>
   <path d="M276 148H400m-8-6 8 6-8 6"/>

@@ -174,8 +174,12 @@ docs/screenshots/first-launch-en.png
 docs/screenshots/first-launch-ja.png
 docs/screenshots/import-en.png
 docs/screenshots/import-ja.png
+docs/screenshots/integrity-en.png
+docs/screenshots/integrity-ja.png
 docs/screenshots/lan-en.png
 docs/screenshots/lan-ja.png
+docs/screenshots/schedule-en.png
+docs/screenshots/schedule-ja.png
 docs/screenshots/trial-backup-en.png
 docs/screenshots/trial-backup-ja.png
 docs/screenshots/trial-result-en.png

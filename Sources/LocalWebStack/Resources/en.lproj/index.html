@@ -11,6 +11,7 @@ h1, h2 { line-height: 1.3; }
 nav { display: flex; flex-wrap: wrap; gap: .35rem 1rem; }
 code { overflow-wrap: anywhere; }
 figure { max-width: 680px; margin: .6rem auto 1rem; }
+#restore figure { max-width: 640px; }
 img { display: block; width: 100%; height: auto; }
 figcaption { text-align: center; margin-top: .35rem; font-size: .93em; }
 pre { overflow: auto; padding: .75rem; background: rgba(128,128,128,.12); }
@@ -39,7 +40,7 @@ h2 { margin-bottom: .4rem; }
 <h2>What is Local Redmine Server?</h2>
 <p>Redmine is a website for tracking projects and issues. Local Redmine Server sets up and manages that website on your Mac. Use the dashboard to run a site and your browser to work on it. Initially only this Mac can connect. You can allow other devices on your local network (LAN).</p>
 <p>The live site stays in the Local Environment Folder. Your chosen Data Folder holds registrations and backups. Once installed, you can work locally offline. Connect to the internet to create sites, check for updates and fetch missing software during restore.</p>
-<p id="quit-behavior">Closing the window quits the app and backs up running regular sites. Redmine keeps running until you <a href="#sites">stop the site</a>.</p>
+<p id="quit-behavior">Closing the window quits the app and backs up running regular sites. Redmine can keep running. Use the <a href="#sites">site controls</a> to stop it.</p>
 </section>
 <section id="start">
 <h2>Getting started</h2>
@@ -73,7 +74,7 @@ h2 { margin-bottom: .4rem; }
 <section id="backup">
 <h2>Data and backups</h2>
 <figure>
-<img src="diagram-data-and-backup.svg" alt="The app, live files on this Mac and saved generations in the Data Folder">
+<img src="diagram-data-and-backup.svg" alt="Live files, run history and schedule state on this Mac and generations in the Data Folder">
 <figcaption>Keep the live site on this Mac. Use the Data Folder to carry backups.</figcaption>
 </figure>
 <ul>
@@ -81,6 +82,7 @@ h2 { margin-bottom: .4rem; }
 <li><strong>Local Environment Folder</strong>. This Mac runs each site from <code>redmine/&lt;site ID&gt;/</code> here. It holds Redmine, Ruby libraries called gems, live MariaDB files, attachments, settings, service secrets and logs. The default is <code>~/Documents/LocalRedmine</code>. Never share or sync this folder. If Documents syncs, choose an unsynced location in <strong>Settings → Choose Local Environment Folder…</strong> and reopen the app before creating a site.</li>
 <li><strong>Data Folder</strong>. The folder you choose holds site registrations in <code>sites.json</code> and saved versions of each site, called <strong>generations</strong>. A registration lets the app list a site even before its data is restored on this Mac.</li>
 </ul>
+<p>The Local Environment Folder holds the schedule in <code>config/redmine-backup-schedule.json</code>. Under <code>redmine/&lt;site ID&gt;/state/</code>, each site keeps its run history in <code>backup-runs.json</code> and tracks processed dates and retries for time-of-day backups in <code>backup-calendar.json</code>. These files stay on this Mac and are excluded from saved generations.</p>
 <p>A generation contains a database dump (an export of the records), attachments, selected settings (<code>sudo_mode</code> and <code>common_mark_enable_hardbreaks</code>) and metadata such as the Redmine version, checksums and record counts. Protect it like the site itself. Anyone with the files may be able to read all issues and attachments.</p>
 <p>The generation excludes the Redmine program, added plugin code, gems, live database directory, logs and service secret files. Restore builds a new MariaDB data directory and generates new service secrets. It prepares the recorded Redmine release and its gems, reusing local copies when possible. Keep any original database cipher key separately.</p>
 <h3>When to back up</h3>
@@ -91,16 +93,19 @@ h2 { margin-bottom: .4rem; }
 </ul>
 <h3>Schedule periodic backups</h3>
 <p>Backup interval counts from the last successful save. New setups start enabled at 24 hours. Choose 30 minutes or 1, 3, 6, 12 or 24 hours. The app also preserves custom CLI intervals such as 73 seconds.</p>
-<p>Time of day uses one local time (HH:mm) on this Mac, every day or on selected weekdays. Settings shows the next date, weekday and time. A daily 02:00 backup stays at 02:00 even if yesterday’s backup ran late. If daylight saving time skips that time, the backup runs at the first valid time afterward. If the time repeats, only the first occurrence counts.</p>
-<p>For both schedules, the app waits one minute after it detects that a regular site is fully running. A backup already due or falling due during that minute runs after the wait. Quitting the app stops periodic backups even if the site keeps running. The app never starts stopped, database-only or test sites for a periodic backup.</p>
+<p>Time of day uses one local time (HH:mm) on this Mac, every day or on one or more selected days. Settings shows the next date, weekday and time. A daily 02:00 backup stays at 02:00 even if yesterday’s backup ran late. If daylight saving time skips that time, the backup runs at the first valid time afterward. If the time repeats, only the first occurrence counts.</p>
+<p>Both schedules require the GUI to be open and a regular site to be fully running. Closing the window or quitting the app stops periodic backups. The supervisor or a LaunchAgent can keep the site running. Sites managed by a LaunchAgent stop at logout.</p>
+<p>After the app detects full operation, it waits 60 seconds before starting any periodic backup, including one already due. Stopped sites, database-only operation and test sites are excluded. During capture, even a manual backup can briefly interrupt web access and cause HTTP 503. Choose a quiet time for backups.</p>
 <p>After sleep or a restart, a time-of-day schedule catches up at most once, for the latest missed time. It skips times before activation, while disabled, before the app first saw the site in this mode or before a restore. A successful backup that began capturing data at or after the scheduled time counts, including a manual or quit backup. Publication must also succeed when configured. A failed backup gets up to three retries five minutes apart. A newer scheduled time takes priority.</p>
-<p>The first command schedules 02:00 daily. The second schedules 02:00 Monday through Friday.</p>
+<p>For weekday backups at 02:00, choose <strong>Time of day</strong>, enter <code>02:00</code>, choose <strong>Selected days</strong>, check Monday through Friday and click <strong>Apply Schedule</strong>.</p>
+<p>In the CLI, use one of these commands. The first schedules daily backups and the second schedules weekdays.</p>
 <pre><code>localredmine backup schedule set --at 02:00
 localredmine backup schedule set --at 02:00 --days mon,tue,wed,thu,fri</code></pre>
-<p>Use <code>localredmine backup schedule show</code> to check the schedule. To return to an interval, run <code>localredmine backup schedule set --interval-seconds 86400</code>. Version 1.1.0 reads a time-of-day schedule as a 24-hour interval and preserves the enabled setting.</p>
+<p>With <code>--at</code>, omitting <code>--days</code> means daily (<code>--days daily</code>). Use <code>--days</code> only with <code>--at</code>. Separate day names (<code>mon</code> through <code>sun</code>) with commas. Add <code>--enabled true</code> if backups were disabled. Run <code>localredmine backup schedule show</code> to check the settings and the next time for an enabled time-of-day schedule.</p>
+<p>To return to a 24-hour interval, run <code>localredmine backup schedule set --interval-seconds 86400</code>. You cannot combine it with <code>--at</code>. Version 1.1.0 reads a time-of-day schedule as a 24-hour interval and preserves the enabled setting.</p>
 <h3>Check backup results</h3>
 <p>In <strong>Save and restore</strong>, check the last attempt, last successful local save and last successful publication separately. Reusing a verified generation counts as a local save. Publication confirms that the shared folder contains a verified copy. Cloud sync to another Mac may still be in progress. A failed step leaves its previous success time intact. Earlier versions have no attempt time.</p>
-<p>The next backup shows a date or explains why the site is excluded or waiting. A warning in the site list flags a failed or interrupted periodic backup, even after a restart. Select the site and check the failed step in <strong>Save and restore</strong>. If generations are unpublished, check shared folder access and free space, then click <strong>Publish</strong> or run <code>localredmine redmine publish --site &lt;id&gt;</code> on the original Mac. Publishing alone leaves the backup interval unchanged.</p>
+<p>The app shows the date, weekday and time of the next backup or explains why the site is excluded or waiting. A warning in the site list flags a failed or interrupted periodic backup, even after a restart. Select the site and check the failed step in <strong>Save and restore</strong>. If generations are unpublished, check shared folder access and free space, then click <strong>Publish</strong> or run <code>localredmine redmine publish --site &lt;id&gt;</code> on the original Mac. Publishing alone leaves the backup interval unchanged.</p>
 <p>Expand <strong>Recent runs on this Mac</strong> for the trigger, start time, duration, result, short generation ID, source Mac, compressed size and whether the generation was new or reused. A missing source name appears as Unknown. Each site keeps up to 50 entries (128 KiB) locally. Removing old entries leaves saved generations, last success times and scheduling state intact. The app preserves a damaged history file before starting a new one.</p>
 <h3>Where generations go</h3>
 <p><strong>Open Backup Folder</strong> opens <code>redmine-backups/&lt;site ID&gt;/</code> in Finder. Publication means the app has written the generation to the Data Folder. A pending local save is still on this Mac. <strong>Change…</strong> under <strong>Periodic Backups</strong> selects the Data Folder for registrations and backups together. This setting applies to all sites and does not move existing backups. The app refuses to switch while the old folder exists or local site workspaces remain. To use a different Data Folder, choose a separate Local Environment Folder in Settings and reopen the app.</p>
@@ -110,12 +115,13 @@ localredmine backup schedule set --at 02:00 --days mon,tue,wed,thu,fri</code></p
 <section id="restore">
 <h2>Restore a generation</h2>
 <figure>
-<img src="diagram-backup-restore.svg" alt="From saving a generation to checking, restoring and opening the site">
+<img src="diagram-backup-restore.svg" alt="Two paths for a saved generation. Check its integrity or restore and open the site.">
 <figcaption>Choose a saved point in time, then check the restored site in your browser.</figcaption>
 </figure>
 <h3>Check integrity</h3>
-<p>Open <strong>Save and restore → Check Integrity</strong>. Match the UUID and location, then click <strong>Check Integrity</strong> on that row. Choose an unpublished local save (pending), a local copy kept after publication (retained), or the current (shared) or older (legacy) Data Folder location. You can check <strong>Needs review</strong> rows here. This screen cannot restore data.</p>
-<p>The app uses temporary space to verify the receipt, sizes, SHA-256, required files, configuration and SQL. You can cancel. The check skips attachment references, row counts and database replay. Passing does not guarantee a successful restore or a valid cipher key. Restore verifies the data again.</p>
+<p>Open <strong>Save and restore → Check Integrity</strong>. Match the UUID and location, then click <strong>Check Integrity</strong> on that row. Choose an unpublished local save (pending), a local copy kept after publication (retained), or the current (shared) or older (legacy) Data Folder location. You can check <strong>Needs review</strong> rows here. The check never switches copies, restores data or publishes a generation.</p>
+<p>For regular v1 generations the app checks the receipt and cleanup marker, sizes and SHA-256, gzip and tar structure, required files, settings and any recorded content digest. It checks SQL syntax and order without executing SQL. Allow temporary space for copying and unpacking. You can cancel. The site and backup history stay unchanged.</p>
+<p>The result lists completed and outstanding checks. Verification skips attachment references, row counts, cipher key validation and database replay. Passing does not guarantee a successful restore or a valid key. Restore verifies the data again. If the copy changed during verification, check whether a save or copy is still running before retrying.</p>
 <h3>Before you confirm</h3>
 <ol>
 <li>Finish editing and back up any changes you want to keep. Restore replaces the selected site’s local database and attachments with the saved versions. Later edits will be absent. The app retains the previous data locally for recovery and disables LAN access on the restored site.</li>
@@ -152,15 +158,16 @@ localredmine backup schedule set --at 02:00 --days mon,tue,wed,thu,fri</code></p
 <h3>On the source Mac</h3>
 <ol>
 <li>Ask everyone to finish editing. Stop the site with <strong>Stop Redmine “&lt;site name&gt;”</strong>. End any database administration session. Wait until both Apache and Puma show as stopped.</li>
-<li>Choose <strong>Save and restore → Save to the Shared Folder</strong>. Buttons and messages use “shared folder” for the Data Folder. Check that the backup was published to the Data Folder. Use <strong>Open Backup Folder</strong> to check the receipt and archive for that generation. Leave the site stopped and do not use it on the source Mac after handoff.</li>
+<li>Choose <strong>Save and restore → Save to the Shared Folder</strong>. Buttons and messages use “shared folder” for the Data Folder. Publication confirms that the app wrote and verified the copy in the Data Folder. Cloud sync may still be in progress. If unpublished, click <strong>Publish</strong> or run <code>localredmine redmine publish --site &lt;id&gt;</code> on the source Mac. Use <strong>Open Backup Folder</strong> to check the receipt and archive for that generation. Leave the site stopped and do not use it on the source Mac after handoff.</li>
 <li>Copy the <strong>entire Data Folder</strong>, including <code>sites.json</code>, via an external drive, or use a sync service of your choice such as a cloud drive. Before restoring, wait for the copy or both ends of the sync to finish. Make sure both generation files are available locally. Never transfer or sync the Local Environment Folder.</li>
 </ol>
 <h3>On the destination Mac</h3>
 <ol>
 <li>Install the app and required software. Check free space and have the original database cipher key ready if needed. Use a separate, unsynced Local Environment Folder.</li>
 <li>Use <strong>Choose Data Folder…</strong> to select the transferred folder containing <code>sites.json</code>. Click <strong>Reload</strong> and select the existing site. Do not create an empty site.</li>
-<li>Compare the date, ID and source Mac if shown. If the history has branches, check which branch has the intended changes. Choose <strong>Restore on this Mac</strong> beside its latest generation. Confirm and watch the restore steps.</li>
-<li>After completion, click <strong>Start</strong> and <strong>Open Site</strong>. Sign in with an account from the backup. Compare projects, issues, users, settings and last update times. Download and open an attachment. Resume work on this Mac only.</li>
+<li>Compare the date, ID and source Mac if shown. If the history has branches, check which branch has the intended changes. Open <strong>Check Integrity</strong>, select the received UUID and location (usually <code>shared</code>) and check the copy. Once it passes, close the result.</li>
+<li>Choose <strong>Restore on this Mac</strong> beside the latest generation of the intended branch. Confirm and watch the restore steps.</li>
+<li>After completion, click <strong>Start</strong> and <strong>Open Site</strong>. Sign in with an account from the backup. Compare projects, issues, users, settings and last update times. Download and open an attachment. Schedules and run history stay on the original Mac. Check <strong>Settings → Periodic Backups</strong> on the destination. Resume work on this Mac only.</li>
 </ol>
 </section>
 <section id="lan">
@@ -191,7 +198,9 @@ localredmine backup schedule set --at 02:00 --days mon,tue,wed,thu,fri</code></p
 </ul>
 <h3>Backup and restore</h3>
 <ul>
-<li><strong>No generation listed</strong>. Check the selected Data Folder, <code>sites.json</code>, the site ID and both files with the same UUID. If publication failed, use <strong>Publish</strong> for the pending generation on the source Mac. Finish copying or syncing, then click <strong>Reload</strong>. A new Mac initially offers only the latest generation of each branch.</li>
+<li><strong>Missed backup</strong>. In <strong>Settings → Periodic Backups</strong>, check that backups are enabled and confirm the schedule. A 24-hour interval counts from the last success. Check the next backup or reason for waiting in <strong>Save and restore</strong>. With the GUI and a regular site running, a time-of-day schedule catches up at most once, for the latest missed time.</li>
+<li><strong>Saved but unpublished</strong>. Check the failed step in <strong>Recent runs on this Mac</strong>, then check shared folder permissions and free space. On the original Mac, click <strong>Publish</strong> or run <code>localredmine redmine publish --site &lt;id&gt;</code>. After publication, wait for sync to finish before using the backup on another Mac.</li>
+<li><strong>No generation listed</strong>. Open <strong>Save and restore → Check Integrity</strong> and check the <strong>Needs review</strong> row for that location. Check the selected Data Folder, <code>sites.json</code>, the site ID and both files with the same UUID. Finish copying or syncing, then click <strong>Reload</strong>. A new Mac initially offers only the latest generation of each branch.</li>
 <li><strong>Checksum mismatch</strong>. An incomplete copy or damaged file may differ from its SHA-256 checksum, a value used to detect changes. Check whether the error names the backup or the Redmine download. Recopy the matching pair from a trusted source, choose another verified generation or retry the official download as appropriate. Never edit the receipt.</li>
 <li><strong>Restore seems slow</strong>. Check the current step, measured counts and available space. Installing gems and loading a large database can take time without a percentage. Keep the app open and wait. Elapsed time alone cannot confirm progress.</li>
 <li><strong>Restore failed</strong>. Check the failed step and recovery status at the top, then <strong>Show Details</strong> for times and the error summary. Use <strong>Recover interrupted restore</strong> if shown. Check the result and service status, then close the result to return to site details. If the switch succeeded but startup failed, check <strong>Service logs</strong>. Preserve the original backup and recovery files.</li>
@@ -205,8 +214,8 @@ localredmine backup schedule set --at 02:00 --days mon,tue,wed,thu,fri</code></p
 </section>
 <section id="updates">
 <h2>Redmine updates</h2>
-<p>Choose <strong>Check for Updates</strong> in each site’s details to see the installed version and any newer stable patch in the same series. The app checks official SHA-256 metadata and lists newer, unverified series separately. Version 1.1.0 supports 7.0.</p>
-<p><strong>1.1.0 does not update the live site.</strong> To upgrade it yourself, follow the official Redmine upgrade procedure.</p>
+<p>Choose <strong>Check for Updates</strong> in each site’s details to see the installed version and any newer stable patch in the same series. The app checks official SHA-256 metadata and lists newer, unverified series separately. Version 1.2.0 supports 7.0.</p>
+<p><strong>1.2.0 does not update the live site.</strong> To upgrade it yourself, follow the official Redmine upgrade procedure.</p>
 <ol>
 <li>When a patch is available, choose <strong>Try Update on a Test Site</strong>. Under <strong>Verified backup</strong>, select by creation time. If needed, use <strong>Choose database cipher key file</strong>. Check the version and site ID, then click <strong>Try Update on a Test Site</strong> again.</li>
 <li>The app verifies and restores a copy, disables external integrations, verifies the download and Ruby requirements, installs the patch, migrates the test database and starts the site. Plugins are listed and stop the trial before site creation. A theme missing from the official distribution is named and reset to the default.</li>
@@ -224,6 +233,8 @@ localredmine backup schedule set --at 02:00 --days mon,tue,wed,thu,fri</code></p
 <section id="cli">
 <h2>CLI and guides</h2>
 <p>The app includes a command-line tool at <code>Contents/MacOS/localredmine</code>. Run <code>localredmine --help</code> for commands or <code>localredmine redmine status --site &lt;id&gt; --json</code> for status. Replace <code>&lt;id&gt;</code> with the site ID. The GitHub README links to setup, architecture, backup, moving to another Mac, migration, LAN, troubleshooting and development guides.</p>
+<p>Run <code>localredmine backup schedule show</code> to check the schedule. See Data and backups for daily and weekday examples. Use <code>localredmine redmine publish --site &lt;id&gt; [--generation &lt;uuid&gt;]</code> to publish pending generations.</p>
+<p><code>localredmine redmine verify-generation --site &lt;id&gt; --generation &lt;uuid&gt; --source pending|retained|shared|legacy [--json]</code> checks one copy. Choose one source. Exit codes are 0 for a pass, 1 for failure, an incomplete check or cancellation, and 2 for usage errors.</p>
 </section>
 </body>
 </html>

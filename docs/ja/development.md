@@ -20,6 +20,13 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s Tests/ReleaseScriptsTe
 
 Swift のサービス試験はローカルソケットを使うため、短い一時パスを選びます。Python 試験は Release 実行ファイルを検査するため、Release ビルドと同じルートで実行します。`LOCALREDMINE_SCREENSHOTS_DIR` に書き込み可能な出力先を指定すると、Swift の描画試験で英日 GUI とヘルプを描画し、ヘルプはダーク外観も確認します。
 
+英日のバックアップ画面だけを再生成するには、次を実行します。合成データで時刻指定、未発行を含む履歴、合格した検査結果、ダッシュボードと模擬版 7.0.999 の試行結果を描画します。画像を確認してから、対象の PNG だけを `docs/screenshots/` にコピーします。
+
+```sh
+export LOCALREDMINE_SCREENSHOTS_DIR="$(mktemp -d /tmp/lrs-shots.XXXXXXXX)"
+scripts/swiftpm.sh test --no-parallel --filter DashboardScreenshotsTests.testRenderBackupScreenshots
+```
+
 GUI の統合試験では、試験用アプリ、空のデータ保存フォルダ、パスの短いローカル環境フォルダを用意します。`open -n --env LOCALREDMINE_HOME=<環境> --env LOCALREDMINE_PREFERENCES_FILE=<設定> <アプリ>` で起動し、空いているポートを使います。Redmine の統合試験は [CLI とフォルダ](setup.md#cli) と `scripts/verify-redmine.sh` を参照してください。公式の Redmine アーカイブと gem を使い、対応する操作では `--archive` と `--gem-cache` で互換性のある手元の入力も指定できます。
 
 ### Redmine の更新試行を検証する
@@ -43,7 +50,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 scripts/verify-redmine-trial.py "$bin/localred
 
 ```sh
 scripts/package-app.sh --channel stable
-scripts/verify-app-zip.sh "$LOCALREDMINE_BUILD_ROOT/dist/LocalRedmineServer-1.1.0-macos-arm64.zip"
+scripts/verify-app-zip.sh "$LOCALREDMINE_BUILD_ROOT/dist/LocalRedmineServer-1.2.0-macos-arm64.zip"
 ```
 
 stable の成果物には ad-hoc 署名を付けます。検証スクリプトは ZIP を展開し、アプリ識別子、版、arm64 実行ファイル、アイコン、LICENSE、署名の整合性、英日リソースを確認します。検証済み ZIP はビルドルートの `dist/` に残ります。`--output-dir` で変更できるのはビルド側の保存先だけで、指定できる範囲は `dist/` 配下です。
@@ -51,7 +58,7 @@ stable の成果物には ad-hoc 署名を付けます。検証スクリプト�
 梱包スクリプトはリリース情報に従って、ZIP と `<zip>.sha256` をリポジトリにも配置します。配置先で `<zip>` を ZIP のファイル名に置き換え、`shasum -a 256 -c <zip>.sha256` で照合します。
 
 - **正式版（stable）** は `releases/` 直下に置きます。版と ZIP 名を維持してビルド番号を変更する場合は `--build-revision N` を指定し、別途検証する際は `LOCALREDMINE_BUILD_REVISION=N` を設定します。
-- **試験版（verify）** は `--channel verify --verify-number N` で作成し、`releases/tests/` に置きます。正式版と試験版を混在させず、試験版の成果物は GitHub Release に添付しません。
+- **試験版（verify）** は `--channel verify --verify-number N` で作成し、`releases/tests/` に置きます。正式版と試験版を混在させず、試験版の成果物は GitHub Release に添付しません。1.2.0 で `--verify-number 1` を指定すると、ビルドは `5.2.1`、ファイル名は `LocalRedmineServer-1.2.0-macos-arm64-test-5.2.1.zip` です。
 
 配置先に同名の ZIP またはチェックサムファイルがあると梱包は停止します。管理者の指示なしに過去の成果物を削除しません。正式版を差し替える際は 1.0.0 と同様に、旧 ZIP とチェックサムファイルをまとめて `releases/superseded/<版>-<旧 ZIP の SHA-256 の先頭 8 桁>/` に移します。
 

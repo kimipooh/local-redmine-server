@@ -261,6 +261,201 @@ final class DashboardScreenshotsTests: XCTestCase {
                    to: output.appending(path: "redmine-services.png"))
     }
 
+    #if DEBUG
+    // Show the contents of both the history and restore pickers in the guide.
+    private struct ExpandedGroups: DisclosureGroupStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            DisclosureGroup(isExpanded: .constant(true)) {
+                configuration.content
+            } label: {
+                configuration.label
+            }
+            .disclosureGroupStyle(.automatic)
+        }
+    }
+
+    @MainActor
+    func testRenderBackupScreenshots() async throws {
+        guard let path = ProcessInfo.processInfo.environment["LOCALREDMINE_SCREENSHOTS_DIR"] else {
+            throw XCTSkip("LOCALREDMINE_SCREENSHOTS_DIR を指定した場合にレンダリングします")
+        }
+        let output = URL(fileURLWithPath: path, isDirectory: true)
+        try directory(output)
+        let root = fs.temporaryDirectory.appending(path: "bk-" + UUID().uuidString.prefix(8))
+        defer { try? removeIfPresent(root) }
+        let stack = LocalStack(home: root.appending(path: "local"), redmineOnly: true)
+        let model = DashboardModel(stack: stack, readRedmineRuntime: { _, id in
+            func component(_ version: String) -> RedmineComponent {
+                .init(state: .running, version: .init(version, source: .inUse))
+            }
+            let components = RedmineComponents(redmine: .init(id == "tracker-trial" ? "7.0.999" : "7.0.4", source: .inUse),
+                puma: component("7.2.0"), ruby: .init("4.0.4", source: .inUse),
+                apache: component("2.4.71"), mariaDB: component("11.8.10"))
+            return .init(installed: true, responding: true, startupFailure: nil, hasLiveProcesses: true,
+                         agentLoaded: false, recoveryRequired: false, mariaDBRunning: true,
+                         scope: .full, supervisorRunning: true, components: components)
+        })
+        func waitForModel() async throws {
+            let deadline = ContinuousClock.now + .seconds(10)
+            while model.busy && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertFalse(model.busy)
+            XCTAssertNil(model.alertText)
+        }
+        var schedule = RedmineBackupSchedule()
+        schedule.calendar = try RedmineCalendarRule(time: "02:00", weekdays: [1, 2, 3, 4, 5])
+        model.configureRedmineSchedule(schedule)
+        try await waitForModel()
+        XCTAssertEqual(model.redmineSchedule.calendar, schedule.calendar)
+        // Render before attaching a Data Folder so the test path never appears.
+        for language in ["en", "ja"] {
+            try Localization.$languageOverride.withValue(language) {
+                let settings = SettingsView(model: model, chooseSharedRoot: {}, focusDatabaseAdmin: false)
+                let view = VStack(alignment: .leading, spacing: 14) {
+                    Text(appText("dashboardView.settings")).font(.headline)
+                    settings.periodicBackupSettings
+                }.padding(20).frame(width: 560, height: 395, alignment: .topLeading)
+                try render(view, width: 560, height: 395, to: output.appending(path: "schedule-\(language).png"))
+            }
+        }
+
+        let settings = Settings(sharedRoot: root.appending(path: "shared"), brewPrefix: root.appending(path: "brew"),
+                                sitePort: 58460, healthPort: 58461)
+        try ProductRoot.initialize(settings.sharedRoot)
+        let layout = stack.layout
+        for folder in [layout.run, layout.logs, layout.data, layout.state, layout.staging, layout.backups, settings.htdocs] {
+            try directory(folder, privateAccess: true)
+        }
+        try encode(settings, to: stack.layout.settings)
+        try SiteRegistry.initialize(in: settings, redmineOnly: true)
+        let id = "tracker"
+        try installRedmineFixture(in: stack, id: id, name: "Sample Tracker")
+        let context = try stack.redmineContext(id)
+        let store = RedmineGenerationStore(context: context)
+        try store.checkSharedDirectories(create: true)
+        try store.prepareLocal()
+        let date = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 14, hour: 2)))
+        func generation(_ kind: RedmineBackupKind, at start: Date, parent: UUID? = nil) throws -> RedmineGeneration {
+            let data = try JSONEncoder().encode(RedmineGeneration(context, parent: parent, backupKind: kind))
+            var values = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            values["createdAt"] = start.timeIntervalSinceReferenceDate
+            return try JSONDecoder().decode(RedmineGeneration.self, from: JSONSerialization.data(withJSONObject: values))
+        }
+        let saved = try generation(.periodic, at: date)
+        let archive = store.archive(store.shared, saved.id)
+        try makeHandoffArchive(saved, in: root.appending(path: "fixture"), to: archive)
+        let receipt = try RedmineGenerationReceipt(generation: saved, archive: RedminePayload(archive), sourceMac: "Demo Mac")
+        try encode(receipt, to: store.metadata(store.shared, saved.id))
+
+        let pending = try generation(.manual, at: date + 3600, parent: saved.id)
+        let folder = store.pending.appending(path: pending.id.uuidString)
+        try directory(folder, privateAccess: true)
+        let local = store.archive(folder, pending.id)
+        try makeHandoffArchive(pending, in: root.appending(path: "pending"), to: local)
+        let record = try RedmineGenerationReceipt(generation: pending, archive: RedminePayload(local), sourceMac: "Demo Mac")
+        try writeRedminePrivate(JSONEncoder().encode(record), to: store.metadata(folder, pending.id))
+        var history = RedmineRunHistory(schema: 1, creationID: context.creationId)
+        history.record(RedmineRun(id: UUID(), trigger: .periodic, slot: nil, retry: 0, startedAt: date,
+            localAt: date + 10, publishedAt: date + 12, endedAt: date + 12, duration: 12, result: .success,
+            failureStage: nil, generationID: saved.id, reused: false, bytes: 12_400_000))
+        history.record(RedmineRun(id: UUID(), trigger: .manual, slot: nil, retry: 0, startedAt: date + 3600,
+            localAt: date + 3610, endedAt: date + 3611, duration: 11, result: .savedNotPublished,
+            failureStage: .publication, generationID: pending.id, reused: false, bytes: 12_600_000))
+        try writeRedminePrivate(history.encoded(), to: RedmineRunHistory.url(context))
+        try RedmineSaveStatus(lastSuccessAt: history.lastPublishedAt, creationID: context.creationId).write(context)
+        try writeRedminePrivate(JSONEncoder().encode(receipt), to: store.metadata(store.receipts, saved.id))
+        func loadSite(_ id: String, state: RedmineServicePresentation) async throws -> DashboardSite {
+            model.reloadSites()
+            try await waitForModel()
+            let site = try XCTUnwrap(model.configuration?.sites.first { $0.id == id })
+            let deadline = ContinuousClock.now + .seconds(10)
+            while model.redmineServiceState(site) != state && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(model.redmineServiceState(site), state)
+            return site
+        }
+        func runningStatus(_ site: DashboardSite) throws -> RedmineStatus {
+            // Keep receipt-only source Mac labels, which aren't encoded in the generation.
+            var status = try stack.redmineStatusForDashboard(id: site.id)
+            status.responding = true
+            status.supervisorPID = 12345
+            status.components = try XCTUnwrap(model.redmineComponents(site))
+            status.scope = .full
+            return status
+        }
+        let site = try await loadSite(id, state: .running)
+        let status = try runningStatus(site)
+        let next = try XCTUnwrap(model.redmineSchedule.calendar?.next(after: date + 3611, zone: .current))
+        model.setBackupScreenshotState(status, times: .init(creationID: context.creationId, retrying: false,
+            deferred: false, success: history.lastPublishedAt, next: next, failureDate: nil, failure: nil))
+        XCTAssertEqual(status.pendingGenerations.map(\.id), [pending.id])
+        XCTAssertEqual(status.availableGenerations.map(\.id), [saved.id])
+        XCTAssertEqual(status.availableGenerations.first?.sourceMac, "Demo Mac")
+        model.selectSite(id)
+        for language in ["en", "ja"] {
+            try await Localization.$languageOverride.withValue(language) {
+                let activity = model.backupActivity(site, status: status)
+                XCTAssertEqual(activity.next, .scheduled(next))
+                XCTAssertEqual(activity.next.label, language == "en" ? "2026-12-15 (Tue) 02:00" : "2026-12-15 (火) 02:00")
+                try await renderSiteDashboard(model, to: output.appending(path: "dashboard-\(language).png"))
+                let panel = RedminePanel(site: site, model: model, status: status)
+                let view = VStack(alignment: .leading, spacing: 12) {
+                    panel.generations(status)
+                }.disclosureGroupStyle(ExpandedGroups()).padding(18).frame(width: 640, height: 960, alignment: .topLeading)
+                try render(view, width: 640, height: 960, to: output.appending(path: "backup-\(language).png"))
+                model.verifyGeneration(.init(generation: saved.id, source: .shared), site: id, creationID: context.creationId)
+                try await waitForModel()
+                XCTAssertEqual(model.verificationResult?.code, .passed)
+                let result = GenerationVerificationSheet(model: model, site: id, creationID: context.creationId,
+                                                         known: [:], cleanup: [:], close: {})
+                try render(result, width: 660, height: 435, to: output.appending(path: "integrity-\(language).png"))
+                model.clearVerification()
+            }
+        }
+        // A mock completed trial, including the exclusion from scheduled backups.
+        let trialID = "tracker-trial"
+        try installRedmineFixture(in: stack, id: trialID, firstPort: 58474)
+        var trialSite = try await loadSite(trialID, state: .running)
+        let identity = #"{"device":1,"inode":2,"birthSeconds":3,"birthNanoseconds":4}"#
+        let json = """
+        {"site":"\(trialID)","sourceSite":"\(id)","generation":"\(saved.id)","backupCreatedAt":\(date.timeIntervalSinceReferenceDate),
+         "candidateVersion":"7.0.999","owner":\(identity),"workName":"full-\(UUID())","workIdentity":\(identity),
+         "stage":"smokeCheck","outcome":"succeeded","excludedThemes":[],"counts":{"issues":3,"attachments":2},
+         "url":"http://127.0.0.1:58475/"}
+        """
+        trialSite.redmineTrial = try JSONDecoder().decode(RedmineTrial.self, from: Data(json.utf8))
+        let running = try runningStatus(trialSite)
+        for language in ["en", "ja"] {
+            try Localization.$languageOverride.withValue(language) {
+                let panel = RedminePanel(site: trialSite, model: model, status: running)
+                // Capture the supplied state before the panel polls the stopped fixture.
+                try render(panel, width: 520, height: 424, to: output.appending(path: "trial-result-\(language).png"), settle: 0)
+            }
+        }
+    }
+
+    @MainActor
+    private func renderSiteDashboard(_ model: DashboardModel, to output: URL) async throws {
+        let rect = NSRect(x: 0, y: 0, width: 1040, height: 740)
+        let window = NSWindow(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .aqua)
+        defer { window.close() }
+        let hosting = NSHostingView(rootView: DashboardView(model: model)
+            .background(Color(nsColor: .windowBackgroundColor)).environment(\.locale, AppLocalization.locale))
+        window.contentView = hosting
+        hosting.frame = rect
+        hosting.layoutSubtreeIfNeeded()
+        // Yield the main actor for the selected site's asynchronous status refresh.
+        try await Task.sleep(for: .seconds(1))
+        // Redraw in the test's task-local language after SwiftUI's own refresh.
+        model.objectWillChange.send()
+        hosting.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        try saveBitmap(hosting, to: output)
+    }
+    #endif
+
     @MainActor
     func testRenderHandoffScreenshots() async throws {
         guard let path = ProcessInfo.processInfo.environment["LOCALREDMINE_HANDOFF_SCREENSHOTS_DIR"] else {
@@ -341,7 +536,14 @@ final class DashboardScreenshotsTests: XCTestCase {
         try directory(attachments, privateAccess: true)
         try directory(folder.appending(path: "config"), privateAccess: true)
         let sql = folder.appending(path: "db.sql")
-        try save("-- Empty screenshot fixture\n", to: sql)
+        try save("""
+            -- MariaDB dump 10.20-11.8.10-MariaDB
+            -- Server version 11.8.10-MariaDB
+            /*!40101 SET NAMES utf8mb4 */;
+            -- Empty screenshot fixture
+            -- Dump completed on 2026-12-14 02:00:00
+
+            """, to: sql)
         XCTAssertTrue(command(URL(fileURLWithPath: "/usr/bin/gzip"), ["-cn", sql.path],
                               outputFile: folder.appending(path: "db.sql.gz")).ok)
         try RedmineArchive.pack(["."], in: attachments, to: folder.appending(path: "files.tar.gz"))
@@ -349,12 +551,14 @@ final class DashboardScreenshotsTests: XCTestCase {
         let files = try Dictionary(uniqueKeysWithValues: RedmineBackupManifest.members.map {
             ($0, try RedminePayload(folder.appending(path: $0)))
         })
-        let manifest = RedmineBackupManifest(generation: generation,
+        var manifest = RedmineBackupManifest(generation: generation,
             versions: .init(redmine: RedmineRelease.version, ruby: "4.0.4", mariaDB: "11.8.10", bundler: "4.0.0",
                             application: LocalStack.version),
             charset: "utf8mb4", collation: "utf8mb4_unicode_ci", plugins: [:], locale: "ja",
             sourceRoot: String(repeating: "a", count: 24), sourceMac: "Demo Mac", requiresDatabaseCipherKey: false,
             files: files, counts: Dictionary(uniqueKeysWithValues: RedmineBackupManifest.tables.map { ($0, 0) }))
+        manifest.contentDigest = try manifest.digest(sql: sql, attachments: attachments, paths: [],
+                                                     options: .init(production: [:]), cancelled: { false })
         try encode(manifest, to: folder.appending(path: "manifest.json"))
         try RedmineArchive.pack(["manifest.json", "db.sql.gz", "files.tar.gz", "config"], in: folder, to: archive)
     }
@@ -723,7 +927,7 @@ final class DashboardScreenshotsTests: XCTestCase {
 
     @MainActor
     private func render<V: View>(_ content: V, width: Int, height: Int, to output: URL,
-                                 measureSiteArea: Bool = false, dark: Bool = false) throws {
+                                 measureSiteArea: Bool = false, dark: Bool = false, settle: TimeInterval = 0.02) throws {
         _ = NSApplication.shared
         let rect = NSRect(x: 0, y: 0, width: width, height: height)
         let window = NSWindow(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: false)
@@ -739,7 +943,7 @@ final class DashboardScreenshotsTests: XCTestCase {
         hosting.frame = rect
         hosting.layoutSubtreeIfNeeded()
         // Let the geometry change update the scroll viewport before measuring or drawing.
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        if settle > 0 { RunLoop.main.run(until: Date(timeIntervalSinceNow: settle)) }
         hosting.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
         if measureSiteArea {
@@ -771,6 +975,11 @@ final class DashboardScreenshotsTests: XCTestCase {
                   + "site=\(siteFrame.height)/\(hosting.bounds.height) upper=\(upperFrame.height) "
                   + "upperContent=\(upperContent) divider=\(gap) spare=\(spare)")
         }
+        try saveBitmap(hosting, to: output)
+    }
+
+    @MainActor
+    private func saveBitmap(_ hosting: NSView, to output: URL) throws {
         let bitmap = try XCTUnwrap(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
         hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
         let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))

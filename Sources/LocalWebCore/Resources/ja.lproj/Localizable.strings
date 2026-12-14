@@ -978,7 +978,8 @@
 
 "redmine.save-publication-failed" = "ローカルに保存済み。共有先への書き出しに失敗：%1$@";
 
-"cli.backup-schedule-usage" = "localredmine backup schedule show [--site <ID>]、backup schedule set [--enabled true|false] [--interval-seconds <秒> | --at HH:mm [--days daily|mon,tue,...]] [--keep <世代数>]、または backup schedule set --site <ID> --keep <世代数> を使用してください。";
+"cli.backup-schedule-usage" = "localredmine backup schedule show [--site <id>]、backup schedule set [--enabled true|false] [--interval-seconds <seconds> | --at HH:mm [--days daily|mon,tue,...]] [--keep <count>]、または backup schedule set --site <id> --keep <count> を使用してください。";
+"cli.help.backup-schedule" = "毎日なら --at 02:00、平日ならさらに --days mon,tue,wed,thu,fri を指定します。GUI アプリを開いたまま通常サイトを稼働させてください。";
 "redmine.invalid-schedule-file" = "定期バックアップの設定が不足しているか不正です。redmine-backup-schedule.json を確認してください。";
 "redmine.invalid-calendar-time" = "現地時刻を 00:00〜23:59 の範囲で半角数字とコロン（HH:mm）で入力してください。";
 "redmine.invalid-calendar-days" = "曜日を重複せずに 1 つ以上選択してください。";

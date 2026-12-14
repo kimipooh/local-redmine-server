@@ -40,10 +40,10 @@ public struct RedmineStatus: Codable, Sendable {
     public var scopeOperation: UUID? = nil
     public var scopeOperationState: String? = nil
     public var usageReason: String? = nil
-    public let supervisorPID: Int32?
+    public internal(set) var supervisorPID: Int32?
     public let services: [String: Int32]
-    public let components: RedmineComponents?
-    public let responding: Bool
+    public internal(set) var components: RedmineComponents?
+    public internal(set) var responding: Bool
     public let pendingGenerations: [RedmineGeneration]
     public let availableGenerations: [RedmineGeneration]
     public internal(set) var legacyGenerationIDs: Set<UUID>? = nil

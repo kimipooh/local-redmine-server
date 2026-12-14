@@ -757,6 +757,7 @@ struct CLI {
           backup schedule show [--site <id>]
           backup schedule set [--enabled true|false] [--interval-seconds <seconds> | --at HH:mm [--days daily|mon,tue,...]] [--keep <count>]
           backup schedule set --site <id> --keep <count>
+            \(cliText("help.backup-schedule"))
           redmine publish --site <id> [--generation <uuid>]
           redmine verify-generation --site <id> --generation <uuid> --source pending|retained|shared|legacy [--json]
             \(cliText("help.verify-generation"))

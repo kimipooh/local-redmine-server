@@ -132,7 +132,7 @@ struct RedmineStateLine: View {
 struct RedminePanel: View {
     let site: DashboardSite
     @ObservedObject var model: DashboardModel
-    @State private var status: RedmineStatus?
+    @State var status: RedmineStatus?
     @State private var statusError: String?
     @State private var checkingUpdates = false
     @State private var loadingTrialBackups = false
@@ -699,7 +699,7 @@ struct RedminePanel: View {
     }
 
     @ViewBuilder
-    private func generations(_ status: RedmineStatus) -> some View {
+    func generations(_ status: RedmineStatus) -> some View {
         let actions = availability(status)
         let service = model.redmineServiceState(site)
         let stopped = status.installed && (service == .stopped || service == .databaseOnly || service == .startupFailed)
@@ -785,7 +785,7 @@ struct RedminePanel: View {
                     } label: {
                         generationRow(generation, state: "redmine.periodic-verified",
                                       destination: shared.contains(generation.id) ? sharedDestination(status, generation) : "redmine.periodic-local")
-                    }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
                 }
             }.disabled(model.busy || status.restoreRecoveryRequired ||
                        (status.unregistration != nil && status.unregistration?.stage != .unregistered))
@@ -1378,7 +1378,7 @@ private struct BackupStepProgress: View {
     }
 }
 
-private struct GenerationVerificationSheet: View {
+struct GenerationVerificationSheet: View {
     @ObservedObject var model: DashboardModel
     let site: String
     let creationID: UUID

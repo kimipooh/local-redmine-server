@@ -282,6 +282,16 @@ final class DashboardModel: ObservableObject {
     @Published private(set) var redmineBackupTimes: [String: RedmineBackupTimes] = [:]
     @Published private var periodicFailures: [UUID: RedmineRun.Stage] = [:]
     @Published private var backupMonitor = BackupMonitor()
+    #if DEBUG
+    private var screenshotStatus: RedmineStatus?
+
+    // The screenshot fixture has neither a live supervisor nor a periodic backup monitor.
+    func setBackupScreenshotState(_ status: RedmineStatus, times: RedmineBackupTimes) {
+        screenshotStatus = status
+        backupMonitor = BackupMonitor(home: stack.home)
+        redmineBackupTimes = [status.site: times]
+    }
+    #endif
     private var periodicSave: Task<Result<RedmineSaveResult?, Error>, Never>?
 
     private struct BackupMonitor: Equatable {
@@ -2036,6 +2046,9 @@ extension DashboardModel {
     }
 
     func readRedmineStatus(_ site: DashboardSite, previous: RedmineStatus?) async throws -> (RedmineStatus, Result<RedmineLANNetwork, Error>?) {
+        #if DEBUG
+        if let screenshotStatus, screenshotStatus.site == site.id { return (screenshotStatus, nil) }
+        #endif
         let history = redmineHistory(site)
         return try await Self.background(stack) {
             let status = try $0.redmineStatusForDashboard(id: site.id, expectedCreationID: site.redmineCreationID,

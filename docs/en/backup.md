@@ -4,7 +4,7 @@
 
 A generation is a saved point in the site’s history. It includes a database export, attachments, selected settings and metadata. Restrict access to backups because they contain issue data and attachments. See [what gets saved and rebuilt](architecture.md).
 
-![From saving a generation to checking, restoring and opening the site](../../Sources/LocalWebStack/Resources/en.lproj/diagram-backup-restore.svg)
+![Two paths for a saved generation. Check its integrity or restore and open the site.](../../Sources/LocalWebStack/Resources/en.lproj/diagram-backup-restore.svg)
 
 ## Manual, periodic, and quit backups
 
@@ -16,36 +16,44 @@ A generation is a saved point in the site’s history. It includes a database ex
 
 Backup interval counts from the last successful save. New setups start enabled at 24 hours. Choose 30 minutes or 1, 3, 6, 12 or 24 hours. The app also preserves custom CLI intervals such as 73 seconds.
 
-Time of day uses one local time (HH:mm) on this Mac, every day or on selected weekdays. Settings shows the next date, weekday and time. A daily 02:00 backup stays at 02:00 even if yesterday’s backup ran late. If daylight saving time skips that time, the backup runs at the first valid time afterward. If the time repeats, only the first occurrence counts.
+Time of day uses one local time (HH:mm) on this Mac, every day or on one or more selected days. Settings shows the next date, weekday and time. A daily 02:00 backup stays at 02:00 even if yesterday’s backup ran late. If daylight saving time skips that time, the backup runs at the first valid time afterward. If the time repeats, only the first occurrence counts.
 
-For both schedules, the app waits one minute after it detects that a regular site is fully running. A backup already due or falling due during that minute runs after the wait. Quitting the app stops periodic backups even if the site keeps running. The app never starts stopped, database-only or test sites for a periodic backup.
+Both schedules require the GUI to be open and a regular site to be fully running. Closing the window or quitting the app stops periodic backups. The supervisor or a LaunchAgent can keep the site running. Sites managed by a LaunchAgent stop at logout.
+
+After the app detects full operation, it waits 60 seconds before starting any periodic backup, including one already due. Stopped sites, database-only operation and test sites are excluded. During capture, even a manual backup can briefly interrupt web access and cause HTTP 503. Choose a quiet time for backups.
 
 After sleep or a restart, a time-of-day schedule catches up at most once, for the latest missed time. It skips times before activation, while disabled, before the app first saw the site in this mode or before a restore. A successful backup that began capturing data at or after the scheduled time counts, including a manual or quit backup. Publication must also succeed when configured. A failed backup gets up to three retries five minutes apart. A newer scheduled time takes priority.
 
-The first command schedules 02:00 daily. The second schedules 02:00 Monday through Friday.
+For weekday backups at 02:00, choose **Time of day**, enter `02:00`, choose **Selected days**, check Monday through Friday and click **Apply Schedule**.
+
+![Periodic Backups with Monday through Friday selected at 02:00 and the next scheduled backup](../screenshots/schedule-en.png)
+
+In the CLI, use one of these commands. The first schedules daily backups and the second schedules weekdays.
 
 ```sh
 localredmine backup schedule set --at 02:00
 localredmine backup schedule set --at 02:00 --days mon,tue,wed,thu,fri
 ```
 
-Use `localredmine backup schedule show` to check the schedule. To return to an interval, run `localredmine backup schedule set --interval-seconds 86400`. Version 1.1.0 reads a time-of-day schedule as a 24-hour interval and preserves the enabled setting.
+With `--at`, omitting `--days` means daily (`--days daily`). Use `--days` only with `--at`. Separate day names (`mon` through `sun`) with commas. Add `--enabled true` if backups were disabled. Run `localredmine backup schedule show` to check the settings and the next time for an enabled time-of-day schedule.
+
+To return to a 24-hour interval, run `localredmine backup schedule set --interval-seconds 86400`. You cannot combine it with `--at`. Version 1.1.0 reads a time-of-day schedule as a 24-hour interval and preserves the enabled setting.
 
 ### Check backup results
 
 In **Save and restore**, check the last attempt, last successful local save and last successful publication separately. Reusing a verified generation counts as a local save. Publication confirms that the shared folder contains a verified copy. Cloud sync to another Mac may still be in progress. A failed step leaves its previous success time intact. Earlier versions have no attempt time.
 
-The next backup shows a date or explains why the site is excluded or waiting. A warning in the site list flags a failed or interrupted periodic backup, even after a restart. Select the site and check the failed step in **Save and restore**. If generations are unpublished, check shared folder access and free space, then click **Publish** or run `localredmine redmine publish --site <id>` on the original Mac. Publishing alone leaves the backup interval unchanged.
+The app shows the date, weekday and time of the next backup or explains why the site is excluded or waiting. A warning in the site list flags a failed or interrupted periodic backup, even after a restart. Select the site and check the failed step in **Save and restore**. If generations are unpublished, check shared folder access and free space, then click **Publish** or run `localredmine redmine publish --site <id>` on the original Mac. Publishing alone leaves the backup interval unchanged.
 
 Expand **Recent runs on this Mac** for the trigger, start time, duration, result, short generation ID, source Mac, compressed size and whether the generation was new or reused. A missing source name appears as Unknown. Each site keeps up to 50 entries (128 KiB) locally. Removing old entries leaves saved generations, last success times and scheduling state intact. The app preserves a damaged history file before starting a new one.
+
+![Save and restore showing the last attempt, save and publication times, an unpublished generation and expanded recent runs](../screenshots/backup-en.png)
 
 ## Keep generations and open the destination
 
 **Open Backup Folder** opens `redmine-backups/<site ID>/` in Finder. Publication means the app has written the generation to the Data Folder. A pending local save is still on this Mac. **Change…** under **Periodic Backups** selects the Data Folder for registrations and backups together. This setting applies to all sites and does not move existing backups. The app refuses to switch while the old folder exists or local site workspaces remain. To use a different Data Folder, choose a separate Local Environment Folder in Settings and reopen the app.
 
 **Generations to keep** overrides the default of 7 for a site (range 1–30). After a successful save, verification and publication, cleanup removes the oldest eligible archives in the Data Folder first. Changing the number alone deletes nothing. The latest generation in each branch, the restore source and pending saves are protected, so more may remain.
-
-![Save and restore showing the retention stepper, Open Backup Folder, and Choose a generation to restore](../screenshots/backup-en.png)
 
 Set the default in **Settings → Periodic Backups → Generations to keep (default)**. Check the effective value with `localredmine backup schedule show --site <id>`.
 
@@ -61,6 +69,8 @@ In **Save and restore → Check Integrity**, match the generation UUID and locat
 For regular v1 generations, the check covers the receipt and cleanup marker, archive size and SHA-256, compressed file structure, required files and configuration, and the content digest when recorded. It checks SQL syntax and order without executing SQL. Allow temporary disk space for copying and unpacking. You can cancel during the check. The site and backup history stay unchanged.
 
 The result lists completed and outstanding checks. Verification skips attachment references, row counts, cipher key validation and database replay. Passing does not guarantee a successful restore or a valid key. Restore verifies the data again. If the copy changed during verification, check whether a save or copy is still running before retrying.
+
+![Passing integrity report for a shared generation listing unchecked references, counts, cipher key and restore](../screenshots/integrity-en.png)
 
 For the CLI, substitute your site ID, generation UUID and location.
 
@@ -129,7 +139,7 @@ Backups reject unsupported DB objects and preserve earlier verified generations 
 
 ## Try a patch update on a test site
 
-**Local Redmine Server 1.1.0 does not update the live site.** A trial lets you check a patch on a separate copy. To upgrade the live site, follow the [official Redmine upgrade procedure](https://www.redmine.org/projects/redmine/wiki/RedmineUpgrade) yourself.
+**Local Redmine Server 1.2.0 does not update the live site.** A trial lets you check a patch on a separate copy. To upgrade the live site, follow the [official Redmine upgrade procedure](https://www.redmine.org/projects/redmine/wiki/RedmineUpgrade) yourself.
 
 ### Choose a backup and start
 
@@ -161,7 +171,7 @@ Site details show the following stages.
 
 **On success**, the test site’s details show the version, backup time, completed stage, counts and local URL. Choose **Open Test Site**, sign in with an account from the backup and check your usual workflows.
 
-![Completed trial with counts, Open Test Site and Remove Test Site, illustrated with mock Redmine 7.0.999](../screenshots/trial-result-en.png)
+![Completed trial with counts, exclusion from periodic backups, Open Test Site and Remove Test Site, illustrated with mock Redmine 7.0.999](../screenshots/trial-result-en.png)
 
 This result illustrates a trial with mock version 7.0.999. It does not establish compatibility with any future release.
 

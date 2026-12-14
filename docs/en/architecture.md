@@ -20,11 +20,13 @@ When you open an issue, your browser asks this Mac for a page. When you click **
 
 ## The app and the two folders
 
-![The app, live files on this Mac and saved generations in the Data Folder](../../Sources/LocalWebStack/Resources/en.lproj/diagram-data-and-backup.svg)
+![Live files, run history and schedule state on this Mac and generations in the Data Folder](../../Sources/LocalWebStack/Resources/en.lproj/diagram-data-and-backup.svg)
 
 - **App**. You can replace the app in Applications. It contains the tools and help. Your site data stays in the two folders below.
 - **Local Environment Folder**. This Mac runs each site from `redmine/<site ID>/` here. It holds Redmine, Ruby libraries called gems, live MariaDB files, attachments, settings, service secrets and logs. The default is `~/Documents/LocalRedmine`. Never share or sync this folder. If Documents syncs, choose an unsynced location in **Settings → Choose Local Environment Folder…** and reopen the app before creating a site.
 - **Data Folder**. The folder you choose holds site registrations in `sites.json` and saved versions of each site, called **generations**. A registration lets the app list a site even before its data is restored on this Mac.
+
+The Local Environment Folder holds the schedule in `config/redmine-backup-schedule.json`. Under `redmine/<site ID>/state/`, each site keeps its run history in `backup-runs.json` and tracks processed dates and retries for time-of-day backups in `backup-calendar.json`. These files stay on this Mac and are excluded from saved generations.
 
 A generation contains a database dump (an export of the records), attachments, selected settings (`sudo_mode` and `common_mark_enable_hardbreaks`) and metadata such as the Redmine version, checksums and record counts. Protect it like the site itself. Anyone with the files may be able to read all issues and attachments.
 

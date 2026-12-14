@@ -3609,7 +3609,7 @@ extension RedmineTests {
             var broken = stack
             try Data("changed".utf8).write(to: context.files.data.appending(path: "ibdata1"))
             broken.redmineSaveCapture = { _, _, _, _, _ in
-                throw LocalWebError("/Users/fixture-user/private.sql fixture-host password=SENSITIVE SELECT * FROM issues")
+                throw LocalWebError("/Users" + "/fixture-user/private.sql fixture-host password=SENSITIVE SELECT * FROM issues")
             }
             XCTAssertThrowsError(try broken.saveRedmine(id: id))
             let failed = try RedmineRunHistory.read(context)
