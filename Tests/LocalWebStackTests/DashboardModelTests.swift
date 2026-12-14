@@ -3,6 +3,67 @@ import XCTest
 @testable import LocalRedmineServer
 
 final class DashboardModelTests: XCTestCase {
+    @MainActor
+    func testImportSuggestionReselectionDropsLateErrorOffMainThread() async {
+        let file = URL(fileURLWithPath: "/synthetic/backup")
+        let model = DashboardModel(stack: LocalStack(home: file))
+        let suggestion = RedmineImportSuggestion()
+        let entered = expectation(description: "reading receipt")
+        let release = DispatchSemaphore(value: 0)
+        let old = suggestion.start(selection: { (file, "") }) {
+            try await model.suggestedRedmineImportID(from: file, generation: true) { _, url, generation in
+                XCTAssertFalse(Thread.isMainThread)
+                XCTAssertEqual(url, file)
+                XCTAssertTrue(generation)
+                entered.fulfill()
+                XCTAssertEqual(release.wait(timeout: .now() + 5), .success)
+                throw LocalWebError("obsolete")
+            }
+        } apply: { _ in XCTFail("stale error") }
+        await fulfillment(of: [entered], timeout: 3)
+        XCTAssertTrue(suggestion.inspecting)
+        var id = ""
+        let next = suggestion.start(selection: { (file, id) }) {
+            try await model.suggestedRedmineImportID(from: file, generation: false) { _, _, generation in
+                XCTAssertFalse(Thread.isMainThread)
+                XCTAssertFalse(generation)
+                return "new"
+            }
+        } apply: { id = (try? $0.get()) ?? "" }
+        await next.value
+        XCTAssertEqual(id, "new")
+        XCTAssertFalse(suggestion.inspecting)
+        release.signal()
+        await old.value
+    }
+
+    @MainActor
+    func testImportSuggestionDiscardsChangesAndDismissal() async {
+        let suggestion = RedmineImportSuggestion()
+        var home = URL(fileURLWithPath: "/synthetic")
+        var id = ""
+        for change in 0...3 {
+            let task = suggestion.start(selection: { (home, id) }, read: { "late" }) { _ in
+                XCTFail("obsolete result")
+            }
+            switch change {
+            case 0: id = "typed"
+            case 1: home.append(path: "other")
+            case 2: suggestion.idChanged(to: "edited"); suggestion.idChanged(to: id)
+            default: suggestion.invalidate()
+            }
+            await task.value
+            XCTAssertFalse(suggestion.inspecting)
+            XCTAssertEqual(id, "typed")
+        }
+        var failure: String?
+        await suggestion.start(selection: { (home, id) }, read: { throw LocalWebError("current") }) {
+            if case .failure(let error) = $0 { failure = error.localizedDescription }
+        }.value
+        XCTAssertEqual(failure, "current")
+        XCTAssertFalse(suggestion.inspecting)
+    }
+
     func testCalendarPreflightFailureDelaysOnlyFailedCreation() throws {
         let due = try Date("2026-12-14T02:00:00Z", strategy: .iso8601)
         var schedule = RedmineBackupSchedule()
@@ -555,8 +616,7 @@ final class DashboardModelTests: XCTestCase {
         XCTAssertTrue(RedmineServicePresentation.stopLabel(site: firstSite.name, retrying: false).contains(firstSite.name))
         try directory(first.files.run, privateAccess: true)
         try encode(ServiceRecord(process: identity(getpid()), transition: nil, error: nil), to: first.files.record("mariadb"))
-        model.checkStatus()
-        await waitUntil { model.canControlRedmine(firstSite, action: .stop) }
+        await waitUntil(polling: model) { model.canControlRedmine(firstSite, action: .stop) }
         model.stopSelectedRedmine(firstSite)
         await waitUntil { !model.busy }
         let firstStop = "first/stop/" + first.creationId.uuidString
@@ -582,8 +642,7 @@ final class DashboardModelTests: XCTestCase {
         // A live child makes Stop available without publishing a real test site.
         try directory(second.files.run, privateAccess: true)
         try encode(ServiceRecord(process: identity(getpid()), transition: nil, error: nil), to: second.files.record("mariadb"))
-        model.checkStatus()
-        await waitUntil { model.canControlRedmine(site, action: .stop) }
+        await waitUntil(polling: model) { model.canControlRedmine(site, action: .stop) }
         model.controlLaunchSite(.stop, expectedTarget: .init(id: "redmine:first", creationID: first.creationId))
         XCTAssertFalse(model.busy)
         model.controlLaunchSite(.stop, expectedTarget: model.redmineLaunchAction(.stop).target)
@@ -700,17 +759,14 @@ final class DashboardModelTests: XCTestCase {
             try removeIfPresent(context.files.record(service))
             try removeIfPresent(context.files.pid(service))
         }
-        model.checkStatus()
-        await waitUntil { model.databaseAdminState == .stopped }
+        await waitUntil(polling: model) { model.databaseAdminState == .stopped }
         XCTAssertEqual(model.databaseAdminPasswordBlock, appText("databaseAdmin.check-first"))
         try encode(record, to: context.files.record("mariadb"))
-        model.checkStatus()
-        await waitUntil { model.databaseAdminState == .running }
+        await waitUntil(polling: model) { model.databaseAdminState == .running }
         XCTAssertEqual(model.databaseAdminPasswordBlock, appText("databaseAdmin.check-first"))
         XCTAssertEqual(model.databaseAdminOpenBlock, appText("databaseAdmin.check-first"))
         try save("synthetic recovery marker", to: context.restoreJournal)
-        model.checkStatus()
-        await waitUntil { model.redmineServiceState(site) == .recoveryRequired }
+        await waitUntil(polling: model) { model.redmineServiceState(site) == .recoveryRequired }
         model.refreshDatabaseAdmin()
         await waitUntil { !model.databaseAdminUnavailable }
         XCTAssertEqual(model.databaseAdminPickerTargets, [.stack, target])
@@ -720,8 +776,7 @@ final class DashboardModelTests: XCTestCase {
         try removeIfPresent(context.files.record("mariadb"))
 
         try removeIfPresent(marker)
-        model.checkStatus()
-        await waitUntil { model.databaseAdminSelectionReason != nil }
+        await waitUntil(polling: model) { model.databaseAdminSelectionReason != nil }
         XCTAssertTrue(model.databaseAdminSites.isEmpty)
         XCTAssertEqual(model.databaseAdminSelection, target)
         XCTAssertEqual(model.databaseAdminPickerTargets, [.stack, target])
@@ -734,16 +789,14 @@ final class DashboardModelTests: XCTestCase {
             return CommandResult(code: 1, text: "Could not find service \"\(label)\"")
         }
         XCTAssertEqual(try stack.unregisterRedmine(id: "issues", launchd: launchd).stage, .unregistered)
-        model.checkStatus()
-        await waitUntil { model.databaseAdminSelectionReason == coreText("redmine.unregister-complete") }
+        await waitUntil(polling: model) { model.databaseAdminSelectionReason == coreText("redmine.unregister-complete") }
         XCTAssertEqual(model.databaseAdminSelectionReason, coreText("redmine.unregister-complete"))
         XCTAssertEqual(model.databaseAdminSelection, target)
 
         let registered = try SiteRegistry(settings).sites
         try encode(registered.filter { $0.id != "issues" }, to: settings.sites)
-        model.checkStatus()
         let missingReason = appText("databaseAdmin.missing-target")
-        await waitUntil { model.databaseAdminSelectionReason == missingReason }
+        await waitUntil(polling: model) { model.databaseAdminSelectionReason == missingReason }
         XCTAssertEqual(model.databaseAdminSelectionReason, missingReason)
         XCTAssertEqual(model.databaseAdminSelection, target)
         model.openDatabaseAdmin()
@@ -775,8 +828,7 @@ final class DashboardModelTests: XCTestCase {
         try writeRedminePrivate(Data(newJournal.token.utf8), to: newContext.app.appending(path: ".localweb-install"))
         try writeRedmineJournal(newJournal, context: newContext)
         let newTarget = DatabaseAdminTargetIdentity(id: target.id, creationID: newContext.creationId)
-        model.checkStatus()
-        await waitUntil { model.databaseAdminPickerTargets.contains(newTarget) }
+        await waitUntil(polling: model) { model.databaseAdminPickerTargets.contains(newTarget) }
         XCTAssertEqual(model.databaseAdminPickerTargets, [.stack, newTarget, target])
         XCTAssertEqual(model.databaseAdminSelection, target)
         XCTAssertEqual(model.databaseAdminSelectionReason, appText("databaseAdmin.recreated-target"))
@@ -1909,9 +1961,13 @@ final class DashboardModelTests: XCTestCase {
     }
 
     @MainActor
-    private func waitUntil(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
+    private func waitUntil(polling model: DashboardModel? = nil, _ condition: () -> Bool,
+                           file: StaticString = #filePath, line: UInt = #line) async {
         let deadline = ContinuousClock.now + .seconds(3)
         while !condition(), ContinuousClock.now < deadline {
+            // An in-flight poll can have read the old fixture and coalesce checkStatus().
+            // Like the dashboard monitor, poll again until the change is visible.
+            model?.checkStatus()
             try? await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertTrue(condition(), "状態の更新を待機中にタイムアウト", file: file, line: line)

@@ -2,6 +2,57 @@ import AppKit
 import LocalWebCore
 import SwiftUI
 
+@MainActor
+final class RedmineImportSuggestion: ObservableObject {
+    @Published private var token: UUID?
+    private var originalID: String?
+    private var suggestedID: String?
+    var inspecting: Bool { token != nil }
+
+    func invalidate() { token = nil }
+    func idChanged(to id: String) {
+        if id != originalID { originalID = nil }
+        if id != suggestedID { suggestedID = nil }
+    }
+
+    func select(_ file: URL, generation: Bool, model: DashboardModel, id: Binding<String>, failure: Binding<String?>) {
+        invalidate()
+        failure.wrappedValue = nil
+        if id.wrappedValue == suggestedID { id.wrappedValue = "" }
+        suggestedID = nil
+        guard generation || id.wrappedValue.isEmpty else { return }
+        start(selection: { (model.stack.home, id.wrappedValue) }) {
+            try await model.suggestedRedmineImportID(from: file, generation: generation)
+        } apply: { result in
+            do {
+                let next = try result.get()
+                if id.wrappedValue.isEmpty {
+                    self.suggestedID = next
+                    id.wrappedValue = next
+                }
+            } catch { failure.wrappedValue = error.localizedDescription }
+        }
+    }
+
+    @discardableResult
+    func start(selection: @escaping () -> (URL, String), read: @escaping () async throws -> String,
+               apply: @escaping (Result<String, Error>) -> Void) -> Task<Void, Never> {
+        let original = selection()
+        originalID = original.1
+        let request = UUID()
+        token = request
+        return Task {
+            let result: Result<String, Error>
+            do { result = .success(try await read()) }
+            catch { result = .failure(error) }
+            guard token == request else { return }
+            token = nil
+            guard originalID != nil, selection() == original else { return }
+            apply(result)
+        }
+    }
+}
+
 struct RedmineImportPanel: View {
     @ObservedObject var model: DashboardModel
     @Binding var id: String
@@ -13,6 +64,7 @@ struct RedmineImportPanel: View {
     @State private var pending: [RedmineImportProgress] = []
     @State private var failure: String?
     @State private var cancellation: RedmineImportCancellation?
+    @StateObject private var suggestion = RedmineImportSuggestion()
 
     private var phase: RedmineImportPresentation { .init(report: report, progress: progress, running: running) }
 
@@ -51,6 +103,7 @@ struct RedmineImportPanel: View {
         }
         if let failure { Text(restoreDisplayText(failure)).foregroundStyle(.red) }
         HStack {
+            if suggestion.inspecting { ProgressView() }
             switch phase {
             case .running:
                 ProgressView()
@@ -69,11 +122,22 @@ struct RedmineImportPanel: View {
                     .disabled(phase != .ready || model.busy)
             }
         }
+        .disabled(suggestion.inspecting)
+        .onDisappear { suggestion.invalidate() }
+        .onChange(of: model.stack.home) { _ in
+            suggestion.invalidate()
+            folder = nil
+            report = nil
+            failure = nil
+        }
         .task {
             await loadPending()
             selectPending(id)
         }
-        .onChange(of: id) { value in selectPending(value) }
+        .onChange(of: id) { value in
+            suggestion.idChanged(to: value)
+            selectPending(value)
+        }
         .onChange(of: name) { _ in report = nil }
     }
 
@@ -134,14 +198,10 @@ struct RedmineImportPanel: View {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.resolvesAliases = false
-        guard panel.runModal() == .OK else { return }
-        folder = panel.url
-        if let folder, id.isEmpty {
-            do { id = try model.stack.suggestedRedmineImportID(from: folder, generation: false) }
-            catch { failure = error.localizedDescription; return }
-        }
+        guard panel.runModal() == .OK, let selected = panel.url else { return }
+        folder = selected
         report = nil
-        failure = nil
+        suggestion.select(selected, generation: false, model: model, id: $id, failure: $failure)
     }
 
     private func check() {
@@ -191,7 +251,7 @@ struct RedmineGenerationImportPanel: View {
     @ObservedObject var model: DashboardModel
     @Binding var id: String
     @Binding var name: String
-    @State private var suggestedID: String?
+    @StateObject private var suggestion = RedmineImportSuggestion()
     @State private var archive: URL?
     @State private var key: URL?
     @State private var failure: String?
@@ -203,15 +263,18 @@ struct RedmineGenerationImportPanel: View {
                 guard let selected = chooseFile() else { return }
                 archive = selected
                 key = nil
-                failure = nil
-                do {
-                    let next = try model.stack.suggestedRedmineImportID(from: selected, generation: true)
-                    if id.isEmpty || id == suggestedID { id = next }
-                    suggestedID = next
-                }
-                catch { failure = error.localizedDescription }
+                confirmWithoutKey = false
+                suggestion.select(selected, generation: true, model: model, id: $id, failure: $failure)
             }.accessibilityLabel(appText("redmine.migration.generation"))
         }
+        .onDisappear { suggestion.invalidate() }
+        .onChange(of: model.stack.home) { _ in
+            suggestion.invalidate()
+            archive = nil
+            key = nil
+            failure = nil
+        }
+        .onChange(of: id) { suggestion.idChanged(to: $0) }
         LabeledContent(appText("redmine.migration.key")) {
             Button(key?.lastPathComponent ?? appText("sitePanels.choose")) {
                 if let file = chooseFile() { key = file }
@@ -221,6 +284,7 @@ struct RedmineGenerationImportPanel: View {
             }
         }
         Text(appText("redmine.generation-key-guidance")).font(.callout)
+        if suggestion.inspecting { ProgressView() }
         if let failure { Text(restoreDisplayText(failure)).foregroundStyle(.red) }
         Button(appText("redmine.import.start")) { startImport(withoutKey: false) }
             .disabled(!canImport)
@@ -238,7 +302,7 @@ struct RedmineGenerationImportPanel: View {
         }
     }
 
-    private var canImport: Bool { !id.isEmpty && archive != nil && !model.busy }
+    private var canImport: Bool { !suggestion.inspecting && !id.isEmpty && archive != nil && !model.busy }
 
     private func startImport(withoutKey: Bool) {
         guard canImport, let archive else { return }

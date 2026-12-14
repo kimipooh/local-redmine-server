@@ -3863,6 +3863,70 @@ extension RedmineTests {
         }
     }
 
+    func testPeriodicStartupGracePreservesOverdueIntervalAndCalendar() throws {
+        let due = try Date("2026-12-14T02:00:00Z", strategy: .iso8601)
+        for calendar in [false, true] {
+            try withQuitSaveFixture(running: true) { stack, context, probe in
+                let id = context.site.id
+                let schedule = try stack.updateRedmineBackupSchedule(now: { due - 300 }) {
+                    if calendar {
+                        $0.calendar = try RedmineCalendarRule(time: "02:00", weekdays: RedmineCalendarRule.daily)
+                    } else { $0.intervalSeconds = 60 }
+                }
+                func clock(_ offset: TimeInterval) -> RedmineScheduleClock {
+                    .init(now: { due + offset }, zone: { .gmt }, elapsed: { 300 + offset })
+                }
+                // Observe the calendar before the occurrence, with the app grace already over.
+                _ = try stack.redminePeriodicSnapshot(clock: clock(-1), started: 0)
+                var grace = RedmineBackupStartupGrace()
+                let deadline = RedmineBackupDeadline()
+                var original: RedmineCalendarTicket?
+                for offset: TimeInterval in [0, 3, 59.9, 60] {
+                    let time = clock(offset)
+                    let snapshot = try stack.redminePeriodicSnapshot(clock: time, started: 0)
+                    let site = try XCTUnwrap(snapshot.sites[id])
+                    let ticket = snapshot.decisions[id]?.ticket
+                    if calendar {
+                        if offset == 0 { original = try XCTUnwrap(ticket) }
+                        XCTAssertEqual(ticket, original)
+                        XCTAssertEqual(ticket?.occurrence.date, due)
+                    } else {
+                        XCTAssertEqual(deadline.next(schedule, launchedAt: due - 300), due - 240)
+                    }
+                    let waiting = grace.observe(snapshot.sites, clock: time)
+                    if offset < 60 {
+                        XCTAssertEqual(waiting[id], due + 60)
+                        XCTAssertTrue(probe.captures.isEmpty)
+                    } else {
+                        XCTAssertNil(waiting[id])
+                        let saved = try stack.saveRedminePeriodically(id: id, creationID: site.status.siteCreationID,
+                            lastSuccess: site.status.lastSuccessAt, ticket: ticket, clock: time, started: 0)
+                        XCTAssertTrue(try XCTUnwrap(saved).published)
+                    }
+                }
+                XCTAssertEqual(probe.captures, [.full])
+                if calendar { XCTAssertEqual(try RedmineCalendarState.read(context)?.processedThrough, "2026-12-14") }
+            }
+        }
+    }
+
+    func testStartupGraceIsIndependentAndRestartsWithFullScope() {
+        let status = RedmineSaveStatus(creationID: UUID())
+        let first = RedminePeriodicSite(status: status, fullGeneration: UUID())
+        let other = RedminePeriodicSite(status: .init(creationID: UUID()), fullGeneration: UUID())
+        let restarted = RedminePeriodicSite(status: status, fullGeneration: UUID())
+        var grace = RedmineBackupStartupGrace()
+        func waiting(_ sites: [String: RedminePeriodicSite], _ elapsed: TimeInterval) -> Set<String> {
+            // Wall time is fixed. Only monotonic elapsed time releases the grace period.
+            Set(grace.observe(sites, clock: .init(now: { .distantPast }, elapsed: { elapsed })).keys)
+        }
+        XCTAssertEqual(waiting(["a": first], 100), ["a"])
+        XCTAssertEqual(waiting(["a": first, "b": other], 160), ["b"])
+        XCTAssertEqual(waiting(["a": restarted, "b": other], 220), ["a"])
+        XCTAssertEqual(waiting(["b": other], 221), [])
+        XCTAssertEqual(waiting(["a": restarted], 350), ["a"])
+    }
+
     func testCalendarLockedRecheckAndPersistence() throws {
         try withQuitSaveFixture(running: true) { stack, context, probe in
             let id = context.site.id

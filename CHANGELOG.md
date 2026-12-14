@@ -8,6 +8,8 @@ English · [日本語](CHANGELOG.ja.md)
 - While the GUI app and a regular site are running, time-of-day backups catch up only the latest missed time. Failed backups retry up to three times at five-minute intervals. The retry count survives a restart.
 - Save and restore shows the last attempt, local save and verified publication separately, plus the next scheduled backup or why it is waiting. A warning in the site list points to a failed periodic backup and recovery steps.
 - Check one generation at a specific location with **Check Integrity** in **Save and restore** or `redmine verify-generation` in the CLI. You can check copies missing from the restore list without changing the site.
+- An overdue backup could trigger HTTP 503 just after startup. Both periodic schedules now wait one minute after the app detects a fully running site. Capturing data can still briefly interrupt web access, including during a manual backup.
+- Site ID suggestions for saved generations and Hyper-V folders now load in the background. Changing the selection discards earlier suggestions and errors, and typing an ID preserves it.
 
 ## 1.1.0 - 2026-12-13
 

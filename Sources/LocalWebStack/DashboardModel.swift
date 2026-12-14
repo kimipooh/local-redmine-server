@@ -289,7 +289,7 @@ final class DashboardModel: ObservableObject {
         var invalidSchedule = false
         var invalidStates: Set<UUID> = []
         var futureStates: Set<UUID> = []
-        var grace = false
+        var grace: Set<String> = []
         var busy = false
     }
 
@@ -305,7 +305,7 @@ final class DashboardModel: ObservableObject {
         let next = RedmineNextBackup.resolve(service: redmineServiceState(site),
             trial: site.redmineTrial != nil || status.trial != nil, enabled: redmineSchedule.enabled,
             invalidSchedule: monitor.invalidSchedule, invalidState: id.map(monitor.invalidStates.contains) == true,
-            future: id.map(monitor.futureStates.contains) == true, grace: monitor.grace,
+            future: id.map(monitor.futureStates.contains) == true, grace: monitor.grace.contains(site.id),
             busy: busy || monitor.busy || times?.deferred == true, retry: times?.retrying == true, next: times?.next)
         return RedmineBackupActivity(history: status.backupRuns, pendingCount: status.pendingGenerations.count,
                                      next: next, times: times)
@@ -663,6 +663,7 @@ final class DashboardModel: ObservableObject {
         let launchedAt = clock.now()
         let started = clock.elapsed()
         var delay = CalendarDelay()
+        var startup = RedmineBackupStartupGrace()
         var home = stack.home
         var deadlines: [UUID: RedmineBackupDeadline] = [:]
         var preflightFailures: [UUID: (Date, String)] = [:]
@@ -673,6 +674,7 @@ final class DashboardModel: ObservableObject {
                     home = stack.home
                     deadlines.removeAll()
                     delay = CalendarDelay()
+                    startup = RedmineBackupStartupGrace()
                     preflightFailures.removeAll()
                     redmineBackupTimes = [:]
                     periodicFailures = [:]
@@ -693,7 +695,8 @@ final class DashboardModel: ObservableObject {
                             break
                         }
                         let schedule = snapshot.schedule
-                        let sites = snapshot.sites
+                        let waiting = startup.observe(snapshot.sites, clock: clock)
+                        let sites = snapshot.sites.mapValues(\.status)
                         let calendar = schedule.calendar != nil
                         let warning = snapshot.warnings.sorted { $0.key < $1.key }
                             .map { $0.key + " — " + $0.value }.joined(separator: "\n")
@@ -701,7 +704,7 @@ final class DashboardModel: ObservableObject {
                         if redmineScheduleWarning != notice { redmineScheduleWarning = notice }
                         delay.observe(revision: schedule.revision)
                         let monitor = BackupMonitor(home: home, invalidStates: snapshot.invalidStates,
-                            futureStates: snapshot.futureStates, grace: clock.elapsed() - started < 60,
+                            futureStates: snapshot.futureStates, grace: Set(waiting.keys),
                             busy: calendar && delay.deferred(at: clock.elapsed()))
                         if backupMonitor != monitor { backupMonitor = monitor }
                         if redmineSchedule != schedule { redmineSchedule = schedule }
@@ -724,7 +727,7 @@ final class DashboardModel: ObservableObject {
                                 : (deadlines[id]?.retry ?? 0) > 0 && (next ?? .distantPast) > clock.now()
                             let deferred = !calendar && deadlines[id]?.deferred(at: clock.now()) == true
                             return (site, RedmineBackupTimes(creationID: id, retrying: retrying, deferred: deferred,
-                                success: status.lastSuccessAt, next: next,
+                                success: status.lastSuccessAt, next: next.map { max($0, waiting[site] ?? .distantPast) },
                                 failureDate: useFallback ? fallback?.0 : status.lastFailureAt,
                                 failure: useFallback ? fallback?.1 : status.lastFailureReason))
                         }
@@ -733,6 +736,7 @@ final class DashboardModel: ObservableObject {
                         let now = clock.now()
                         let elapsed = clock.elapsed()
                         let due = bySite.filter { site, time in
+                            guard waiting[site] == nil else { return false }
                             guard calendar else { return (time.next ?? .distantFuture) <= now }
                             guard let status = sites[site], snapshot.decisions[site]?.ticket != nil else { return false }
                             return delay.canRetry(status.siteCreationID, elapsed: elapsed)
@@ -1766,6 +1770,13 @@ extension DashboardModel {
                 model.messageNeedsAttention = true
             }
         }
+    }
+
+    func suggestedRedmineImportID(from file: URL, generation: Bool,
+                                  perform: @escaping @Sendable (LocalStack, URL, Bool) throws -> String = {
+                                      try $0.suggestedRedmineImportID(from: $1, generation: $2)
+                                  }) async throws -> String {
+        try await Self.background(stack) { try perform($0, file, generation) }
     }
 
     func checkRedmineImport(_ folder: URL, id: String, name: String?) async throws -> RedmineImportReport {

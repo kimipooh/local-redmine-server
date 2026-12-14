@@ -9,6 +9,7 @@ Start with the failed step and the site’s current status. **Service logs** sho
 - **Missing software**. Run **Check Required Software…**. If a package or module is missing, install the required Homebrew formula and check again. Confirm Ruby and Bundler versions.
 - **Port in use**. Another process may already be listening. Compare the reported port with other running sites. Stop the conflicting service if you control it, or choose a free manual LAN port and restart if the conflict is on the LAN.
 - **Redmine or MariaDB fails to start**. Find the first failing service in the logs. If MariaDB fails, check the 11.8 installation and disk space. If Puma fails after a Ruby change, check compatibility with the installed Redmine and gems. Starting alone does not reinstall gems.
+- **HTTP 503 just after startup**. In testing, an overdue periodic backup started just after startup and briefly interrupted web access. The app now waits one minute after it detects a fully running site before starting a periodic backup. During capture, even for a manual backup, Puma pauses and Apache may return HTTP 503. Check that the backup has finished in **Save and restore**, then reload the page. If no backup is running or the error persists, check Puma and Apache in **Service logs**.
 - **Out of space**. A compressed backup can expand considerably. Check free space on both the local and backup volumes. Free space outside the site and recovery folders before retrying.
 
 ## Backup and restore

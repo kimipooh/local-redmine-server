@@ -18,7 +18,7 @@ Backup interval counts from the last successful save. New setups start enabled a
 
 Time of day uses one local time (HH:mm) on this Mac, every day or on selected weekdays. Settings shows the next date, weekday and time. A daily 02:00 backup stays at 02:00 even if yesterday’s backup ran late. If daylight saving time skips that time, the backup runs at the first valid time afterward. If the time repeats, only the first occurrence counts.
 
-Both schedules require the GUI app to have been open for at least one minute and a regular site to be running. Quitting the app stops periodic backups even if the site keeps running. The app never starts stopped, database-only or test sites for a periodic backup.
+For both schedules, the app waits one minute after it detects that a regular site is fully running. A backup already due or falling due during that minute runs after the wait. Quitting the app stops periodic backups even if the site keeps running. The app never starts stopped, database-only or test sites for a periodic backup.
 
 After sleep or a restart, a time-of-day schedule catches up at most once, for the latest missed time. It skips times before activation, while disabled, before the app first saw the site in this mode or before a restore. A successful backup that began capturing data at or after the scheduled time counts, including a manual or quit backup. Publication must also succeed when configured. A failed backup gets up to three retries five minutes apart. A newer scheduled time takes priority.
 

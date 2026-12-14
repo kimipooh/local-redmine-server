@@ -352,7 +352,7 @@
 "redmine.run.next.database" = "DB のみ稼働中。通常運転で定期保存を再開します。";
 "redmine.run.next.trial" = "試行サイトは定期保存の対象外です。";
 "redmine.run.next.disabled" = "定期バックアップは無効です。";
-"redmine.run.next.grace" = "アプリ起動後 1 分間の猶予中";
+"redmine.run.next.grace" = "通常稼働の確認後 1 分間の猶予中";
 "redmine.run.next.busy" = "他の処理の終了待ち";
 "redmine.run.next.retry" = "再試行待ち";
 "redmine.run.next.scheduleError" = "予定設定が破損しているか、読み取れません。「設定」の「定期バックアップ」を確認してください。";

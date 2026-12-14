@@ -8,6 +8,8 @@ The verified migration procedure uses Redmine 7.0.4 on the destination and sourc
 
 ![Import from backup showing the backup format choices and the original database cipher key field](../screenshots/import-en.png)
 
+The app checks for an available site ID in the background. You can type an ID or change your selection while it checks. The app keeps the ID you enter. Wait for the check to finish before starting validation or import.
+
 ## Local Web Stack 1.1.0
 
 The import accepts saved generations that record Redmine 7.0.4. For 1.0.0, a saved generation created with the Local Web Stack 1.1.0 release ZIP was imported on a real system, and its tickets and attachment SHA-256 hashes matched.

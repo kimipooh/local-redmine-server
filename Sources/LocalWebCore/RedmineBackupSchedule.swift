@@ -192,14 +192,21 @@ extension LocalStack {
         }
     }
 
-    package func redmineBackupScheduleSites() throws -> [String: RedmineSaveStatus] {
+    func redmineBackupFullGeneration(_ context: RedmineContext) -> UUID? {
+        guard (try? confirmedRedmineMaintenanceScope(context, allowDatabaseOnly: true)) == .full,
+              let ack = try? context.scopeRecord(RedmineScopeAcknowledgement.self, at: context.scopeAck),
+              ack.scope == .full, ack.failure == nil, ack.creationId == context.creationId else { return nil }
+        return ack.generation
+    }
+
+    package func redmineBackupScheduleSites() throws -> [String: RedminePeriodicSite] {
         guard !entryIsMissing(layout.settings) else { return [:] }
         let sites = try redmineQuitCandidates()
         return Dictionary(uniqueKeysWithValues: sites.compactMap { site in
             guard let context = try? redmineShutdownContext(site.id),
-                  (try? confirmedRedmineMaintenanceScope(context, allowDatabaseOnly: true)) == .full else { return nil }
+                  let generation = redmineBackupFullGeneration(context) else { return nil }
             let status = (try? RedmineSaveStatus.read(context)) ?? RedmineSaveStatus(creationID: context.creationId)
-            return (site.id, status)
+            return (site.id, RedminePeriodicSite(status: status, fullGeneration: generation))
         })
     }
 }

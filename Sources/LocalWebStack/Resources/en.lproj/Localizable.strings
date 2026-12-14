@@ -352,7 +352,7 @@
 "redmine.run.next.database" = "Database only. Start the full site to resume backups.";
 "redmine.run.next.trial" = "Test sites are excluded from periodic backups.";
 "redmine.run.next.disabled" = "Periodic backups are disabled.";
-"redmine.run.next.grace" = "Waiting for the first minute after launch.";
+"redmine.run.next.grace" = "Waiting one minute after detecting a fully running site.";
 "redmine.run.next.busy" = "Waiting for another operation to finish.";
 "redmine.run.next.retry" = "Waiting to retry.";
 "redmine.run.next.scheduleError" = "Schedule settings are damaged or unreadable. Check Periodic Backups in Settings.";

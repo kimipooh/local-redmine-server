@@ -512,18 +512,17 @@ final class DashboardScreenshotsTests: XCTestCase {
         hosting.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
         let webView = try XCTUnwrap(findWebView(in: hosting))
+        XCTAssertFalse(webView.configuration.defaultWebpagePreferences.allowsContentJavaScript)
 
         let deadline = ContinuousClock.now + .seconds(10)
         while (webView.isLoading || webView.title != title), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertEqual(webView.title, title)
-        let helpSections = try await webView.evaluateJavaScript("""
-            ['about', 'start', 'sites', 'architecture', 'backup', 'restore', 'another-mac',
-             'lan', 'troubleshooting', 'updates', 'migration', 'cli'].every(id =>
-                document.getElementById(id) && document.querySelector('nav a[href="#' + id + '"]'))
-            """)
-        XCTAssertEqual(helpSections as? Bool, true)
+        let links = try await webView.evaluateJavaScript("Array.from(document.querySelectorAll('nav a'), a => a.hash.slice(1))")
+        let anchors = try XCTUnwrap(links as? [String])
+        XCTAssertEqual(anchors, ["about", "start", "sites", "architecture", "backup", "restore", "another-mac",
+                                 "lan", "troubleshooting", "updates", "migration", "cli"])
         let dark = try await webView.evaluateJavaScript("matchMedia('(prefers-color-scheme: dark)').matches")
         XCTAssertEqual(dark as? Bool, appearance == .darkAqua)
         let loaded = try await webView.evaluateJavaScript("""
@@ -532,13 +531,43 @@ final class DashboardScreenshotsTests: XCTestCase {
             """)
         XCTAssertEqual(loaded as? Bool, true)
         try await saveHelpSnapshot(webView, to: output)
-        for (anchor, name) in helpDiagrams {
-            try await webView.evaluateJavaScript("document.querySelector('nav a[href=\"#\(anchor)\"]').click(); undefined")
-            let until = ContinuousClock.now + .seconds(5)
-            while webView.url?.fragment != anchor, ContinuousClock.now < until {
-                try await Task.sleep(for: .milliseconds(20))
+        let mode = appearance == .darkAqua ? "dark" : "light"
+        for (index, anchor) in anchors.enumerated() {
+            for click in 1...2 {
+                // Move back to the contents without changing the fragment before the second click.
+                let top = try await webView.evaluateJavaScript("scrollTo(0, 0); scrollY")
+                XCTAssertEqual(top as? Double, 0)
+                try await webView.evaluateJavaScript("document.querySelectorAll('nav a')[\(index)].click(); undefined")
+                let until = ContinuousClock.now + .seconds(5)
+                var stable = 0
+                var previous: [Double] = []
+                repeat {
+                    try await Task.sleep(for: .milliseconds(30))
+                    let position = try await webView.evaluateJavaScript("""
+                        (() => {
+                            const link = document.querySelectorAll('nav a')[\(index)];
+                            const heading = document.querySelector(link.hash + ' > h2');
+                            if (!heading || location.hash !== link.hash ||
+                                !Array.from(document.images).every(img => img.complete && img.naturalWidth > 0)) return [];
+                            const r = heading.getBoundingClientRect();
+                            const height = document.scrollingElement.scrollHeight;
+                            const remaining = height - innerHeight - scrollY;
+                            return [r.top, r.bottom, innerHeight, remaining, height];
+                        })()
+                        """)
+                    let bounds = try XCTUnwrap(position as? [Double])
+                    // Sections have an 8px scroll margin. The last sections may hit the bottom first.
+                    if bounds.count == 5, bounds == previous, bounds[0] >= -1, bounds[1] <= bounds[2] + 1,
+                       bounds[0] <= 12 || abs(bounds[3]) <= 1 {
+                        stable += 1
+                    } else { stable = 0 }
+                    previous = bounds
+                } while stable < 2 && ContinuousClock.now < until
+                let context = "\(title) \(mode) #\(anchor) click \(click) \(previous)"
+                XCTAssertEqual(webView.url?.fragment, anchor, context)
+                XCTAssertEqual(stable, 2, context)
             }
-            XCTAssertEqual(webView.url?.fragment, anchor)
+            guard let name = helpDiagrams.first(where: { $0.0 == anchor })?.1 else { continue }
             let bounds = try await webView.evaluateJavaScript("""
                 (() => {
                     const r = document.querySelector('#\(anchor) img[src="diagram-\(name).svg"]').getBoundingClientRect();
@@ -549,7 +578,6 @@ final class DashboardScreenshotsTests: XCTestCase {
             let config = WKSnapshotConfiguration()
             config.rect = CGRect(x: rect[0], y: rect[1], width: rect[2], height: rect[3]).integral
             XCTAssertTrue(webView.bounds.contains(config.rect), name)
-            let mode = appearance == .darkAqua ? "dark" : "light"
             let url = output.deletingLastPathComponent().appending(path: "help-\(name)-\(mode).png")
             try await saveHelpSnapshot(webView, to: url)
             try await saveHelpSnapshot(webView, to: url.deletingLastPathComponent().appending(path: "diagram-\(name)-\(mode).png"),

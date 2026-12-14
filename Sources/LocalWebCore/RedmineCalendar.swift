@@ -207,9 +207,37 @@ package struct RedmineCalendarDecision: Sendable {
     package var futureWarning = false
 }
 
+package struct RedminePeriodicSite: Sendable {
+    package let status: RedmineSaveStatus
+    let fullGeneration: UUID
+}
+
+package struct RedmineBackupStartupGrace {
+    private var until: [UUID: TimeInterval] = [:]
+
+    package init() {}
+
+    // A new full acknowledgement also catches a restart between two monitor polls.
+    // Keep the schedule and its pending occurrence intact while the site settles.
+    package mutating func observe(_ sites: [String: RedminePeriodicSite], clock: RedmineScheduleClock) -> [String: Date] {
+        let elapsed = clock.elapsed()
+        let now = clock.now()
+        var active: [UUID: TimeInterval] = [:]
+        var waiting: [String: Date] = [:]
+        for (site, runtime) in sites {
+            let generation = runtime.fullGeneration
+            let end = until[generation] ?? elapsed + 60
+            active[generation] = end
+            if end > elapsed { waiting[site] = now + (end - elapsed) }
+        }
+        until = active
+        return waiting
+    }
+}
+
 package struct RedminePeriodicSnapshot: Sendable {
     package let schedule: RedmineBackupSchedule
-    package var sites: [String: RedmineSaveStatus] = [:]
+    package var sites: [String: RedminePeriodicSite] = [:]
     package var decisions: [String: RedmineCalendarDecision] = [:]
     package var warnings: [String: String] = [:]
     package var invalidStates: Set<UUID> = []
@@ -237,7 +265,7 @@ extension LocalStack {
                               entryIsMissing(context.restoreJournal) else { continue }
                         let status = try RedmineSaveStatus.read(context)
                         let previous = try RedmineCalendarState.read(context)
-                        let full = (try? confirmedRedmineMaintenanceScope(context, allowDatabaseOnly: true)) == .full
+                        let generation = redmineBackupFullGeneration(context)
                         let now = clock.now()
                         // Observe stopped sites too, so a later return to full can catch up.
                         var state = previous ?? RedmineCalendarState(creationID: context.creationId,
@@ -247,7 +275,7 @@ extension LocalStack {
                             state.phase = .idle
                         }
                         let decision = state.evaluate(schedule, now: now, zone: clock.zone(),
-                            elapsed: clock.elapsed() - started, full: full, successStarted: status.lastSuccessStartedAt)
+                            elapsed: clock.elapsed() - started, full: generation != nil, successStarted: status.lastSuccessStartedAt)
                         if previous != state { try state.write(context) }
                         if let ticket = decision.equivalent {
                             RedmineRunRecorder(context, trigger: .periodic, clock: clock, ticket: ticket)
@@ -257,8 +285,8 @@ extension LocalStack {
                             snapshot.futureStates.insert(context.creationId)
                             snapshot.warnings[site.id] = coreText("redmine.calendar-future", state.processedThrough)
                         }
-                        if full {
-                            snapshot.sites[site.id] = status
+                        if let generation {
+                            snapshot.sites[site.id] = RedminePeriodicSite(status: status, fullGeneration: generation)
                             snapshot.decisions[site.id] = decision
                         }
                     } catch {
