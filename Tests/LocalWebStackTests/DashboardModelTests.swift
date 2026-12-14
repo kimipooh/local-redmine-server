@@ -64,44 +64,129 @@ final class DashboardModelTests: XCTestCase {
         XCTAssertFalse(suggestion.inspecting)
     }
 
-    func testCalendarPreflightFailureDelaysOnlyFailedCreation() throws {
+    func testCalendarMonitorPrioritizesNewSlotDuringPersistedRetry() throws {
+        let due = try Date("2026-12-15T02:00:00Z", strategy: .iso8601)
+        var schedule = RedmineBackupSchedule()
+        schedule.calendar = try RedmineCalendarRule(time: "02:00", weekdays: RedmineCalendarRule.daily)
+        try schedule.prepare(previous: .init(), now: due - 90000)
+        let id = UUID()
+        var state = RedmineCalendarState(creationID: id, revision: try XCTUnwrap(schedule.revision), lowerBound: due - 90000)
+        var snapshot = RedminePeriodicSnapshot(schedule: schedule)
+        snapshot.sites["a"] = .init(status: .init(creationID: id), fullGeneration: UUID())
+        var delay = DashboardModel.CalendarDelay()
+        func poll(_ seconds: TimeInterval) -> Bool {
+            let elapsed = 180 + seconds
+            snapshot.decisions["a"] = state.evaluate(schedule, now: due + seconds, zone: .gmt,
+                                                     elapsed: elapsed, full: true, successStarted: nil)
+            delay.observe(snapshot, elapsed: elapsed)
+            return delay.due(id, at: elapsed)
+        }
+        XCTAssertTrue(poll(-60))
+        let late = try XCTUnwrap(snapshot.decisions["a"]?.ticket)
+        state.begin(late, now: due - 60)
+        state.finish(success: false, now: due - 60)
+        state = try JSONDecoder().decode(RedmineCalendarState.self, from: JSONEncoder().encode(state))
+        XCTAssertFalse(poll(-1))
+        XCTAssertEqual(snapshot.decisions["a"]?.next, due)
+        XCTAssertTrue(poll(0))
+        XCTAssertEqual(snapshot.decisions["a"]?.ticket?.attempt, 1)
+        XCTAssertEqual(snapshot.decisions["a"]?.ticket?.occurrence.day, "2026-12-15")
+    }
+
+    func testCalendarDelayUsesMonotonicTimeOnlyForContendedSlot() throws {
         let due = try Date("2026-12-14T02:00:00Z", strategy: .iso8601)
         var schedule = RedmineBackupSchedule()
         schedule.calendar = try RedmineCalendarRule(time: "02:00", weekdays: RedmineCalendarRule.daily)
-        try schedule.prepare(previous: .init(), now: due - 60)
-        let revision = try XCTUnwrap(schedule.revision)
-        let failed = UUID(), other = UUID()
-        var state = RedmineCalendarState(creationID: failed, revision: revision, lowerBound: due - 60)
+        try schedule.prepare(previous: .init(), now: due - 1)
+        let id = UUID(), other = UUID()
+        var state = RedmineCalendarState(creationID: id, revision: try XCTUnwrap(schedule.revision), lowerBound: due - 1)
+        var snapshot = RedminePeriodicSnapshot(schedule: schedule)
+        snapshot.sites["a"] = .init(status: .init(creationID: id), fullGeneration: UUID())
+        snapshot.sites["b"] = .init(status: .init(creationID: other), fullGeneration: UUID())
+        snapshot.decisions["a"] = state.evaluate(schedule, now: due, zone: .gmt, elapsed: 80, full: true, successStarted: nil)
+        snapshot.decisions["b"] = snapshot.decisions["a"]
         var delay = DashboardModel.CalendarDelay()
-        var attempts: [TimeInterval] = []
-        for offset in stride(from: 0, through: 300, by: 3) {
-            let elapsed = 80 + TimeInterval(offset)
-            delay.observe(revision: revision)
-            let decision = state.evaluate(schedule, now: due + TimeInterval(offset), zone: .gmt,
-                                          elapsed: elapsed, full: true, successStarted: nil)
-            // A failure before begin leaves the same first attempt due on every poll.
-            XCTAssertEqual(decision.ticket?.attempt, 1)
-            let candidates = [failed, other].filter { delay.canRetry($0, elapsed: elapsed) }
-            XCTAssertTrue(candidates.contains(other))
-            if candidates.first == failed {
-                attempts.append(elapsed)
-                delay.recordFailure(for: failed, at: elapsed)
-            }
-        }
-        XCTAssertEqual(attempts, [80, 380])
-        XCTAssertFalse(delay.canRetry(failed, elapsed: 381))
-        delay.observe(revision: UUID())
-        XCTAssertTrue(delay.canRetry(failed, elapsed: 381))
+        delay.observe(snapshot, elapsed: 80)
+        delay.deferSave(id, at: 80)
+        XCTAssertFalse(delay.due(id, at: 89))
+        XCTAssertTrue(delay.due(other, at: 89))
+        XCTAssertTrue(delay.due(id, at: 90))
+        delay.observe(.init(schedule: schedule, lockBusy: true), elapsed: 91)
+        XCTAssertFalse(delay.due(id, at: 100))
+        snapshot.decisions["a"] = state.evaluate(schedule, now: due + 86400, zone: .gmt, elapsed: 100, full: true, successStarted: nil)
+        delay.observe(snapshot, elapsed: 100)
+        XCTAssertTrue(delay.due(id, at: 100))
+        XCTAssertFalse(delay.due(other, at: 100))
+        XCTAssertTrue(delay.due(other, at: 101))
     }
 
-    func testCalendarDelayUsesMonotonicTimeForBusyAndLockContention() {
+    func testCalendarLockOpenFailureDefersOnlyTheFailedTicket() throws {
+        let root = canonical(fs.temporaryDirectory).appending(path: UUID().uuidString)
+        defer { try? removeIfPresent(root) }
+        let stack = LocalStack(home: root, redmineOnly: true)
+        let due = try Date("2026-12-14T02:00:00Z", strategy: .iso8601)
+        let schedule = try stack.updateRedmineBackupSchedule(now: { due - 1 }) {
+            $0.calendar = try RedmineCalendarRule(time: "02:00", weekdays: RedmineCalendarRule.daily)
+        }
+        // A directory in place of the lock file makes open fail before begin on every save.
+        let parent = root.appending(path: "redmine")
+        let site = Layout(root: parent.appending(path: "a"))
+        for folder in [parent, site.root, site.run, site.run.appending(path: ".save.lock")] {
+            try directory(folder, privateAccess: true)
+        }
+        let a = UUID(), b = UUID(), generation = UUID()
+        var state = RedmineCalendarState(creationID: a, revision: try XCTUnwrap(schedule.revision), lowerBound: due - 1)
+        var snapshot = RedminePeriodicSnapshot(schedule: schedule)
+        snapshot.sites["a"] = .init(status: .init(creationID: a), fullGeneration: generation)
+        snapshot.sites["b"] = .init(status: .init(creationID: b), fullGeneration: UUID())
+        snapshot.decisions["a"] = state.evaluate(schedule, now: due, zone: .gmt, elapsed: 80, full: true, successStarted: nil)
+        snapshot.decisions["b"] = snapshot.decisions["a"]
+        let ticket = try XCTUnwrap(snapshot.decisions["a"]?.ticket)
         var delay = DashboardModel.CalendarDelay()
-        XCTAssertFalse(delay.canStart(elapsed: 80, busy: true))
-        XCTAssertFalse(delay.canStart(elapsed: 89, busy: false))
-        XCTAssertTrue(delay.canStart(elapsed: 90, busy: false))
-        delay.deferSave(at: 91)
-        XCTAssertFalse(delay.canStart(elapsed: 100, busy: false))
-        XCTAssertTrue(delay.canStart(elapsed: 101, busy: false))
+        func poll(_ elapsed: TimeInterval) -> [UUID] {
+            delay.observe(snapshot, elapsed: elapsed)
+            return [a, b].filter { delay.due($0, at: elapsed) }
+        }
+        func failFirst(_ elapsed: TimeInterval) {
+            let result = Result {
+                try stack.saveRedminePeriodically(id: "a", creationID: a, lastSuccess: nil,
+                                                   fullGeneration: generation, ticket: ticket)
+            }
+            XCTAssertThrowsError(try result.get()) {
+                XCTAssertEqual($0.localizedDescription, coreText("stack.cannot-open-local-root-run-init-set"))
+            }
+            delay.record(result, for: a, at: elapsed)
+        }
+        XCTAssertEqual(poll(80), [a, b])
+        failFirst(80)
+        XCTAssertEqual(poll(83), [b])
+        XCTAssertEqual(delay.retryDelay(a, at: 83), 297)
+        delay.observe(.init(schedule: schedule, lockBusy: true), elapsed: 90)
+        XCTAssertEqual(poll(379), [b])
+        XCTAssertEqual(poll(380), [a, b])
+        failFirst(380)
+        XCTAssertEqual(poll(383), [b])
+        snapshot.decisions["a"] = state.evaluate(schedule, now: due + 86400, zone: .gmt, elapsed: 386, full: true, successStarted: nil)
+        XCTAssertEqual(poll(386), [a, b])
+        XCTAssertNil(delay.retryDelay(a, at: 386))
+    }
+
+    func testSnapshotContentionKeepsTomorrowsNextRunVisible() throws {
+        let now = try Date("2026-12-14T03:00:00Z", strategy: .iso8601)
+        let tomorrow = now + 23 * 3600
+        var schedule = RedmineBackupSchedule()
+        schedule.calendar = try RedmineCalendarRule(time: "02:00", weekdays: RedmineCalendarRule.daily)
+        try schedule.prepare(previous: .init(), now: now)
+        var state = RedmineCalendarState(creationID: UUID(), revision: try XCTUnwrap(schedule.revision), lowerBound: now)
+        let decision = state.evaluate(schedule, now: now, zone: .gmt, elapsed: 60, full: true, successStarted: nil)
+        let blocked = RedminePeriodicSnapshot(schedule: schedule, lockBusy: true)
+        var delay = DashboardModel.CalendarDelay()
+        delay.observe(blocked, elapsed: 61)
+        XCTAssertFalse(delay.deferred(state.creationID, at: 62))
+        XCTAssertEqual(RedmineNextBackup.resolve(service: .running, busy: blocked.lockBusy,
+                                                  next: decision.next, now: now), .scheduled(tomorrow))
+        XCTAssertEqual(RedmineNextBackup.resolve(service: .running, busy: blocked.lockBusy,
+                                                  next: decision.next, now: tomorrow), .waiting(.busy))
     }
 
     @MainActor
@@ -1120,7 +1205,7 @@ final class DashboardModelTests: XCTestCase {
         let model = DashboardModel(stack: stack, readStatus: { _ in
             StackStatus(services: [], sites: [], mode: .site, php: nil)
         })
-        model.reloadPHP()
+        model.reloadSites()
         await waitUntil { !model.busy }
         let sites = try XCTUnwrap(model.configuration?.sites)
         let tracker = try XCTUnwrap(sites.first { $0.id == "tracker" })
@@ -1179,7 +1264,7 @@ final class DashboardModelTests: XCTestCase {
         }, runRedmineControl: { _, action, _ in
             for await _ in action == .start ? start.stream : stop.stream {}
         })
-        model.reloadPHP()
+        model.reloadSites()
         await waitUntil { !model.busy }
         let sites = try XCTUnwrap(model.configuration?.sites)
         let tracker = try XCTUnwrap(sites.first { $0.id == "tracker" })

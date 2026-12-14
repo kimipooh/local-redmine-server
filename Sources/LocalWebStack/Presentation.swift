@@ -276,7 +276,8 @@ enum RedmineNextBackup: Equatable {
 
     static func resolve(service: RedmineServicePresentation, trial: Bool = false, enabled: Bool = true,
                         invalidSchedule: Bool = false, invalidState: Bool = false, future: Bool = false,
-                        grace: Bool = false, busy: Bool = false, retry: Bool = false, next: Date? = nil) -> Self {
+                        grace: Bool = false, busy: Bool = false, retry: Bool = false, next: Date? = nil,
+                        now: Date = Date()) -> Self {
         if trial { return .waiting(.trial) }
         if invalidSchedule { return .waiting(.scheduleError) }
         if !enabled { return .waiting(.disabled) }
@@ -286,22 +287,27 @@ enum RedmineNextBackup: Equatable {
         case .databaseOnly: return .waiting(.database)
         case .stopped, .startupFailed: return .waiting(.stopped)
         case .running: break
-        case .starting, .stopping, .scopePending: return .waiting(.busy)
+        case .starting, .stopping, .scopePending:
+            guard let next else { return .waiting(.unavailable) }
+            if next <= now { return .waiting(.busy) }
         default: return .waiting(.unavailable)
         }
-        if busy { return .waiting(.busy) }
+        if busy, let next, next <= now { return .waiting(.busy) }
         if grace { return .waiting(.grace, next) }
         if retry { return .waiting(.retry, next) }
         return next.map(Self.scheduled) ?? .waiting(.unavailable)
     }
 
     var label: String {
+        func format(_ date: Date) -> String {
+            RedmineCalendarRule.label(for: date, zone: .current, language: Localization.language)
+        }
         switch self {
         case .scheduled(let date):
-            return RedmineCalendarRule.label(for: date, zone: .current, language: Localization.language)
+            return format(date)
         case .waiting(let reason, let date):
             let message = appText("redmine.run.next." + reason.rawValue)
-            return [message, date.map(AppLocalization.date)].compactMap { $0 }.joined(separator: " · ")
+            return [message, date.map(format)].compactMap { $0 }.joined(separator: " · ")
         }
     }
 }

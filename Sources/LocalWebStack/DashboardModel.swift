@@ -300,7 +300,8 @@ final class DashboardModel: ObservableObject {
         var invalidStates: Set<UUID> = []
         var futureStates: Set<UUID> = []
         var grace: Set<String> = []
-        var busy = false
+        var saving = false
+        var lockBusy = false
     }
 
     func periodicFailure(_ site: DashboardSite) -> RedmineRun.Stage? {
@@ -316,7 +317,7 @@ final class DashboardModel: ObservableObject {
             trial: site.redmineTrial != nil || status.trial != nil, enabled: redmineSchedule.enabled,
             invalidSchedule: monitor.invalidSchedule, invalidState: id.map(monitor.invalidStates.contains) == true,
             future: id.map(monitor.futureStates.contains) == true, grace: monitor.grace.contains(site.id),
-            busy: busy || monitor.busy || times?.deferred == true, retry: times?.retrying == true, next: times?.next)
+            busy: busy || monitor.saving || monitor.lockBusy || times?.deferred == true, retry: times?.retrying == true, next: times?.next)
         return RedmineBackupActivity(history: status.backupRuns, pendingCount: status.pendingGenerations.count,
                                      next: next, times: times)
     }
@@ -637,34 +638,45 @@ final class DashboardModel: ObservableObject {
     }
 
     struct CalendarDelay {
-        private var until: TimeInterval = 0
-        private var revision: UUID?
-        private var retryAfter: [UUID: TimeInterval] = [:]
+        // A new revision, slot or persisted attempt supersedes any in-memory delay.
+        private var tickets: [UUID: RedmineCalendarTicket] = [:]
+        private var until: [UUID: (deadline: TimeInterval, retry: Bool)] = [:]
 
-        mutating func observe(revision: UUID?) {
-            guard self.revision != revision else { return }
-            self = CalendarDelay()
-            self.revision = revision
+        mutating func observe(_ snapshot: RedminePeriodicSnapshot, elapsed: TimeInterval) {
+            if snapshot.lockBusy {
+                for id in tickets.keys { deferSave(id, at: elapsed) }
+                return
+            }
+            var current: [UUID: RedmineCalendarTicket] = [:]
+            for (site, runtime) in snapshot.sites {
+                current[runtime.status.siteCreationID] = snapshot.decisions[site]?.ticket
+            }
+            until = until.filter { current[$0.key] == tickets[$0.key] && $0.value.deadline > elapsed }
+            tickets = current
         }
 
-        mutating func recordFailure(for creation: UUID, at elapsed: TimeInterval) {
-            retryAfter[creation] = elapsed + 300
+        mutating func deferSave(_ id: UUID, at elapsed: TimeInterval, for duration: TimeInterval = 10, retry: Bool = false) {
+            let deadline = elapsed + duration
+            if tickets[id] != nil, deadline > (until[id]?.deadline ?? 0) { until[id] = (deadline, retry) }
         }
 
-        func canRetry(_ creation: UUID, elapsed: TimeInterval) -> Bool {
-            elapsed >= (retryAfter[creation] ?? 0)
+        mutating func record(_ result: Result<RedmineSaveResult?, Error>, for id: UUID, at elapsed: TimeInterval) {
+            switch result {
+            case .failure: deferSave(id, at: elapsed, for: 300, retry: true)
+            case .success(nil): deferSave(id, at: elapsed)
+            case .success(.some): break
+            }
         }
 
-        func deferred(at elapsed: TimeInterval) -> Bool { elapsed < until }
-
-        mutating func deferSave(at elapsed: TimeInterval) {
-            until = elapsed + 10
+        func retryDelay(_ id: UUID, at elapsed: TimeInterval) -> TimeInterval? {
+            guard let delay = until[id], delay.retry, delay.deadline > elapsed else { return nil }
+            return delay.deadline - elapsed
         }
 
-        mutating func canStart(elapsed: TimeInterval, busy: Bool) -> Bool {
-            guard elapsed >= until else { return false }
-            if busy { deferSave(at: elapsed) }
-            return !busy
+        func deferred(_ id: UUID, at elapsed: TimeInterval) -> Bool { elapsed < (until[id]?.deadline ?? 0) }
+
+        func due(_ id: UUID, at elapsed: TimeInterval) -> Bool {
+            tickets[id] != nil && !deferred(id, at: elapsed)
         }
     }
 
@@ -699,9 +711,9 @@ final class DashboardModel: ObservableObject {
                     if let failures, periodicFailures != failures { periodicFailures = failures }
                     switch snapshot {
                     case .success(let snapshot):
+                        delay.observe(snapshot, elapsed: clock.elapsed())
                         if snapshot.lockBusy {
-                            backupMonitor.busy = true
-                            delay.deferSave(at: clock.elapsed())
+                            backupMonitor.lockBusy = true
                             break
                         }
                         let schedule = snapshot.schedule
@@ -712,18 +724,18 @@ final class DashboardModel: ObservableObject {
                             .map { $0.key + " — " + $0.value }.joined(separator: "\n")
                         let notice = warning.isEmpty ? nil : warning
                         if redmineScheduleWarning != notice { redmineScheduleWarning = notice }
-                        delay.observe(revision: schedule.revision)
                         let monitor = BackupMonitor(home: home, invalidStates: snapshot.invalidStates,
-                            futureStates: snapshot.futureStates, grace: Set(waiting.keys),
-                            busy: calendar && delay.deferred(at: clock.elapsed()))
+                            futureStates: snapshot.futureStates, grace: Set(waiting.keys))
                         if backupMonitor != monitor { backupMonitor = monitor }
                         if redmineSchedule != schedule { redmineSchedule = schedule }
                         deadlines = deadlines.filter { key, _ in sites.values.contains { $0.siteCreationID == key } }
                         let times = sites.map { site, status in
                             let id = status.siteCreationID
+                            let elapsed = clock.elapsed()
+                            let retryDelay = calendar ? delay.retryDelay(id, at: elapsed) : nil
                             let next: Date?
                             if calendar {
-                                next = snapshot.decisions[site]?.next
+                                next = retryDelay.map { clock.now() + $0 } ?? snapshot.decisions[site]?.next
                             } else {
                                 deadlines[id, default: .init()].observe(success: status.lastSuccessAt)
                                 next = deadlines[id]?.next(schedule, launchedAt: launchedAt)
@@ -732,10 +744,10 @@ final class DashboardModel: ObservableObject {
                             let useFallback = (fallback?.0 ?? .distantPast) > max(status.lastSuccessAt ?? .distantPast,
                                                                                   status.lastFailureAt ?? .distantPast)
                             let retrying = calendar
-                                ? snapshot.decisions[site]?.retrying == true
-                                    || (snapshot.decisions[site]?.ticket != nil && !delay.canRetry(id, elapsed: clock.elapsed()))
+                                ? retryDelay != nil || snapshot.decisions[site]?.retrying == true
                                 : (deadlines[id]?.retry ?? 0) > 0 && (next ?? .distantPast) > clock.now()
-                            let deferred = !calendar && deadlines[id]?.deferred(at: clock.now()) == true
+                            let deferred = calendar ? retryDelay == nil && delay.deferred(id, at: elapsed)
+                                : deadlines[id]?.deferred(at: clock.now()) == true
                             return (site, RedmineBackupTimes(creationID: id, retrying: retrying, deferred: deferred,
                                 success: status.lastSuccessAt, next: next.map { max($0, waiting[site] ?? .distantPast) },
                                 failureDate: useFallback ? fallback?.0 : status.lastFailureAt,
@@ -748,34 +760,35 @@ final class DashboardModel: ObservableObject {
                         let due = bySite.filter { site, time in
                             guard waiting[site] == nil else { return false }
                             guard calendar else { return (time.next ?? .distantFuture) <= now }
-                            guard let status = sites[site], snapshot.decisions[site]?.ticket != nil else { return false }
-                            return delay.canRetry(status.siteCreationID, elapsed: elapsed)
+                            return delay.due(time.creationID, at: elapsed)
                         }.min { ($0.value.next ?? .distantFuture, $0.key) < ($1.value.next ?? .distantFuture, $1.key) }
-                        if !Task.isCancelled, let id = due?.key, let status = sites[id],
-                           calendar ? delay.canStart(elapsed: clock.elapsed(), busy: busy) : !busy {
+                        if busy, calendar, let due { delay.deferSave(due.value.creationID, at: elapsed) }
+                        if !Task.isCancelled, !busy, let id = due?.key, let runtime = snapshot.sites[id] {
+                            let status = runtime.status
                             let creation = status.siteCreationID
                             let retry = deadlines[creation]?.retry ?? 0
-                            backupMonitor.busy = true
+                            backupMonitor.saving = true
                             let save = Task.detached(priority: .utility) {
                                 Result {
                                     try stack.saveRedminePeriodically(id: id, creationID: creation, lastSuccess: status.lastSuccessAt,
-                                        ticket: snapshot.decisions[id]?.ticket, retry: retry, clock: clock, started: started)
+                                        fullGeneration: runtime.fullGeneration, ticket: snapshot.decisions[id]?.ticket,
+                                        retry: retry, clock: clock, started: started)
                                 }
                             }
                             periodicSave = save
                             let result = await save.value
                             periodicSave = nil
+                            backupMonitor.saving = false
                             let now = clock.now()
+                            if calendar { delay.record(result, for: creation, at: clock.elapsed()) }
                             switch result {
                             case .success(nil):
-                                if calendar { delay.deferSave(at: clock.elapsed()) }
-                                else { deadlines[creation, default: .init()].deferUntil(now.addingTimeInterval(10)) }
+                                if !calendar { deadlines[creation, default: .init()].deferUntil(now.addingTimeInterval(10)) }
                             case .success(let save?):
                                 preflightFailures[creation] = nil
                                 if !calendar, save.publicationError != nil { deadlines[creation, default: .init()].recordFailure(at: now) }
                             case .failure(let error):
-                                if calendar { delay.recordFailure(for: creation, at: clock.elapsed()) }
-                                else { deadlines[creation, default: .init()].recordFailure(at: now) }
+                                if !calendar { deadlines[creation, default: .init()].recordFailure(at: now) }
                                 preflightFailures[creation] = (now, stack.redacted(error.localizedDescription))
                             }
                             if !busy, self.stack.home == home { await refreshConfiguration() }

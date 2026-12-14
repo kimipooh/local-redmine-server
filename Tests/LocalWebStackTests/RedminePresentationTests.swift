@@ -11,12 +11,26 @@ final class RedminePresentationTests: XCTestCase {
         XCTAssertEqual(RedmineNextBackup.resolve(service: .running, trial: true), .waiting(.trial))
         XCTAssertEqual(RedmineNextBackup.resolve(service: .running, enabled: false), .waiting(.disabled))
         XCTAssertEqual(RedmineNextBackup.resolve(service: .running, grace: true, next: date), .waiting(.grace, date))
-        XCTAssertEqual(RedmineNextBackup.resolve(service: .running, busy: true), .waiting(.busy))
+        XCTAssertEqual(RedmineNextBackup.resolve(service: .running, busy: true, next: date, now: date), .waiting(.busy))
         XCTAssertEqual(RedmineNextBackup.resolve(service: .running, retry: true, next: date), .waiting(.retry, date))
         XCTAssertEqual(RedmineNextBackup.resolve(service: .running, invalidSchedule: true), .waiting(.scheduleError))
         XCTAssertEqual(RedmineNextBackup.resolve(service: .running, invalidState: true), .waiting(.stateError))
         XCTAssertEqual(RedmineNextBackup.resolve(service: .running, future: true), .waiting(.future))
         XCTAssertEqual(RedmineNextBackup.resolve(service: .unavailable), .waiting(.unavailable))
+    }
+
+    func testAllDatedNextRunLabelsIncludeWeekdayAndTime() throws {
+        let date = try XCTUnwrap(Calendar(identifier: .gregorian).date(from:
+            DateComponents(year: 2026, month: 12, day: 15, hour: 2, minute: 0)))
+        for language in ["en", "ja"] {
+            Localization.$languageOverride.withValue(language) {
+                let expected = language == "en" ? "2026-12-15 (Tue) 02:00" : "2026-12-15 (火) 02:00"
+                XCTAssertEqual(RedmineNextBackup.scheduled(date).label, expected)
+                for reason in [RedmineNextBackup.Reason.grace, .retry, .future] {
+                    XCTAssertTrue(RedmineNextBackup.waiting(reason, date).label.hasSuffix(expected))
+                }
+            }
+        }
     }
 
     func testBackupRunPresentationInBothLanguages() throws {

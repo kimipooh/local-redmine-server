@@ -1955,11 +1955,13 @@ extension LocalStack {
                         let effective = try startScopedWeb(config, candidate: candidate, process: ack.supervisor, termination: termination, children: children)
                         resolved = effective
                         config = RedmineConfiguration(context: context, journal: config.journal, lanBinding: effective.binding)
-                        continue
+                        ack = RedmineScopeAcknowledgement(site: ack.site, creationId: ack.creationId, generation: UUID(),
+                            scope: .full, supervisor: ack.supervisor, database: ack.database)
+                    } else {
+                        ack = RedmineScopeAcknowledgement(site: ack.site, creationId: ack.creationId, generation: UUID(),
+                            scope: .db, supervisor: ack.supervisor, database: ack.database)
+                        try recordRedmineStartupFailure(LocalWebError(fault), context: context)
                     }
-                    ack = RedmineScopeAcknowledgement(site: ack.site, creationId: ack.creationId, generation: UUID(),
-                        scope: .db, supervisor: ack.supervisor, database: ack.database)
-                    try recordRedmineStartupFailure(LocalWebError(fault), context: context)
                 } catch {
                     ack.webClosureUnverified = true
                     ack.failure = StoredMessage(error)

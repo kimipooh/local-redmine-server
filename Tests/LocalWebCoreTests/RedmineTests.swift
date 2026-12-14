@@ -3680,7 +3680,7 @@ extension RedmineTests {
 
             XCTAssertTrue(try stack.redmineBackupScheduleSites().isEmpty)
             XCTAssertNil(try stack.saveRedminePeriodically(id: context.site.id, creationID: context.creationId,
-                                                           lastSuccess: nil))
+                                                           lastSuccess: nil, fullGeneration: UUID()))
             var skipped: [String] = []
             XCTAssertTrue(try stack.saveRedmineForQuit { event in
                 if case .redmine(let id, _, .skippedStopped) = event { skipped.append(id) }
@@ -3804,7 +3804,8 @@ extension RedmineTests {
             for save in [
                 { _ = try blocked.saveRedmine(id: context.site.id) },
                 { _ = try blocked.saveRedmine(id: context.site.id, quitting: true) },
-                { _ = try blocked.saveRedminePeriodically(id: context.site.id, creationID: context.creationId, lastSuccess: success) },
+                { _ = try blocked.saveRedminePeriodically(id: context.site.id, creationID: context.creationId,
+                    lastSuccess: success, fullGeneration: XCTUnwrap(stack.redmineBackupFullGeneration(context))) },
             ] {
                 XCTAssertThrowsError(try save()) { XCTAssertEqual($0.localizedDescription, reason) }
                 let status = try RedmineSaveStatus.read(context)
@@ -3841,7 +3842,7 @@ extension RedmineTests {
             }
             XCTAssertEqual(entered.wait(timeout: .now() + 10), .success)
             XCTAssertNil(try stack.saveRedminePeriodically(id: context.site.id, creationID: context.creationId,
-                                                           lastSuccess: nil))
+                                                           lastSuccess: nil, fullGeneration: UUID()))
             DispatchQueue.global().async {
                 results.setQuit(Result { try stack.saveRedmineForQuit { _ in } })
                 quitDone.signal()
@@ -3900,7 +3901,7 @@ extension RedmineTests {
                     } else {
                         XCTAssertNil(waiting[id])
                         let saved = try stack.saveRedminePeriodically(id: id, creationID: site.status.siteCreationID,
-                            lastSuccess: site.status.lastSuccessAt, ticket: ticket, clock: time, started: 0)
+                            lastSuccess: site.status.lastSuccessAt, fullGeneration: site.fullGeneration, ticket: ticket, clock: time, started: 0)
                         XCTAssertTrue(try XCTUnwrap(saved).published)
                     }
                 }
@@ -3927,6 +3928,139 @@ extension RedmineTests {
         XCTAssertEqual(waiting(["a": restarted], 350), ["a"])
     }
 
+    func testPeriodicSaveDefersWhenFullGenerationChangesUnderLock() throws {
+        let due = try Date("2026-12-14T02:00:00Z", strategy: .iso8601)
+        for calendar in [false, true] {
+            try withQuitSaveFixture(running: true) { stack, context, probe in
+                let id = context.site.id
+                try stack.updateRedmineBackupSchedule(now: { due - 120 }) {
+                    if calendar { $0.calendar = try RedmineCalendarRule(time: "02:00", weekdays: [1]) }
+                    else { $0.intervalSeconds = 60 }
+                }
+                func clock(_ offset: TimeInterval) -> RedmineScheduleClock {
+                    .init(now: { due + offset }, zone: { .gmt }, elapsed: { 120 + offset })
+                }
+                var grace = RedmineBackupStartupGrace()
+                let initial = try stack.redminePeriodicSnapshot(clock: clock(-60), started: 0)
+                XCTAssertEqual(grace.observe(initial.sites, clock: clock(-60))[id], due)
+                let ready = try stack.redminePeriodicSnapshot(clock: clock(0), started: 0)
+                XCTAssertNil(grace.observe(ready.sites, clock: clock(0))[id])
+                let old = try XCTUnwrap(ready.sites[id])
+                let ack = try XCTUnwrap(context.scopeRecord(RedmineScopeAcknowledgement.self, at: context.scopeAck))
+                try context.publishScope(.init(site: id, creationId: context.creationId, generation: UUID(),
+                                               scope: .full, supervisor: ack.supervisor, database: ack.database))
+                XCTAssertNil(try stack.saveRedminePeriodically(id: id, creationID: context.creationId, lastSuccess: nil,
+                    fullGeneration: old.fullGeneration, ticket: ready.decisions[id]?.ticket, clock: clock(0)))
+                XCTAssertTrue(probe.captures.isEmpty)
+                XCTAssertTrue(try RedmineRunHistory.read(context).runs.isEmpty)
+                let fresh = try stack.redminePeriodicSnapshot(clock: clock(1), started: 0)
+                XCTAssertEqual(grace.observe(fresh.sites, clock: clock(1))[id], due + 61)
+                XCTAssertEqual(fresh.decisions[id]?.ticket, ready.decisions[id]?.ticket)
+                if calendar { XCTAssertEqual(fresh.decisions[id]?.ticket?.attempt, 1) }
+            }
+        }
+    }
+
+    func testPeriodicSaveRechecksFullGenerationImmediatelyBeforeBackupRequest() throws {
+        let due = try Date("2026-12-14T02:00:00Z", strategy: .iso8601)
+        for calendar in [false, true] {
+            try withQuitSaveFixture(running: true) { fixture, context, _ in
+                var stack = fixture
+                stack.redmineSaveCapture = nil // Exercise the actual request path with a synthetic supervisor.
+                let id = context.site.id
+                try stack.updateRedmineBackupSchedule(now: { due - 120 }) {
+                    if calendar { $0.calendar = try RedmineCalendarRule(time: "02:00", weekdays: [1]) }
+                    else { $0.intervalSeconds = 60 }
+                }
+                let clock = RedmineScheduleClock(now: { due }, zone: { .gmt }, elapsed: { 120 })
+                let ready = try stack.redminePeriodicSnapshot(clock: clock, started: 0)
+                let generation = try XCTUnwrap(ready.sites[id]?.fullGeneration)
+                let ticket = ready.decisions[id]?.ticket
+                XCTAssertEqual(ticket != nil, calendar)
+                let ack = try XCTUnwrap(context.scopeRecord(RedmineScopeAcknowledgement.self, at: context.scopeAck))
+                let replacement = UUID()
+                // The request lock protects removal of the old ready file and the final check.
+                try writeRedminePrivate(Data("stale".utf8), to: context.backupReady)
+                XCTAssertThrowsError(try stack.saveRedmine(id: id, quitting: false,
+                    scheduled: (context.creationId, nil, generation, ticket), clock: clock) { stage in
+                    guard case .saving = stage else { return }
+                    XCTAssertTrue(entryIsMissing(context.backupRequest))
+                    do {
+                        try context.publishScope(.init(site: id, creationId: context.creationId,
+                            generation: replacement, scope: .full, supervisor: ack.supervisor, database: ack.database))
+                    } catch { XCTFail("Could not simulate a restart: \(error)") }
+                }) { error in
+                    if calendar { XCTAssertEqual(error.localizedDescription, coreText("redmine.scope-unsupported")) }
+                    else { XCTAssertTrue(error is RedmineAutomaticSaveSkipped) }
+                }
+                XCTAssertEqual(stack.redmineBackupFullGeneration(context), replacement)
+                XCTAssertTrue(entryIsMissing(context.backupReady))
+                XCTAssertTrue(entryIsMissing(context.backupRequest))
+                let history = try RedmineRunHistory.read(context)
+                if calendar {
+                    XCTAssertEqual(history.runs.count, 1)
+                    XCTAssertEqual(history.runs.first?.result, .failed)
+                    XCTAssertEqual(history.periodicFailure, .capture)
+                    XCTAssertEqual(try RedmineCalendarState.read(context)?.phase,
+                                   .attempt(day: "2026-12-14", count: 1, retryAt: due + 300, inProgress: false))
+                } else {
+                    XCTAssertTrue(history.runs.isEmpty)
+                    XCTAssertNil(try RedmineSaveStatus.read(context).lastFailureAt)
+                }
+            }
+        }
+    }
+
+    func testCalendarPreflightPersistsAttemptsAndCheckingCheckpoint() throws {
+        try withQuitSaveFixture(running: true) { stack, context, probe in
+            let due = try Date("2026-12-14T02:00:00Z", strategy: .iso8601)
+            let id = context.site.id
+            try stack.updateRedmineBackupSchedule(now: { due - 120 }) {
+                $0.calendar = try RedmineCalendarRule(time: "02:00", weekdays: RedmineCalendarRule.daily)
+            }
+            func clock(_ date: Date) -> RedmineScheduleClock {
+                .init(now: { date }, zone: { .gmt }, elapsed: { 90 })
+            }
+            func snapshot(_ date: Date) throws -> RedminePeriodicSnapshot {
+                try LocalStack(home: stack.home, redmineOnly: true).redminePeriodicSnapshot(clock: clock(date), started: 0)
+            }
+            _ = try snapshot(due - 1)
+            let registrations = try Data(contentsOf: context.settings.sites)
+            for attempt in 1...4 {
+                let now = due + Double(attempt - 1) * 300
+                let current = try snapshot(now)
+                let ticket = try XCTUnwrap(current.decisions[id]?.ticket)
+                let generation = try XCTUnwrap(current.sites[id]?.fullGeneration)
+                XCTAssertEqual(ticket.attempt, attempt)
+                // Lose the shared registration between the poll and the locked preflight.
+                try encode([Site](), to: context.settings.sites)
+                var checked = false
+                XCTAssertThrowsError(try stack.saveRedmine(id: id, quitting: false,
+                    scheduled: (context.creationId, nil, generation, ticket), clock: clock(now)) { stage in
+                    guard case .checking = stage else { return XCTFail("unexpected capture") }
+                    checked = true
+                    let checkpoint = try? RedmineRunHistory.read(context).runs.first
+                    XCTAssertEqual(checkpoint?.result, .interrupted)
+                    XCTAssertEqual(checkpoint?.failureStage, .checking)
+                    XCTAssertEqual(checkpoint?.retry, attempt - 1)
+                    XCTAssertEqual(try? RedmineCalendarState.read(context)?.phase,
+                                   .attempt(day: "2026-12-14", count: attempt, retryAt: now + 300, inProgress: true))
+                })
+                try registrations.write(to: context.settings.sites)
+                XCTAssertTrue(checked)
+                let history = try RedmineRunHistory.read(context)
+                XCTAssertEqual(history.runs.count, attempt)
+                XCTAssertEqual(history.runs.first?.result, .failed)
+                XCTAssertEqual(history.periodicFailure, .checking)
+                XCTAssertEqual(history.periodicExhausted, attempt == 4)
+                XCTAssertNil(try snapshot(now + 299).decisions[id]?.ticket)
+            }
+            XCTAssertNil(try snapshot(due + 1200).decisions[id]?.ticket)
+            XCTAssertEqual(try snapshot(due + 86400).decisions[id]?.ticket?.attempt, 1)
+            XCTAssertTrue(probe.captures.isEmpty)
+        }
+    }
+
     func testCalendarLockedRecheckAndPersistence() throws {
         try withQuitSaveFixture(running: true) { stack, context, probe in
             let id = context.site.id
@@ -3941,12 +4075,14 @@ extension RedmineTests {
                 try stack.redminePeriodicSnapshot(clock: clock(date), started: 100)
             }
             XCTAssertNil(try snapshot(due - 1).decisions[id]?.ticket)
-            let ticket = try XCTUnwrap(snapshot(due).decisions[id]?.ticket)
+            let monitored = try snapshot(due)
+            let generation = try XCTUnwrap(monitored.sites[id]?.fullGeneration)
+            let ticket = try XCTUnwrap(monitored.decisions[id]?.ticket)
             XCTAssertEqual(ticket.lowerBound, due - 1)
             XCTAssertEqual(ticket.revision, initial.revision)
             func save(_ ticket: RedmineCalendarTicket, _ date: Date, creation: UUID? = nil) throws -> RedmineSaveResult? {
                 try stack.saveRedminePeriodically(id: id, creationID: creation ?? context.creationId,
-                    lastSuccess: nil, ticket: ticket, clock: clock(date), started: 100)
+                    lastSuccess: nil, fullGeneration: generation, ticket: ticket, clock: clock(date), started: 100)
             }
             XCTAssertNil(try save(ticket, due, creation: UUID()))
             XCTAssertNil(try save(ticket, due - 1))
@@ -3993,12 +4129,13 @@ extension RedmineTests {
             }
             _ = try ticket(due - 10)
             let first = try XCTUnwrap(ticket(due))
+            let generation = try XCTUnwrap(stack.redmineBackupFullGeneration(context))
             let store = RedmineGenerationStore(context: context)
             try store.checkSharedDirectories(create: true)
             XCTAssertEqual(chmod(store.shared.path, 0o500), 0)
             defer { _ = chmod(store.shared.path, 0o700) }
             let failed = try XCTUnwrap(stack.saveRedminePeriodically(id: id, creationID: context.creationId,
-                lastSuccess: nil, ticket: first, clock: clock(due)))
+                lastSuccess: nil, fullGeneration: generation, ticket: first, clock: clock(due)))
             XCTAssertNotNil(failed.publicationError)
             XCTAssertNil(try RedmineSaveStatus.read(context).lastSuccessStartedAt)
             XCTAssertNil(try ticket(due + 299))
@@ -4006,9 +4143,9 @@ extension RedmineTests {
             let retry = try XCTUnwrap(ticket(due + 300))
             XCTAssertEqual(retry.attempt, 2)
             XCTAssertNil(try stack.saveRedminePeriodically(id: id, creationID: context.creationId,
-                lastSuccess: nil, ticket: first, clock: clock(due + 300)))
+                lastSuccess: nil, fullGeneration: generation, ticket: first, clock: clock(due + 300)))
             let saved = try XCTUnwrap(stack.saveRedminePeriodically(id: id, creationID: context.creationId,
-                lastSuccess: nil, ticket: retry, clock: clock(due + 300)))
+                lastSuccess: nil, fullGeneration: generation, ticket: retry, clock: clock(due + 300)))
             XCTAssertTrue(saved.published && saved.reused)
             XCTAssertEqual(saved.generation.id, failed.generation.id)
             let history = try RedmineRunHistory.read(context)
@@ -4022,7 +4159,7 @@ extension RedmineTests {
             journal.restoredAt = due + 86401
             try writeRedmineJournal(journal, context: context)
             XCTAssertNil(try stack.saveRedminePeriodically(id: id, creationID: context.creationId,
-                lastSuccess: due + 300, ticket: stale, clock: clock(due + 86402)))
+                lastSuccess: due + 300, fullGeneration: generation, ticket: stale, clock: clock(due + 86402)))
             XCTAssertNil(try ticket(due + 86402))
             XCTAssertEqual(try RedmineCalendarState.read(context)?.lowerBound, journal.restoredAt)
             journal.installedAt = due + 172801
@@ -4210,7 +4347,8 @@ extension RedmineTests {
             XCTAssertNotNil(try store.localArchive(failed.generation.id))
             XCTAssertEqual(chmod(store.shared.path, 0o700), 0)
             let retry = try XCTUnwrap(stack.saveRedminePeriodically(id: context.site.id, creationID: context.creationId,
-                                     lastSuccess: RedmineSaveStatus.read(context).lastSuccessAt))
+                lastSuccess: RedmineSaveStatus.read(context).lastSuccessAt,
+                fullGeneration: XCTUnwrap(stack.redmineBackupFullGeneration(context))))
             XCTAssertTrue(retry.reused)
             XCTAssertTrue(retry.published)
             XCTAssertEqual(retry.generation.id, failed.generation.id)
@@ -4341,7 +4479,7 @@ extension RedmineTests {
         try Data("synthetic revision \(revision)".utf8).write(to: context.files.data.appending(path: "ibdata1"))
         let status = try RedmineSaveStatus.read(context)
         return try XCTUnwrap(stack.saveRedminePeriodically(id: context.site.id, creationID: context.creationId,
-                                                          lastSuccess: status.lastSuccessAt))
+            lastSuccess: status.lastSuccessAt, fullGeneration: XCTUnwrap(stack.redmineBackupFullGeneration(context))))
     }
 
     private func withQuitSaveFixture(probe: RedmineQuitCaptureProbe = .init(), running: Bool = false,
@@ -4653,7 +4791,7 @@ extension RedmineTests {
                 XCTAssertNotEqual(test.files.data, source.files.data)
                 XCTAssertEqual(try stack.redmineQuitCandidates().map(\.id), [source.site.id])
                 XCTAssertNil(try stack.redmineBackupScheduleSites()[test.site.id])
-                XCTAssertNil(try stack.saveRedminePeriodically(id: trial.site, creationID: test.creationId, lastSuccess: nil))
+                XCTAssertNil(try stack.saveRedminePeriodically(id: trial.site, creationID: test.creationId, lastSuccess: nil, fullGeneration: UUID()))
                 XCTAssertThrowsError(try stack.saveRedmine(id: trial.site))
                 XCTAssertThrowsError(try stack.publishRedmine(id: trial.site))
                 XCTAssertTrue(stack.redmineSharedHistory(id: trial.site, creationID: test.creationId).generations.isEmpty)
@@ -5020,6 +5158,52 @@ extension RedmineTests {
             }
             XCTAssertEqual(reports[0], reports[1], file: file, line: line)
             return reports[0]
+        }
+    }
+
+    func testVerifyGenerationCleanupFailureIsNotPassed() throws {
+        try withFixture(markProduct: true) { stack, _ in
+            let (context, _) = try workspace(stack, installed: true)
+            let store = RedmineGenerationStore(context: context)
+            try store.prepareLocal()
+            let (generation, _) = try generationSQLFixture(store, application: "1.2.0", body: "-- fixture", withDigest: true)
+            let args = ["--site", context.site.id, "--generation", generation.id.uuidString, "--source", "pending", "--json"]
+            let (report, _) = try GenerationInspection.$beforeRemoval.withValue({ work in
+                // Remove the synthetic contents before simulating a failed removal.
+                try fs.removeItem(at: work)
+                throw POSIXError(.EACCES)
+            }) {
+                try CLI.verifyGeneration(args[...], stack: stack, cancellation: .init())
+            }
+            XCTAssertTrue(report.checked.contains(.sql))
+            XCTAssertEqual(report.code, .internalError)
+            XCTAssertTrue(report.warnings.contains { $0.contains("lrs-verify-") })
+        }
+    }
+
+    func testVerifyGenerationCancellationDuringRemovalRespectsCleanupFailure() throws {
+        try withFixture(markProduct: true) { stack, _ in
+            let (context, _) = try workspace(stack, installed: true)
+            let store = RedmineGenerationStore(context: context)
+            try store.prepareLocal()
+            let (generation, _) = try generationSQLFixture(store, application: "1.2.0", body: "-- fixture", withDigest: true)
+            let args = ["--site", context.site.id, "--generation", generation.id.uuidString, "--source", "pending", "--json"]
+            for failRemoval in [false, true] {
+                let cancellation = RedmineImportCancellation()
+                let (report, _) = try GenerationInspection.$beforeRemoval.withValue({ work in
+                    cancellation.cancel()
+                    if failRemoval {
+                        try fs.removeItem(at: work)
+                        throw POSIXError(.EACCES)
+                    }
+                }) {
+                    try CLI.verifyGeneration(args[...], stack: stack, cancellation: cancellation)
+                }
+                XCTAssertTrue(cancellation.requested)
+                XCTAssertTrue(report.checked.contains(.sql))
+                XCTAssertEqual(report.code, failRemoval ? .internalError : .cancelled)
+                XCTAssertEqual(report.warnings.contains { $0.contains("lrs-verify-") }, failRemoval)
+            }
         }
     }
 

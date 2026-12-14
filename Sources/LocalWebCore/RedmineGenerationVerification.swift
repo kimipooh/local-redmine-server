@@ -226,6 +226,7 @@ final class GenerationInspection {
 
     #if DEBUG
     @TaskLocal static var availableBytes: (@Sendable (URL) -> UInt64)?
+    @TaskLocal static var beforeRemoval: (@Sendable (URL) throws -> Void)?
     @TaskLocal static var copying: (@Sendable () -> Void)?
     #endif
 
@@ -347,13 +348,20 @@ final class GenerationInspection {
             } catch { result.code = classify(error) }
             if !unchanged() { result.code = .changed }
         } catch { result.code = classify(error) }
+        if cancellation.requested { result.code = .cancelled }
         if created {
             do {
+                #if DEBUG
+                try Self.beforeRemoval?(work)
+                #endif
                 try fs.removeItem(at: work)
                 guard entryIsMissing(work) else { throw Code.internalError }
-            } catch { result.warnings.append(coreText("verify.cleanup", work.path)) }
+                if cancellation.requested { result.code = .cancelled }
+            } catch {
+                result.code = .internalError
+                result.warnings.append(coreText("verify.cleanup", work.path))
+            }
         }
-        if cancellation.requested { result.code = .cancelled }
         if result.code == .unsupportedFormat { result.warnings.append(coreText("verify.otherFormats")) }
         return result
     }

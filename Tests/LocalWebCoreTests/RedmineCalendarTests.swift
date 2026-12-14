@@ -194,6 +194,60 @@ final class RedmineCalendarTests: XCTestCase {
         XCTAssertEqual(next.ticket?.occurrence.day, "2026-12-15")
     }
 
+    func testFutureSuccessAndFutureAttemptCannotSkipDueSlot() throws {
+        let s = try schedule(since: due - 1)
+        var site = state(s)
+        let future = due + 6 * 86400
+        for now in [due, due + 86400] {
+            let decision = site.check(s, now, success: future)
+            XCTAssertEqual(decision.futureDay, "2026-12-20")
+            XCTAssertNil(decision.equivalent)
+            XCTAssertEqual(decision.ticket?.occurrence.date, now)
+            XCTAssertEqual(site.processedThrough, "")
+        }
+        let result = site.evaluate(s, now: due, zone: .gmt, elapsed: 60, full: true,
+                                   successStarted: due, successEnded: due + 1)
+        XCTAssertTrue(result.futureWarning)
+        XCTAssertEqual(result.ticket?.attempt, 1)
+        for count in [1, 4] {
+            site.phase = .attempt(day: "2026-12-20", count: count, retryAt: future + 300, inProgress: count == 4)
+            site = try restarted(site)
+            let decision = site.check(s, due)
+            XCTAssertTrue(decision.futureWarning)
+            XCTAssertEqual(decision.ticket?.attempt, 1)
+            XCTAssertEqual(site.processedThrough, "")
+        }
+    }
+
+    func testStartingCurrentSlotDiscardsFutureAttemptsAfterClockCorrection() throws {
+        let s = try schedule(since: due - 1)
+        var site = state(s)
+        let future = due + 6 * 86400
+        for count in 1...3 {
+            let now = future + Double(count - 1) * 300
+            let ticket = try XCTUnwrap(site.check(s, now).ticket)
+            XCTAssertEqual(ticket.attempt, count)
+            site.begin(ticket, now: now)
+            site.finish(success: false, now: now)
+        }
+        site = try restarted(site)
+        let corrected = site.check(s, due)
+        XCTAssertTrue(corrected.futureWarning)
+        XCTAssertEqual(corrected.futureDay, "2026-12-20")
+        let current = try XCTUnwrap(corrected.ticket)
+        XCTAssertEqual(current.occurrence.date, due)
+        XCTAssertEqual(current.attempt, 1)
+        site.begin(current, now: due)
+        XCTAssertEqual(site.phase, .attempt(day: "2026-12-14", count: 1, retryAt: due + 300, inProgress: true))
+        site.finish(success: true, now: due)
+        site = try restarted(site)
+        XCTAssertEqual(site.processedThrough, "2026-12-14")
+        XCTAssertFalse(site.check(s, due).futureWarning)
+        let fresh = try XCTUnwrap(site.check(s, future).ticket)
+        XCTAssertEqual(fresh.occurrence.date, future)
+        XCTAssertEqual(fresh.attempt, 1)
+    }
+
     func testCalendarTimezoneChangesAndRollback() throws {
         let s = try schedule()
         var site = state(s)
@@ -202,11 +256,16 @@ final class RedmineCalendarTests: XCTestCase {
         site.finish(success: true, now: due)
         for hours in [-8, 0, 9] {
             let zone = try XCTUnwrap(TimeZone(secondsFromGMT: hours * 3600))
-            XCTAssertNil(site.check(s, due + 36000, zone: zone).ticket)
+            let decision = site.check(s, due + 36000, zone: zone)
+            XCTAssertNil(decision.ticket)
+            XCTAssertEqual(decision.next, due + 86400 - Double(hours * 3600))
+            XCTAssertEqual(site.check(s, due - 1, zone: zone).next, due + 86400 - Double(hours * 3600))
         }
         XCTAssertTrue(site.check(s, due - 172800).futureWarning)
         XCTAssertFalse(site.check(s, due - 86400).futureWarning)
         XCTAssertNil(site.check(s, due - 1).ticket)
+        XCTAssertEqual(site.check(s, due - 1).next, due + 86400)
+        XCTAssertEqual(site.check(s, due - 30 * 86400).next, due + 86400)
         XCTAssertNil(site.check(s, due).ticket)
         XCTAssertNotNil(site.check(s, due + 86400).ticket)
     }

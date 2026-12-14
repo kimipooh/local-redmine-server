@@ -4,7 +4,7 @@
 
 A generation is a saved point in the site’s history. It includes a database export, attachments, selected settings and metadata. Restrict access to backups because they contain issue data and attachments. See [what gets saved and rebuilt](architecture.md).
 
-![Two paths for a saved generation. Check its integrity or restore and open the site.](../../Sources/LocalWebStack/Resources/en.lproj/diagram-backup-restore.svg)
+![Choose a generation to restore, or select a copy by location to check its integrity.](../../Sources/LocalWebStack/Resources/en.lproj/diagram-backup-restore.svg)
 
 ## Manual, periodic, and quit backups
 
@@ -14,7 +14,7 @@ A generation is a saved point in the site’s history. It includes a database ex
 
 ### Schedule periodic backups
 
-Backup interval counts from the last successful save. New setups start enabled at 24 hours. Choose 30 minutes or 1, 3, 6, 12 or 24 hours. The app also preserves custom CLI intervals such as 73 seconds.
+Backup interval counts from the last successful save. New setups start enabled at 24 hours. Choose 30 minutes or 1, 3, 6, 12 or 24 hours. The app also preserves custom CLI intervals such as 73 seconds. Changing only the interval or retention count in a 1.1.0 schedule keeps its three-key format (`enabled`, `intervalSeconds`, `keep`).
 
 Time of day uses one local time (HH:mm) on this Mac, every day or on one or more selected days. Settings shows the next date, weekday and time. A daily 02:00 backup stays at 02:00 even if yesterday’s backup ran late. If daylight saving time skips that time, the backup runs at the first valid time afterward. If the time repeats, only the first occurrence counts.
 
@@ -22,7 +22,9 @@ Both schedules require the GUI to be open and a regular site to be fully running
 
 After the app detects full operation, it waits 60 seconds before starting any periodic backup, including one already due. Stopped sites, database-only operation and test sites are excluded. During capture, even a manual backup can briefly interrupt web access and cause HTTP 503. Choose a quiet time for backups.
 
-After sleep or a restart, a time-of-day schedule catches up at most once, for the latest missed time. It skips times before activation, while disabled, before the app first saw the site in this mode or before a restore. A successful backup that began capturing data at or after the scheduled time counts, including a manual or quit backup. Publication must also succeed when configured. A failed backup gets up to three retries five minutes apart. A newer scheduled time takes priority.
+After sleep or a restart, a time-of-day schedule catches up at most once, for the latest missed time. It skips times before activation, while disabled, before the app first saw the site in this mode or before a restore. A successful backup that began capturing data at or after the scheduled time counts, including a manual or quit backup. Publication must also succeed when configured. If the Mac’s clock moves back, the app warns you and ignores future backup timestamps when checking for an equivalent save. When a scheduled backup starts after the clock is corrected, the app discards attempts recorded for a date still in the future, allowing up to four fresh attempts when that date arrives.
+
+Each scheduled time allows four attempts, including the first. A failed preflight check counts as an attempt. If another operation holds the lock, the app waits without using an attempt. After a failure, the app waits five minutes before retrying. The count and retry time survive a restart. A new scheduled time takes priority immediately.
 
 For weekday backups at 02:00, choose **Time of day**, enter `02:00`, choose **Selected days**, check Monday through Friday and click **Apply Schedule**.
 
@@ -68,7 +70,7 @@ In **Save and restore → Check Integrity**, match the generation UUID and locat
 
 For regular v1 generations, the check covers the receipt and cleanup marker, archive size and SHA-256, compressed file structure, required files and configuration, and the content digest when recorded. It checks SQL syntax and order without executing SQL. Allow temporary disk space for copying and unpacking. You can cancel during the check. The site and backup history stay unchanged.
 
-The result lists completed and outstanding checks. Verification skips attachment references, row counts, cipher key validation and database replay. Passing does not guarantee a successful restore or a valid key. Restore verifies the data again. If the copy changed during verification, check whether a save or copy is still running before retrying.
+If the app cannot remove the temporary folder, verification fails (CLI exit code 1). Check the path in the warning for private data. The result lists completed and outstanding checks. Verification skips attachment references, row counts, cipher key validation and database replay. Passing does not guarantee a successful restore or a valid key. Restore verifies the data again. If the copy changed during verification, check whether a save or copy is still running before retrying.
 
 ![Passing integrity report for a shared generation listing unchecked references, counts, cipher key and restore](../screenshots/integrity-en.png)
 
@@ -90,7 +92,7 @@ Restore uses the Redmine version and distribution SHA-256 checksum recorded at b
 2. Allow free space for the archive copy, unpacked files, rebuilt site and previous data. Have internet access for release checks and downloads. If required, select the original key for encrypted database values with **Choose database cipher key file**. Continuing without it can make encrypted values such as two-factor authentication data unusable.
 3. Select the site. In **Save and restore → Choose a generation to restore**, compare the date, ID and source Mac if shown. Click **Restore** beside a verified generation stored locally or in the Data Folder. On a Mac without the site installed, choose **Restore on this Mac** for the intended history instead. Check the destination and confirm.
 
-Choose a generation in the app. You do not need to open either file. In this Data Folder example, the same generation ID (a UUID) names both the receipt with verification information and the compressed archive.
+Choose a generation in the app. Restore selects an available copy by generation ID. In this Data Folder example, the same generation ID (a UUID) names both the receipt with verification information and the compressed archive.
 
 ~~~
 Data Folder/

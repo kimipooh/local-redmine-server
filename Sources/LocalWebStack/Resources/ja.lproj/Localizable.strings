@@ -357,7 +357,7 @@
 "redmine.run.next.retry" = "再試行待ち";
 "redmine.run.next.scheduleError" = "予定設定が破損しているか、読み取れません。「設定」の「定期バックアップ」を確認してください。";
 "redmine.run.next.stateError" = "予定状態が破損しているか、読み取れません。「設定」の警告を確認してください。";
-"redmine.run.next.future" = "予定記録が未来日付です。時計とタイムゾーンを確認してください。";
+"redmine.run.next.future" = "バックアップの記録が現在時刻より先です。時計とタイムゾーンを確認してください。";
 "redmine.run.next.unavailable" = "定期保存の対象か確認できません。";
 "redmine.last-save" = "最終ローカル保存成功";
 "redmine.last-publish" = "最終発行成功";

@@ -116,7 +116,8 @@ struct RedmineCalendarState: Codable, Equatable, Sendable {
 
     // The caller holds the root lock. A surviving in-progress marker is an interrupted attempt.
     mutating func evaluate(_ schedule: RedmineBackupSchedule, now: Date, zone: TimeZone,
-                           elapsed: TimeInterval, full: Bool, successStarted: Date?) -> RedmineCalendarDecision {
+                           elapsed: TimeInterval, full: Bool, successStarted: Date?,
+                           successEnded: Date? = nil) -> RedmineCalendarDecision {
         var decision = RedmineCalendarDecision()
         guard let rule = schedule.calendar, let current = schedule.revision,
               let effective = schedule.effectiveFrom else { return decision }
@@ -129,7 +130,13 @@ struct RedmineCalendarState: Codable, Equatable, Sendable {
         let calendar = RedmineCalendarRule.localCalendar(zone)
         let lower = max(effective, lowerBound)
         let latest = rule.occurrence(relativeTo: now, zone: zone, future: false)
-        if case let .attempt(day, count, retryAt, true) = phase {
+        let today = RedmineCalendarRule.day(now, in: calendar)
+        let successTime = max(successStarted ?? .distantPast, successEnded ?? .distantPast)
+        if successTime > now { decision.futureDay = RedmineCalendarRule.day(successTime, in: calendar) }
+        if case let .attempt(day, _, _, _) = phase, day > today {
+            // Do not promote a future interrupted fourth attempt to processedThrough.
+            decision.futureDay = day
+        } else if case let .attempt(day, count, retryAt, true) = phase {
             // A crash after writing save-status but before clearing the marker also counts as success.
             if count == 4 {
                 processedThrough = day
@@ -138,17 +145,24 @@ struct RedmineCalendarState: Codable, Equatable, Sendable {
                 phase = .attempt(day: day, count: count, retryAt: retryAt, inProgress: false)
             }
         }
-        if let tomorrow = calendar.date(byAdding: .day, value: 1, to: now) {
-            decision.futureWarning = processedThrough > RedmineCalendarRule.day(tomorrow, in: calendar)
+        if let tomorrow = calendar.date(byAdding: .day, value: 1, to: now),
+           processedThrough > RedmineCalendarRule.day(tomorrow, in: calendar) {
+            decision.futureDay = processedThrough
         }
         if full {
-            let next = rule.occurrence(relativeTo: max(now, lower - 1), zone: zone, future: true)
-            if let next, next.day > processedThrough { decision.next = next.date }
+            var start = max(now, lower - 1)
+            // Jump over processed local days even after a large clock rollback.
+            if processedThrough >= today,
+               let date = try? Date(processedThrough + "T00:00:00Z", strategy: .iso8601) {
+                let components = RedmineCalendarRule.localCalendar(.gmt).dateComponents([.year, .month, .day], from: date + 86400)
+                if let following = calendar.date(from: components) { start = max(start, following - 1) }
+            }
+            decision.next = rule.next(after: start, zone: zone)
         }
         guard let latest, latest.date >= lower, latest.day > processedThrough else { return decision }
         var attempt = 1
         var earliest = latest.date
-        if case let .attempt(day, count, retryAt, _) = phase {
+        if case let .attempt(day, count, retryAt, _) = phase, day <= today {
             guard latest.day >= day else { return decision }
             if latest.day == day {
                 attempt = count + 1
@@ -158,7 +172,7 @@ struct RedmineCalendarState: Codable, Equatable, Sendable {
                 phase = .idle
             }
         }
-        if let successStarted, successStarted >= latest.date {
+        if let successStarted, successStarted >= latest.date, successTime <= now {
             decision.equivalent = RedmineCalendarTicket(revision: current, occurrence: latest,
                                                          lowerBound: lowerBound, attempt: attempt)
             processedThrough = latest.day
@@ -208,12 +222,13 @@ package struct RedmineCalendarDecision: Sendable {
     package var retrying = false
     package var ticket: RedmineCalendarTicket?
     package var next: Date?
-    package var futureWarning = false
+    var futureDay: String?
+    package var futureWarning: Bool { futureDay != nil }
 }
 
 package struct RedminePeriodicSite: Sendable {
     package let status: RedmineSaveStatus
-    let fullGeneration: UUID
+    package let fullGeneration: UUID
 }
 
 package struct RedmineBackupStartupGrace {
@@ -279,15 +294,16 @@ extension LocalStack {
                             state.phase = .idle
                         }
                         let decision = state.evaluate(schedule, now: now, zone: clock.zone(),
-                            elapsed: clock.elapsed() - started, full: generation != nil, successStarted: status.lastSuccessStartedAt)
+                            elapsed: clock.elapsed() - started, full: generation != nil,
+                            successStarted: status.lastSuccessStartedAt, successEnded: status.lastSuccessAt)
                         if previous != state { try state.write(context) }
                         if let ticket = decision.equivalent {
                             RedmineRunRecorder(context, trigger: .periodic, clock: clock, ticket: ticket)
                                 .checkpoint(.skippedEquivalent)
                         }
-                        if decision.futureWarning {
+                        if let day = decision.futureDay {
                             snapshot.futureStates.insert(context.creationId)
-                            snapshot.warnings[site.id] = coreText("redmine.calendar-future", state.processedThrough)
+                            snapshot.warnings[site.id] = coreText("redmine.calendar-future", day)
                         }
                         if let generation {
                             snapshot.sites[site.id] = RedminePeriodicSite(status: status, fullGeneration: generation)

@@ -357,7 +357,7 @@
 "redmine.run.next.retry" = "Waiting to retry.";
 "redmine.run.next.scheduleError" = "Schedule settings are damaged or unreadable. Check Periodic Backups in Settings.";
 "redmine.run.next.stateError" = "Schedule state is damaged or unreadable. See the warning in Settings.";
-"redmine.run.next.future" = "A scheduled run is recorded in the future. Check the clock and time zone.";
+"redmine.run.next.future" = "A backup record is ahead of the current time. Check the clock and time zone.";
 "redmine.run.next.unavailable" = "Cannot confirm eligibility for periodic backups.";
 "redmine.last-save" = "Last successful local save";
 "redmine.last-publish" = "Last successful publication";

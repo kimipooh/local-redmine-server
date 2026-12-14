@@ -30,7 +30,7 @@ Use **Save and restore → Back Up Now** to save a point in time called a genera
 
 - In **Settings → Periodic Backups**, [choose a local time](docs/en/backup.md#schedule-periodic-backups) every day or on selected days, or keep an interval from the last success. Periodic backups require the GUI to stay open and wait one minute after the app detects a fully running regular site. Quitting separately backs up running regular sites.
 - In **Save and restore**, [review recent runs on this Mac](docs/en/backup.md#check-backup-results), compare local saves with publication to the shared folder and check the next backup.
-- Use [Check Integrity](docs/en/backup.md#check-a-copy-before-restoring) to check one generation at a specific location. [Restoring a generation](docs/en/backup.md#restore-on-the-same-mac) is a separate action that replaces local site data.
+- Use [Check Integrity](docs/en/backup.md#check-a-copy-before-restoring) to check one generation at a specific location. [Restoring a generation](docs/en/backup.md#restore-on-the-same-mac) automatically selects an available copy by generation ID and replaces local site data.
 
 To [move to another Mac](docs/en/another-mac.md), stop the source site and end database administration. Once Apache and Puma have stopped, choose **Save to the Shared Folder**. Wait for the whole Data Folder to finish copying or syncing before restoring. After handoff, use the site only on the destination Mac. Never sync the Local Environment Folder containing the live database.
 
