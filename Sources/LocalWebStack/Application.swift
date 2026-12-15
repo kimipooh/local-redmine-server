@@ -21,8 +21,41 @@ struct LocalRedmineServerApplication {
     }
 }
 
+struct QuitResponse {
+    enum Action: Equatable { case terminate, reply(Bool), none }
+    private var pending: NSApplication.TerminateReply?
+
+    static func reason(in event: NSAppleEventDescriptor?) -> OSType? {
+        let key = AEKeyword(kAEQuitReason)
+        guard let value = event?.paramDescriptor(forKeyword: key) ?? event?.attributeDescriptor(forKeyword: key)
+        else { return nil }
+        switch value.descriptorType {
+        case typeType: return value.typeCodeValue
+        case typeEnumerated: return value.enumCodeValue
+        default: return OSType(bitPattern: value.int32Value)
+        }
+    }
+
+    mutating func request(reason: OSType?) -> NSApplication.TerminateReply {
+        // Keep the ordinary event loop interactive until a system quit needs a reply.
+        let system = [kAEQuitAll, kAELogOut, kAEReallyLogOut, kAERestart, kAEShutDown]
+        let deferred = pending == .terminateLater || system.contains { OSType($0) == reason }
+        let response: NSApplication.TerminateReply = deferred ? .terminateLater : .terminateCancel
+        pending = response
+        return response
+    }
+
+    mutating func complete(_ allowed: Bool) -> Action {
+        guard let pending else { return .none }
+        self.pending = nil
+        if pending == .terminateLater { return .reply(allowed) }
+        return allowed ? .terminate : .none
+    }
+}
+
 @MainActor
 final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private var quitResponse = QuitResponse()
     private let model: DashboardModel
 
     override init() {
@@ -42,6 +75,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             .environment(\.locale, AppLocalization.locale)
             .task { [model] in await model.monitor() }
             .task { [model] in await model.monitorRedmineBackups() }
+            .task { [model] in await model.monitorSavePauses() }
         let window = NSWindow(contentViewController: NSHostingController(rootView: dashboard))
         window.title = "Local Redmine Server"
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
@@ -69,18 +103,18 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         quitLog.info("applicationShouldTerminate received")
-        switch model.quitState.terminationRequest {
-        case .waitForReply:
-            // AppKit has one pending termination decision. The original completion replies to it.
-            return .terminateLater
-        case .terminate:
-            return .terminateNow
-        case .begin:
-            break
-        }
-        model.requestQuit(completion: { allowed in
+        let request = model.quitState.terminationRequest
+        if request == .terminate { return .terminateNow }
+        let reason = QuitResponse.reason(in: NSAppleEventManager.shared().currentAppleEvent)
+        let response = quitResponse.request(reason: reason)
+        guard request == .begin else { return response }
+        model.requestQuit(completion: { [self] allowed in
             quitLog.info("AppKit termination reply: \(allowed, privacy: .public)")
-            sender.reply(toApplicationShouldTerminate: allowed)
+            switch quitResponse.complete(allowed) {
+            case .terminate: sender.terminate(nil)
+            case .reply(let allowed): sender.reply(toApplicationShouldTerminate: allowed)
+            case .none: break
+            }
         }, showSaveReport: { [model] text in
             let alert = NSAlert()
             alert.messageText = appText(model.stack.redmineOnly ? "redmine.quit-complete" : "application.database-save-completed")
@@ -101,7 +135,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         if let window { dismissSheets(on: window) }
         window?.makeKeyAndOrderFront(nil)
-        return .terminateLater
+        return response
     }
 
     func applicationWillTerminate(_ notification: Notification) {

@@ -302,6 +302,7 @@ final class GenerationInspection {
 
     func run(reporter: RedmineRestoreReporter?, store: () throws -> RedmineGenerationStore) -> Report {
         let trace = RestoreTrace(reporter)
+        trace.start(.checkGeneration, plan: RestoreStep.verification)
         do {
             if cancellation.requested { throw Code.cancelled }
             let initial = try store()
@@ -350,6 +351,8 @@ final class GenerationInspection {
         } catch { result.code = classify(error) }
         if cancellation.requested { result.code = .cancelled }
         if created {
+            if result.code != .passed { trace.preserveFailureLocation() }
+            trace.begin(.cleanUp)
             do {
                 #if DEBUG
                 try Self.beforeRemoval?(work)
@@ -362,6 +365,7 @@ final class GenerationInspection {
                 result.warnings.append(coreText("verify.cleanup", work.path))
             }
         }
+        trace.finish(result.code == .passed ? nil : .verification)
         if result.code == .unsupportedFormat { result.warnings.append(coreText("verify.otherFormats")) }
         return result
     }

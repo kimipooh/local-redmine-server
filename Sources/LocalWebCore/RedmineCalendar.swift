@@ -190,6 +190,7 @@ struct RedmineCalendarState: Codable, Equatable, Sendable {
         }
         guard full else { return decision }
         decision.retrying = attempt > 1 && earliest > now
+        decision.retryNumber = attempt - 1
         if elapsed < 60 { earliest = max(earliest, now + (60 - elapsed)) }
         decision.next = min(earliest, decision.next ?? .distantFuture)
         if earliest <= now {
@@ -229,6 +230,7 @@ struct RedmineCalendarState: Codable, Equatable, Sendable {
 package struct RedmineCalendarDecision: Sendable {
     var equivalent: RedmineCalendarTicket?
     package var retrying = false
+    package var retryNumber = 0
     package var ticket: RedmineCalendarTicket?
     package var next: Date?
     var futureDay: String?

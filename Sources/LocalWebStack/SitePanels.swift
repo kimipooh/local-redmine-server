@@ -14,15 +14,18 @@ struct RedmineCreationPanel: View {
     @State private var name = ""
     @State private var locale = Localization.language
     @State private var importing = false
+    @State private var presentingSteps = false
     @State private var dependencies: Result<RedmineDependencies, Error>?
 
     var body: some View {
-        DashboardPanel(title: appText("redmine.add-site"), close: { if !importing { close() } }) {
-            Picker(appText("redmine.import.mode"), selection: $mode) {
-                Text(appText("sitePanels.create-new")).tag(Mode.new)
-                Text(appText("redmine.import.title")).tag(Mode.backup)
-                Text(appText("redmine.restore-generation")).tag(Mode.generation)
-            }.pickerStyle(.radioGroup).disabled(importing)
+        DashboardPanel(title: appText("redmine.add-site"), close: close, closeDisabled: importing) {
+            if !importing && !presentingSteps {
+                Picker(appText("redmine.import.mode"), selection: $mode) {
+                    Text(appText("sitePanels.create-new")).tag(Mode.new)
+                    Text(appText("redmine.import.title")).tag(Mode.backup)
+                    Text(appText("redmine.restore-generation")).tag(Mode.generation)
+                }.pickerStyle(.radioGroup)
+            }
             if mode == .generation {
                 let candidates = (model.configuration?.sites ?? []).filter { model.hasRedmineBackup($0) }
                 if candidates.isEmpty { Text(appText("redmine.handoff-no-backup")) }
@@ -33,17 +36,21 @@ struct RedmineCreationPanel: View {
                     }.disabled(model.busy)
                 }
             } else {
-                TextField(appText("mampImportPanel.site-id"), text: $id).disabled(importing)
-                TextField(appText("mampImportPanel.display-name-optional"), text: $name).disabled(importing)
+                if !importing && !presentingSteps {
+                    TextField(appText("mampImportPanel.site-id"), text: $id)
+                    TextField(appText("mampImportPanel.display-name-optional"), text: $name)
+                }
                 if mode == .backup {
-                    Picker(appText("redmine.migration.format"), selection: $legacyGeneration) {
-                        Text(appText("redmine.migration.generation")).tag(true)
-                        Text("Hyper-V").tag(false)
-                    }.pickerStyle(.radioGroup).disabled(importing)
+                    if !importing && !presentingSteps {
+                        Picker(appText("redmine.migration.format"), selection: $legacyGeneration) {
+                            Text(appText("redmine.migration.generation")).tag(true)
+                            Text("Hyper-V").tag(false)
+                        }.pickerStyle(.radioGroup)
+                    }
                     if legacyGeneration {
                         RedmineGenerationImportPanel(model: model, id: $id, name: $name)
                     } else {
-                        RedmineImportPanel(model: model, id: $id, name: $name, running: $importing)
+                        RedmineImportPanel(model: model, id: $id, name: $name, running: $importing, presentingSteps: $presentingSteps)
                     }
                 } else {
                     TextField(appText("redmine.initial-language"), text: $locale)
@@ -107,7 +114,7 @@ struct SiteCreationPanel: View {
     @State private var redmineDependencyError: String?
 
     var body: some View {
-        DashboardPanel(title: appText("sitePanels.add-site"), close: { if !importing { close() } }) {
+        DashboardPanel(title: appText("sitePanels.add-site"), close: close, closeDisabled: importing) {
             Form {
                 Picker(appText("sitePanels.type"), selection: $kind) {
                     Text("WordPress").tag(SiteKind.wordpress)

@@ -4,6 +4,7 @@ import SwiftUI
 struct DashboardPanel<Content: View>: View {
     let title: String
     let close: () -> Void
+    var closeDisabled = false
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -12,6 +13,7 @@ struct DashboardPanel<Content: View>: View {
                 Text(title).font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button(appText("dashboardPanels.close"), action: close).keyboardShortcut(.cancelAction)
+                    .disabled(closeDisabled)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) { content() }

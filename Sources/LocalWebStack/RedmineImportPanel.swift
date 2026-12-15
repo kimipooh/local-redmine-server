@@ -22,7 +22,8 @@ final class RedmineImportSuggestion: ObservableObject {
         suggestedID = nil
         guard generation || id.wrappedValue.isEmpty else { return }
         start(selection: { (model.stack.home, id.wrappedValue) }) {
-            try await model.suggestedRedmineImportID(from: file, generation: generation)
+            do { return try await model.suggestedRedmineImportID(from: file, generation: generation) }
+            catch { throw ImportSuggestionError(reason: await model.safeError(error)) }
         } apply: { result in
             do {
                 let next = try result.get()
@@ -32,6 +33,11 @@ final class RedmineImportSuggestion: ObservableObject {
                 }
             } catch { failure.wrappedValue = error.localizedDescription }
         }
+    }
+
+    private struct ImportSuggestionError: LocalizedError {
+        let reason: String
+        var errorDescription: String? { reason }
     }
 
     @discardableResult
@@ -53,14 +59,38 @@ final class RedmineImportSuggestion: ObservableObject {
     }
 }
 
+struct HyperVProgressPanel: View {
+    let progress: RestoreProgress
+    let home: URL
+    let cancel, retry, discard: () -> Void
+
+    var body: some View {
+        if progress.end == nil {
+            Button(appText("redmine.import.cancel"), action: cancel)
+        } else if let state = progress.importState, state != .absent, state != .unknown {
+            HStack {
+                Button(appText("redmine.import.retry"), action: retry)
+                if state != .registered {
+                    Button(appText("redmine.import.discard"), role: .destructive, action: discard)
+                }
+            }
+        }
+        RestoreProgressView(progress: progress, service: appText("redmine.stopped"),
+                            locations: progress.records(in: home), embedded: true, close: {})
+            .id(progress.id)
+    }
+}
+
 struct RedmineImportPanel: View {
     @ObservedObject var model: DashboardModel
     @Binding var id: String
     @Binding var name: String
     @Binding var running: Bool
+    var presentingSteps: Binding<Bool> = .constant(false)
     @State private var folder: URL?
     @State private var report: RedmineImportReport?
     @State private var progress: RedmineImportProgress?
+    @State private var steps: RestoreProgress?
     @State private var pending: [RedmineImportProgress] = []
     @State private var failure: String?
     @State private var cancellation: RedmineImportCancellation?
@@ -69,7 +99,7 @@ struct RedmineImportPanel: View {
     private var phase: RedmineImportPresentation { .init(report: report, progress: progress, running: running) }
 
     var body: some View {
-        if !pending.isEmpty && !running {
+        if !pending.isEmpty && !running && steps == nil {
             Menu(appText("redmine.import.pending")) {
                 ForEach(pending, id: \.attempt) { value in
                     Button(value.site) {
@@ -80,13 +110,14 @@ struct RedmineImportPanel: View {
                 }
             }
         }
-        LabeledContent(appText("redmine.import.folder")) {
-            Button(folder?.lastPathComponent ?? appText("sitePanels.choose"), action: chooseFolder)
-                .accessibilityLabel(appText("redmine.import.folder"))
-                .disabled(running || phase == .retry)
+        if steps == nil || steps?.operation == .hyperV(checkOnly: true) || steps?.importState == .absent {
+            LabeledContent(appText("redmine.import.folder")) {
+                Button(folder?.lastPathComponent ?? appText("sitePanels.choose"), action: chooseFolder)
+                    .accessibilityLabel(appText("redmine.import.folder"))
+                    .disabled(running || phase == .retry)
+            }
         }
-        if let report { reportView(report) }
-        if let progress {
+        if steps == nil, let progress {
             if let current = progress.current { Text(current.label) }
             DisclosureGroup(appText("redmine.import.last-stage", progress.completed.label)) {
                 ForEach(RedmineImportStage.allCases.filter { $0 <= progress.completed }, id: \.self) { stage in
@@ -106,17 +137,17 @@ struct RedmineImportPanel: View {
             if suggestion.inspecting { ProgressView() }
             switch phase {
             case .running:
-                ProgressView()
-                if let cancellation {
-                    Button(appText("redmine.import.cancel")) { cancellation.cancel() }
-                }
+                if steps == nil { ProgressView() }
             case .retry:
-                Button(appText("redmine.import.retry")) { start(retry: true) }
-                Button(appText("redmine.import.discard"), role: .destructive) { discard() }
+                if steps == nil || steps?.importState == .unknown {
+                    Button(appText("redmine.import.retry")) { start(retry: true) }
+                    Button(appText("redmine.import.discard"), role: .destructive) { discard() }
+                        .disabled(steps?.importState == .unknown)
+                }
             case .complete:
                 EmptyView()
             case .awaitingCheck, .rejected, .ready:
-                Button(appText("redmine.import.check")) { check() }
+                Button(appText("redmine.import.check")) { start(retry: false, checkOnly: true) }
                     .disabled(folder == nil || id.isEmpty || model.busy)
                 Button(appText("redmine.import.start")) { start(retry: false) }
                     .disabled(phase != .ready || model.busy)
@@ -132,13 +163,23 @@ struct RedmineImportPanel: View {
         }
         .task {
             await loadPending()
-            selectPending(id)
+            if !running && steps == nil { selectPending(id) }
         }
         .onChange(of: id) { value in
             suggestion.idChanged(to: value)
             selectPending(value)
         }
-        .onChange(of: name) { _ in report = nil }
+        .onChange(of: name) { _ in report = nil; steps = nil }
+        .onChange(of: steps?.id) { presentingSteps.wrappedValue = $0 != nil }
+        if let steps {
+            if !running && (!steps.succeeded || steps.operation == .hyperV(checkOnly: true)) {
+                Button(appText("progress.back")) { self.steps = nil }
+            }
+            HyperVProgressPanel(progress: steps, home: model.stack.home, cancel: { cancellation?.cancel() },
+                                retry: { start(retry: true) }, discard: discard)
+                .disabled(running && cancellation == nil)
+        }
+        if !running, let report { reportView(report) }
     }
 
     private func reportView(_ report: RedmineImportReport) -> some View {
@@ -182,6 +223,7 @@ struct RedmineImportPanel: View {
     }
 
     private func selectPending(_ value: String) {
+        steps = nil
         progress = pending.first { $0.site == value }
         report = nil
         failure = nil
@@ -189,7 +231,7 @@ struct RedmineImportPanel: View {
 
     private func loadPending() async {
         do { pending = try await model.redmineImportRecords().filter { $0.completed != .complete } }
-        catch { failure = error.localizedDescription }
+        catch { failure = await model.safeError(error) }
     }
 
     private func chooseFolder() {
@@ -200,36 +242,45 @@ struct RedmineImportPanel: View {
         panel.resolvesAliases = false
         guard panel.runModal() == .OK, let selected = panel.url else { return }
         folder = selected
+        steps = nil
         report = nil
         suggestion.select(selected, generation: false, model: model, id: $id, failure: $failure)
     }
 
-    private func check() {
-        guard let folder else { return }
-        running = true
-        failure = nil
-        Task {
-            defer { running = false }
-            do { report = try await model.checkRedmineImport(folder, id: id, name: name.isEmpty ? nil : name) }
-            catch { failure = error.localizedDescription }
-        }
-    }
-
-    private func start(retry: Bool) {
+    private func start(retry: Bool, checkOnly: Bool = false) {
+        guard !running, !model.busy, retry || folder != nil else { return }
         let token = RedmineImportCancellation()
+        let operation = RestoreProgress(site: id, importing: true, operation: .hyperV(checkOnly: checkOnly))
+        steps = operation
         running = true
         cancellation = token
         failure = nil
+        report = nil
         Task {
             defer { running = false; cancellation = nil }
             do {
-                report = try await model.importRedmine(folder, id: id, name: name.isEmpty ? nil : name,
-                    retry: retry, cancellation: token) { progress = $0 }
-                await loadPending()
+                let result = try await model.importRedmine(retry ? nil : folder, id: id, name: name.isEmpty ? nil : name,
+                    retry: retry, cancellation: token, checkOnly: checkOnly, step: { steps?.receive($0) },
+                    operationID: operation.id) { progress = $0 }
+                report = result
+                if result.passed {
+                    steps?.succeed()
+                } else {
+                    let check = result.checks.first { !$0.passed }
+                    steps?.failedCheck = check?.item
+                    steps?.recordFailure(redacted: check?.detail)
+                    steps?.importState = .absent
+                }
+                if !checkOnly { await loadPending() }
             } catch {
+                let reason = await model.safeError(error)
+                steps?.recordFailure(error, redacted: reason)
+                let state = await Task.detached { [stack = model.stack, id] in
+                    stack.redmineImportDisposition(id: id)
+                }.value
+                steps?.importState = state
                 await loadPending()
                 progress = pending.first { $0.site == id }
-                failure = error.localizedDescription
             }
         }
     }
@@ -242,7 +293,7 @@ struct RedmineImportPanel: View {
                 try await model.discardRedmineImport(id)
                 await loadPending()
                 selectPending(id)
-            } catch { failure = error.localizedDescription }
+            } catch { failure = await model.safeError(error) }
         }
     }
 }

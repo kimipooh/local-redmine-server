@@ -49,8 +49,9 @@ extension LocalStack {
     }
 
     public func saveRedmine(id: String, handoffFrom expectedCreationID: UUID? = nil,
-                            cancellation: RedmineSaveCancellation? = nil) throws -> RedmineSaveResult {
-        try saveRedmine(id: id, handoffFrom: expectedCreationID, quitting: false, cancellation: cancellation)
+                            cancellation: RedmineSaveCancellation? = nil,
+                            reporter: RedmineRestoreReporter? = nil) throws -> RedmineSaveResult {
+        try saveRedmine(id: id, handoffFrom: expectedCreationID, quitting: false, cancellation: cancellation, reporter: reporter)
     }
 
     // Lock-free observation for the dashboard. A stale marker alone is
@@ -97,10 +98,11 @@ extension LocalStack {
     package func saveRedminePeriodically(id: String, creationID: UUID, lastSuccess: Date?, fullGeneration: UUID,
                                           ticket: RedmineCalendarTicket? = nil, retry: Int = 0,
                                           clock: RedmineScheduleClock = .init(), started: TimeInterval = 0,
-                                          cancellation: RedmineSaveCancellation? = nil) throws -> RedmineSaveResult? {
+                                          cancellation: RedmineSaveCancellation? = nil,
+                                          reporter: RedmineRestoreReporter? = nil) throws -> RedmineSaveResult? {
         do {
             return try saveRedmine(id: id, quitting: false, scheduled: (creationID, lastSuccess, fullGeneration, ticket),
-                                   clock: clock, started: started, retry: retry, cancellation: cancellation)
+                                   clock: clock, started: started, retry: retry, cancellation: cancellation, reporter: reporter)
         } catch is LocalLockTimeout {
             redmineScheduleLog.notice("Deferred periodic save for \(id, privacy: .public): save or root lock busy")
             return nil
@@ -112,12 +114,19 @@ extension LocalStack {
     func saveRedmine(id: String, handoffFrom expectedCreationID: UUID? = nil, quitting: Bool,
                      scheduled: (creationID: UUID, lastSuccess: Date?, fullGeneration: UUID, ticket: RedmineCalendarTicket?)? = nil,
                      clock: RedmineScheduleClock = .init(), started: TimeInterval = 0, retry: Int = 0,
-                     cancellation: RedmineSaveCancellation? = nil, progress: (RedmineSaveProgress) -> Void = { _ in }) throws -> RedmineSaveResult {
+                     cancellation: RedmineSaveCancellation? = nil, reporter: RedmineRestoreReporter? = nil,
+                     progress: (RedmineSaveProgress) -> Void = { _ in }) throws -> RedmineSaveResult {
         if scheduled?.ticket == nil { progress(.checking) }
         let automatic = quitting || scheduled != nil
         let deadline: ContinuousClock.Instant? = scheduled == nil ? nil : .now
         let waiting = clock.elapsed()
-        return try withRedmineSaveLock(id, deadline: deadline) {
+        return try RestoreTrace.saving(reporter) { trace in
+            try withRedmineSaveLock(id, deadline: deadline) {
+                try saveLocked(trace)
+            }
+        }
+
+        func saveLocked(_ trace: RestoreTrace?) throws -> RedmineSaveResult {
             let termination = RedmineTermination(cancellation: cancellation)
             let waited = max(0, clock.elapsed() - waiting)
             // Validate calendar tickets against the same local identity as the monitor.
@@ -165,6 +174,7 @@ extension LocalStack {
             if quitting, try confirmedRedmineMaintenanceScope(context, allowDatabaseOnly: true) != .full {
                 throw RedmineAutomaticSaveSkipped()
             }
+            run.trace = trace
             run.event(.lockWait, elapsed: waited)
             if quitting { run.event(.quitRequested) }
             run.event(.begin)
@@ -213,10 +223,14 @@ extension LocalStack {
                 // An interval save can still be skipped without consuming an attempt.
                 let periodic = scheduled.map { (fullGeneration: $0.fullGeneration, intervalRun: $0.ticket == nil ? run : nil) }
                 if periodic?.intervalRun == nil { run.checkpoint() }
+                trace?.saving(.saveCheck, running: scope == .full)
                 let history = try store.saveHistory(journal)
                 let work = try redmineWorkDirectory(context)
                 let workIdentity = try FolderIdentity(work)
+                var published = false
                 defer {
+                    if !published { trace?.preserveFailureLocation() }
+                    trace?.saving(.cleanUp)
                     do {
                         guard try FolderIdentity(work) == workIdentity else { throw CreationMismatch() }
                         try removeIfPresent(work)
@@ -244,6 +258,7 @@ extension LocalStack {
                     run.select(record, reused: reused)
                 } else {
                     progress(.saving)
+                    if scope != .full { trace?.saving(.saveDatabase) }
                     let contents = work.appending(path: "contents")
                     let staged = work.appending(path: "staged")
                     for folder in [contents, staged] { try directory(folder, privateAccess: true) }
@@ -269,8 +284,9 @@ extension LocalStack {
                         record = try RedmineGenerationReceipt(generation: generation, archive: RedminePayload(archive, cancelled: { termination.requested }),
                                                               sourceMac: manifest.sourceMac)
                         try directory(verification, privateAccess: true)
+                        trace?.saving(.verifySave)
                         run.event(.verification)
-                        let verified = try RedmineBackupManifest.decodeVerified(record, context: context, archive: archive, work: verification) {
+                        let verified = try RedmineBackupManifest.decodeVerified(record, context: context, archive: archive, work: verification, trace: trace) {
                             termination.requested
                         }
                         try termination.checkSave()
@@ -293,12 +309,14 @@ extension LocalStack {
                         status.stoppedFingerprint = fingerprint
                     }
                 }
+                trace?.saving(.publishSave)
                 progress(.publishing)
                 let publicationError: String?
                 do {
                     try termination.checkSave()
                     try publishRedmineSave(record, store: store, sharedIdentity: journal.sharedIdentity, termination: termination, run: run)
                     publicationError = nil
+                    published = true
                 } catch {
                     let error = termination.saveError(error)
                     run.failed(error)
@@ -386,8 +404,9 @@ extension LocalStack {
             }
         }
         try termination.checkSave()
+        run.trace?.saving(.createSave)
         run.event(.archive)
-        return try snapshot.finish(config, generation: generation, contents: contents, termination: termination)
+        return try snapshot.finish(config, generation: generation, contents: contents, termination: termination, trace: run.trace)
     }
 
     private func stoppedRedmineInputs(_ context: RedmineContext) throws -> String {
@@ -434,45 +453,58 @@ extension LocalStack {
             chain.append(local.record)
         }
         for item in chain.reversed() {
-            do { try store.publish(item, sharedIdentity: sharedIdentity, run: run) { termination.requested } }
-            catch {
-                run.failed(error)
-                throw error
-            }
+            try store.publish(item, sharedIdentity: sharedIdentity, run: run) { termination.requested }
         }
     }
 
-    public func publishRedmine(id: String, generation: UUID? = nil) throws -> [RedmineSaveResult] {
-        return try withRedmineSaveLock(id) {
-            let termination = RedmineTermination()
+    public func publishRedmine(id: String, generation: UUID? = nil,
+                               cancellation: RedmineSaveCancellation? = nil, reporter: RedmineRestoreReporter? = nil) throws -> [RedmineSaveResult] {
+        return try RestoreTrace.saving(reporter, publishing: true) { trace in
+            try withRedmineSaveLock(id) { try publishLocked(trace) }
+        }
+
+        func publishLocked(_ trace: RestoreTrace?) throws -> [RedmineSaveResult] {
+            let termination = RedmineTermination(cancellation: cancellation)
+            try termination.checkSave()
             let context = try redmineContext(id)
             try context.requireRedmineRegistered()
             try context.requireRegularRedmineSite()
             try requireNoRedmineRestore(context)
             let journal = try requireInstalledRedmine(context)
             let run = RedmineRunRecorder(context, trigger: .publish, generation: generation)
+            run.trace = trace
             run.event(.begin)
             run.checkpoint()
-            var succeeded = false
-            defer { run.checkpoint(succeeded ? .success : termination.requested ? .interrupted : .failed) }
+            do {
+                let results = try publishPending(context, journal: journal, termination: termination, run: run, trace: trace)
+                run.checkpoint(.success)
+                return results
+            } catch {
+                run.failed(error)
+                run.checkpoint(termination.requested ? .interrupted : .failed)
+                throw error
+            }
+        }
+
+        func publishPending(_ context: RedmineContext, journal: RedmineJournal, termination: RedmineTermination,
+                            run: RedmineRunRecorder, trace: RestoreTrace?) throws -> [RedmineSaveResult] {
             let store = RedmineGenerationStore(context: context)
             try store.prepareLocal()
             let pending = try store.localRecords(in: store.pending, pending: true)
+            trace?.saving(.publishSave)
             let selected = pending.filter { generation == nil || $0.generation.id == generation }
             if let generation, selected.isEmpty {
                 if let local = try store.localArchive(generation) {
                     run.select(local.record, reused: true)
                     try publishRedmineSave(local.record, store: store, sharedIdentity: journal.sharedIdentity, termination: termination, run: run)
-                    succeeded = true
                     return [RedmineSaveResult(generation: local.record.generation, published: true, publicationError: nil)]
                 }
                 if try store.localRecords(in: store.receipts, pending: false).contains(where: { $0.generation.id == generation }) {
                     try store.requireUnprunedSharedArchive(generation)
                     let record = try store.read(store.shared, generation)
                     run.select(record, reused: true)
-                    try record.archive.verify(store.archive(store.shared, generation))
+                    try record.archive.verify(store.archive(store.shared, generation), trace: trace) { cancellation?.requested == true }
                     run.confirmed(generation, rechecked: true)
-                    succeeded = true
                     return [RedmineSaveResult(generation: record.generation, published: true, publicationError: nil)]
                 }
                 throw LocalWebError(StoredMessage("redmine.pending-generation-not-found"))
@@ -486,7 +518,6 @@ extension LocalStack {
                 let status = (try? RedmineSaveStatus.read(context)) ?? RedmineSaveStatus(creationID: context.creationId)
                 recordRedminePruning(status, store: store, journal: journal, confirmed: confirmed, termination: termination)
             }
-            succeeded = true
             return results
         }
     }
@@ -525,6 +556,7 @@ extension LocalStack {
                         }
                         let generation = periodic?.fullGeneration ?? scopeGeneration()
                         try termination.checkSave()
+                        run?.trace?.saving(.pauseRedmine)
                         run?.event(.pauseRequested)
                         try writeRedminePrivate(Data(request.utf8), to: context.backupRequest)
                         return generation
@@ -562,6 +594,8 @@ extension LocalStack {
                         throw RedmineBackupCause.timeout.error
                     }
                     run?.event(.paused)
+                    run?.trace?.saving(.saveDatabase)
+                    run?.trace?.update(.paused)
                     return try body()
                 }
             }
@@ -569,6 +603,8 @@ extension LocalStack {
             guard confirmResume else { return try result.get() }
             // Releasing the lease is the resume request. Never start a service
             // here, even if cancellation or an external stop races with capture.
+            if case .failure = result { run?.trace?.preserveFailureLocation() }
+            run?.trace?.saving(.resumeRedmine)
             run?.event(.resumeRequested)
             do {
                 try waitForRedmine(context, journal: config.journal, backupRequest: request)
@@ -732,6 +768,7 @@ private func captureRedmineBackup(_ config: RedmineConfiguration, into contents:
     _ = try RedmineArchive.regularSize(sql)
     try checkDumpTrailer(sql)
     let counts = try redmineCounts(db)
+    run.trace?.saving(.collectFiles)
     run.event(.attachments)
     let rows = work.appending(path: "attachment-index")
     try captureRedmineAttachmentIndex(db, rows: rows)
@@ -756,15 +793,17 @@ struct RedmineCapture {
     let distributionSHA256: String
 
     func finish(_ config: RedmineConfiguration, generation: RedmineGeneration, contents: URL,
-                termination: RedmineTermination) throws -> (RedmineBackupManifest, Set<String>) {
+                termination: RedmineTermination, trace: RestoreTrace? = nil) throws -> (RedmineBackupManifest, Set<String>) {
         let context = config.context
         let gzip = command(URL(fileURLWithPath: "/usr/bin/gzip"), ["-cn", sql.path], timeout: 3600,
                            outputFile: contents.appending(path: "db.sql.gz"), cancelled: { termination.requested })
         try gzip.checkBackupCommand(.compression)
         try attachments.prepare(archive: contents.appending(path: "files.tar.gz"), termination: termination)
         defer { try? removeIfPresent(attachments.root) }
-        try verifyRedmineAttachmentIndex(rows, attachments: attachments.root, expected: counts["attachments"],
+        trace?.update(.verifyFiles)
+        try verifyRedmineAttachmentIndex(rows, attachments: attachments.root, expected: counts["attachments"], trace: trace,
                                          cancelled: { termination.requested })
+        trace?.update(nil)
         try directory(contents.appending(path: "config"), privateAccess: true)
         try encode(runtime.options, to: contents.appending(path: RedmineBackupManifest.configuration))
         var files: [String: RedminePayload] = [:]

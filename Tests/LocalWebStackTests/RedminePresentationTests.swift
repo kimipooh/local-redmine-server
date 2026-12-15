@@ -3,6 +3,112 @@ import XCTest
 @testable import LocalRedmineServer
 
 final class RedminePresentationTests: XCTestCase {
+    func testOperationSpecificReasonsAndDetails() {
+        for language in ["ja", "en"] {
+            Localization.$languageOverride.withValue(language) {
+                for trigger in [RedmineRun.Trigger.manual, .periodic, .publish, .quit] {
+                    var progress = RestoreProgress(site: "tracker", importing: false, operation: .save(trigger))
+                    let run = RedmineRun(id: UUID(), trigger: trigger, slot: nil, retry: 0, startedAt: Date(),
+                                         endedAt: Date(), result: .failed, cause: .other, causeCode: .unknown)
+                    progress.receive(.init(progress.id, .saveCheck, .failed(.unknown, .other), run: run))
+                    XCTAssertEqual(progress.causeLabel, coreText("redmine.backup-cause-unknown"))
+                    progress.recordFailure(redacted: coreText("redmine.trial.unavailable"))
+                    XCTAssertEqual(progress.causeLabel, coreText("redmine.trial.unavailable"))
+                }
+                for checkOnly in [true, false] {
+                    for message in [StoredMessage("redmine.import.hash", "files.tar.gz"),
+                                    StoredMessage("redmine.import.changed", "sample"),
+                                    StoredMessage("redmine.import.capacity"), StoredMessage("redmine.no-unused-ports")] {
+                        var progress = RestoreProgress(site: "tracker", importing: true, operation: .hyperV(checkOnly: checkOnly))
+                        if checkOnly { progress.failedCheck = "input" }
+                        progress.receive(.init(progress.id, .inspectFolder, .failed(.unknown, checkOnly ? .verification : .other)))
+                        progress.recordFailure(redacted: message.display)
+                        XCTAssertEqual(progress.causeLabel, message.display)
+                        XCTAssertEqual(progress.failureDetail, message.display)
+                    }
+                }
+                var classified = RestoreProgress(site: "tracker", importing: true, operation: .hyperV(checkOnly: false))
+                classified.recordFailure(LocalWebError(StoredMessage("redmine.sql-import-failed")), redacted: "SQL sample")
+                XCTAssertEqual(classified.causeLabel, appText("restore.cause.database"))
+                XCTAssertEqual(classified.failureDetail, "SQL sample")
+            }
+        }
+    }
+
+    func testOperationLimitLabels() {
+        for language in ["ja", "en"] {
+            Localization.$languageOverride.withValue(language) {
+                var progress = RestoreProgress(site: "tracker", importing: false, operation: .save(.manual))
+                let run = RedmineRun(id: UUID(), trigger: .manual, slot: nil, retry: 0, startedAt: Date(), endedAt: Date(),
+                                     result: .failed, causeCode: .size, cleanupCause: .count,
+                                     measurement: .init(actual: 17 << 30, limit: 16 << 30),
+                                     cleanupMeasurement: .init(actual: 250_001, limit: 250_000))
+                progress.receive(.init(progress.id, .createSave, .failed(.unknown, .archive), run: run))
+                XCTAssertTrue(progress.causeLabel.contains("17"))
+                XCTAssertTrue(progress.causeLabel.contains("16"))
+                XCTAssertFalse(progress.causeLabel.contains("17179869184"))
+                XCTAssertEqual(progress.cleanupLabel, coreText("redmine.archive-count-limit", "250,001", "250,000"))
+                XCTAssertEqual(RedmineRunPresentation.cause(.size, measurement: nil), appText("progress.size"))
+                let near = RedmineRunPresentation.cause(.size, measurement: .init(actual: (16 << 30) + 1, limit: 16 << 30))
+                XCTAssertTrue(near.contains("17,179,869,185"))
+                XCTAssertTrue(near.contains("17,179,869,184"))
+            }
+        }
+    }
+
+    func testOperationProgressPauseRecoveryAndRetry() throws {
+        let start = Date()
+        var value = RestoreProgress(site: "tracker", importing: false, start: start, operation: .save(.periodic))
+        let id = value.id
+        value.receive(.init(UUID(), .pauseRedmine, .started))
+        XCTAssertNil(value.saveService)
+        value.receive(.init(id, .pauseRedmine, .started, plan: RestoreStep.save))
+        XCTAssertEqual(value.saveService, .checking)
+        value.receive(.init(id, .saveDatabase, .started, detail: .paused))
+        XCTAssertEqual(value.saveService, .pausedForSave)
+        value.receive(.init(id, .collectFiles, .started))
+        XCTAssertEqual(value.saveService, .pausedForSave)
+        value.receive(.init(id, .resumeRedmine, .started))
+        XCTAssertEqual(value.saveService, .resuming)
+        let run = RedmineRun(id: UUID(), trigger: .periodic, slot: nil, retry: 1, startedAt: start, endedAt: start + 4,
+                             result: .failed, failureStage: .capture, causeCode: .space,
+                             recovery: .failed, recoveryCause: .supervisorGone)
+        value.receive(.init(id, .saveDatabase, .failed(.unknown, .other), run: run))
+        XCTAssertEqual(value.saveService, .resumeFailed)
+        XCTAssertEqual(value.state(.resumeRedmine), .failed)
+        XCTAssertEqual(value.causeLabel, Localization.text(RedmineBackupCause.space.rawValue, arguments: []))
+        XCTAssertEqual(value.recoveryLabel, Localization.text(RedmineRecoveryCause.supervisorGone.rawValue, arguments: []))
+        XCTAssertEqual(value.nextAction, appText("progress.restart") + "\n" + RedmineRunPresentation.guidance(.capture))
+        XCTAssertTrue(value.needsAttention)
+        value.succeed()
+        XCTAssertLessThan(value.fraction, 1)
+        XCTAssertFalse(value.succeeded)
+        let time = DashboardModel.RedmineBackupTimes(creationID: UUID(), retrying: true, deferred: false, success: nil,
+                                                     next: start, failureDate: nil, failure: nil, retryNumber: 2)
+        for language in ["ja", "en"] {
+            Localization.$languageOverride.withValue(language) {
+                XCTAssertTrue(time.retryLabel?.contains(language == "ja" ? "再試行 2 / 3" : "Retry 2 of 3") == true)
+                XCTAssertFalse(value.causeLabel.contains("%"))
+            }
+        }
+    }
+
+    func testOperationUnconfirmedSuccessAndSkippedSteps() {
+        var value = RestoreProgress(site: "tracker", importing: false, operation: .save(.manual))
+        let plan: [RestoreStep] = [.saveCheck, .publishSave, .cleanUp]
+        for step in plan {
+            value.receive(.init(value.id, step, .started, plan: plan))
+            value.receive(.init(value.id, step, .completed))
+        }
+        XCTAssertEqual(value.steps, plan)
+        XCTAssertLessThan(value.fraction, 1)
+        value.succeed()
+        XCTAssertEqual(value.fraction, 1)
+        XCTAssertFalse(value.needsAttention)
+        XCTAssertNil(value.saveService)
+        XCTAssertEqual(RedmineImportStage.allCases.map(\.step), RestoreStep.hyperV)
+    }
+
     func testNextBackupReasonsAndSchedule() {
         let date = Date()
         XCTAssertEqual(RedmineNextBackup.resolve(service: .running, next: date), .scheduled(date))

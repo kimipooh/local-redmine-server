@@ -199,7 +199,8 @@ extension LocalStack {
     }
 
     @discardableResult
-    func saveRedmineForQuit(cancellation: RedmineSaveCancellation? = nil, progress: (ShutdownProgress) -> Void) throws -> [(id: String, name: String, result: RedmineSaveResult)] {
+    func saveRedmineForQuit(cancellation: RedmineSaveCancellation? = nil,
+                            reporter: RedmineShutdownReporter? = nil, progress: (ShutdownProgress) -> Void) throws -> [(id: String, name: String, result: RedmineSaveResult)] {
         let sites = try locked { try redmineQuitCandidates() }
         var failures: [String] = []
         var completed: [(String, String, RedmineSaveResult)] = []
@@ -208,7 +209,7 @@ extension LocalStack {
             if cancellation?.requested == true { throw RedmineBackupCause.cancelled.error }
             func update(_ state: RedmineQuitSaveState) { progress(.redmine(site.id, site.name, state)) }
             do {
-                let result = try saveRedmine(id: site.id, quitting: true, cancellation: cancellation) { phase in
+                let result = try saveRedmine(id: site.id, quitting: true, cancellation: cancellation, reporter: reporter?.site(site.id)) { phase in
                     switch phase {
                     case .checking: update(.waiting)
                     case .saving: update(.saving)
@@ -231,6 +232,7 @@ extension LocalStack {
                 update(.failed(reason, nil))
             }
         }
+        if cancellation?.requested == true { throw RedmineBackupCause.cancelled.error }
         if !failures.isEmpty { throw LocalWebError(failures.joined(separator: "\n")) }
         return completed
     }

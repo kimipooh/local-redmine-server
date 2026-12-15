@@ -4815,8 +4815,7 @@ extension RedmineTests {
     }
 }
 
-#if DEBUG
-private final class RestoreEventLog: @unchecked Sendable {
+final class RestoreEventLog: @unchecked Sendable {
     let id = UUID()
     private let lock = NSLock()
     private var storage = [RestoreEvent]()
@@ -4844,7 +4843,34 @@ private final class RestoreEventLog: @unchecked Sendable {
     }
 }
 
+#if DEBUG
 extension RedmineTests {
+    func testOperationSaveReusePublicationAndVerificationEvents() throws {
+        try withQuitSaveFixture { stack, context, _ in
+            let id = context.site.id
+            let initial = RestoreEventLog()
+            let first = try stack.saveRedmine(id: id, reporter: initial.reporter)
+            XCTAssertTrue(first.published)
+            XCTAssertFalse(initial.events.contains { $0.step == .pauseRedmine || $0.step == .resumeRedmine })
+            XCTAssertTrue(initial.events.contains { $0.step == .verifySave && $0.amount?.unit == .bytes })
+            XCTAssertEqual(initial.events.last?.run?.id, try RedmineRunHistory.read(context).runs.first?.id)
+            let reuse = RestoreEventLog()
+            XCTAssertTrue(try stack.saveRedmine(id: id, reporter: reuse.reporter).reused)
+            XCTAssertEqual(reuse.events.filter { $0.phase == .started }.map(\.step), [.saveCheck, .publishSave, .cleanUp])
+            XCTAssertEqual(reuse.events.compactMap(\.plan).last, [.saveCheck, .publishSave, .cleanUp])
+            let publish = RestoreEventLog()
+            _ = try stack.publishRedmine(id: id, generation: first.generation.id, reporter: publish.reporter)
+            XCTAssertEqual(publish.events.filter { $0.phase == .started }.map(\.step), [.saveCheck, .publishSave])
+            XCTAssertEqual(publish.events.last?.run?.trigger, .publish)
+            let verification = RestoreEventLog()
+            _ = stack.verifyRedmineGeneration(id: id, generation: first.generation.id, source: .shared,
+                                               reporter: verification.reporter)
+            XCTAssertEqual(verification.events.first?.step, .checkGeneration)
+            XCTAssertEqual(verification.events.first?.plan, RestoreStep.verification)
+            XCTAssertTrue(verification.events.contains { $0.step == .cleanUp })
+        }
+    }
+
     func testRestoreProgressFirstPlacementReplacementAndImport() throws {
         for route in ["first", "replace", "import", "databaseFailure", "rollback"] {
             try withFixture(localName: "l") { stack, settings in
@@ -5678,6 +5704,27 @@ extension RedmineTests {
         }
     }
 
+    func testOperationArchiveMeasurements() throws {
+        try withQuitSaveFixture { _, context, _ in
+            let recorder = RedmineRunRecorder(context, trigger: .manual)
+            XCTAssertThrowsError(try RedmineArchive.checkSize(17 << 30, limit: 16 << 30)) { recorder.failed($0) }
+            XCTAssertThrowsError(try RedmineArchive.checkCount(250_001, limit: 250_000)) { recorder.cleanupFailed($0) }
+            recorder.checkpoint(.failed)
+            let history = try RedmineRunHistory.read(context)
+            let run = try XCTUnwrap(history.runs.first)
+            let log = try Data(contentsOf: context.files.logs.appending(path: "operations.log"))
+            for data in [try JSONEncoder().encode(run), Data(try XCTUnwrap(log.split(separator: 10).last))] {
+                let row = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                let primary = row["measurement"] as? [String: NSNumber]
+                let cleanup = row["cleanupMeasurement"] as? [String: NSNumber]
+                XCTAssertEqual(primary?["actual"]?.uint64Value, 17 << 30)
+                XCTAssertEqual(primary?["limit"]?.uint64Value, 16 << 30)
+                XCTAssertEqual(cleanup?["actual"]?.uint64Value, 250_001)
+                XCTAssertEqual(cleanup?["limit"]?.uint64Value, 250_000)
+            }
+        }
+    }
+
     func testIncidentHistoryAndStatusWithoutOptionalFields() throws {
         try withQuitSaveFixture { _, context, _ in
             let now = Date()
@@ -5881,6 +5928,7 @@ extension RedmineTests {
                         return .init(code: -1, text: "", cancelled: true)
                     }
                 } else { tar = nil }
+                let telemetry = RestoreEventLog()
                 let result = Result {
                     try RedmineBackupProbe.$response.withValue(response) {
                         try RedmineBackupProbe.$capture.withValue(capture) {
@@ -5888,10 +5936,10 @@ extension RedmineTests {
                                 if scenario == .captureCancel {
                                     guard let saved = try stack.saveRedminePeriodically(id: context.site.id,
                                         creationID: context.creationId, lastSuccess: lastSuccess,
-                                        fullGeneration: generation, cancellation: token) else { throw CreationMismatch() }
+                                        fullGeneration: generation, cancellation: token, reporter: telemetry.reporter) else { throw CreationMismatch() }
                                     return saved
                                 }
-                                return try stack.saveRedmine(id: context.site.id, quitting: true, cancellation: token) { phase in
+                                return try stack.saveRedmine(id: context.site.id, quitting: true, cancellation: token, reporter: telemetry.reporter) { phase in
                                     if case .publishing = phase, scenario == .publishCancel { token.cancel() }
                                 }
                             }
@@ -5904,6 +5952,13 @@ extension RedmineTests {
                     : scenario == .timeout ? .responseTimeout : nil
                 XCTAssertEqual(status.recovery, expected == nil ? .confirmed : .failed, "\(scenario)")
                 XCTAssertEqual(run.trigger, scenario == .captureCancel ? .periodic : .quit)
+                let started = telemetry.events.filter { $0.phase == .started }.map(\.step)
+                XCTAssertEqual(Array(started.prefix(4)), [.saveCheck, .pauseRedmine, .saveDatabase, .resumeRedmine])
+                XCTAssertEqual(started.last, .cleanUp)
+                XCTAssertEqual(telemetry.events.last?.run?.id, run.id)
+                XCTAssertEqual(telemetry.events.last?.run?.recovery, run.recovery)
+                if scenario == .dumpAndRestart { XCTAssertEqual(telemetry.events.last?.step, .saveDatabase) }
+                if scenario == .clone || scenario == .fallback { XCTAssertFalse(started.contains(.verifySave)) }
                 XCTAssertEqual(run.recovery, status.recovery)
                 XCTAssertEqual(run.recoveryCause, expected)
                 XCTAssertEqual(status.recoveryCause, expected)

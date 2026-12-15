@@ -3,6 +3,14 @@ import Darwin
 import Foundation
 import zlib
 
+package struct RedmineArchiveMeasurement: Codable, Sendable {
+    package let actual, limit: UInt64
+
+    package static func from(_ error: Error) -> Self? {
+        (error as? LocalWebError)?.measurement
+    }
+}
+
 // Only these codes may cross the history/log boundary. Never use arbitrary
 // localized keys, command output or filesystem paths as diagnostic codes.
 package enum RedmineBackupCause: String, Codable, Sendable, CaseIterable {
@@ -25,7 +33,7 @@ package enum RedmineBackupCause: String, Codable, Sendable, CaseIterable {
     var error: LocalWebError { LocalWebError(StoredMessage(rawValue)) }
     var interruptedSave: Bool { self == .interrupted || self == .cancelled }
 
-    static func classify(_ error: Error) -> Self {
+    package static func classify(_ error: Error) -> Self {
         if let ownership = error as? RedmineOwnershipFailure, ownership.timedOut { return .timeout }
         if let failure = error as? LocalWebError, case .localized(let key, _) = failure.message {
             return Self(rawValue: key) ?? .unknown
@@ -90,12 +98,14 @@ enum RedmineArchive {
             let formatted = ByteCountFormatter.string(fromByteCount: Int64(clamping: n), countStyle: .binary)
             return "\(formatted) (\(exact))"
         }
-        throw LocalWebError(StoredMessage(RedmineBackupCause.size.rawValue, bytes(value), bytes(limit)))
+        throw LocalWebError(StoredMessage(RedmineBackupCause.size.rawValue, bytes(value), bytes(limit)),
+                            measurement: .init(actual: value, limit: limit))
     }
 
     static func checkCount(_ count: Int, limit: Int) throws {
         if count > limit {
-            throw LocalWebError(StoredMessage(RedmineBackupCause.count.rawValue, String(count), String(limit)))
+            throw LocalWebError(StoredMessage(RedmineBackupCause.count.rawValue, String(count), String(limit)),
+                                measurement: .init(actual: UInt64(clamping: count), limit: UInt64(clamping: limit)))
         }
     }
 
@@ -249,10 +259,10 @@ enum RedmineArchive {
         return inventory
     }
 
-    static func readSQL(_ archive: URL, cancelled: @escaping () -> Bool,
+    static func readSQL(_ archive: URL, trace: RestoreTrace? = nil, cancelled: @escaping () -> Bool,
                         line: (Data) throws -> Void) throws -> UInt64 {
         var size: UInt64 = 0
-        try readGzip(archive, limit: limit, cancelled: cancelled) { reader in
+        try readGzip(archive, limit: limit, trace: trace, cancelled: cancelled) { reader in
             size = try sqlLines(next: { try reader.next(64 * 1024) }, line: line)
         }
         return size
@@ -310,7 +320,7 @@ enum RedmineArchive {
 
     static func copy(_ source: URL, to destination: URL, limit: UInt64 = limit,
                      trace: RestoreTrace? = nil, cancelled: @escaping () -> Bool = { false }) throws {
-        trace?.update(.copy)
+        if trace?.step != .copyImport { trace?.update(.copy) }
         let fd = open(source.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
         guard fd >= 0 else { throw RedmineBackupCause.io(errno) }
         let input = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -337,16 +347,19 @@ enum RedmineArchive {
         guard size == expected else { throw invalid }
     }
 
-    static func digest(_ file: URL, cancelled: () -> Bool) throws -> (size: UInt64, sha256: String) {
+    static func digest(_ file: URL, trace: RestoreTrace? = nil, cancelled: () -> Bool) throws -> (size: UInt64, sha256: String) {
         let input = try openRegular(file)
         defer { try? input.close() }
         var size: UInt64 = 0
+        var info = stat()
+        let total = trace != nil && fstat(input.fileDescriptor, &info) == 0 ? UInt64(max(0, info.st_size)) : 0
         var hash = SHA256()
         while let chunk = try input.read(upToCount: 1_048_576), !chunk.isEmpty {
             size += UInt64(chunk.count)
             try checkSize(size, limit: limit)
             if cancelled() { throw RedmineBackupCause.cancelled.error }
             hash.update(data: chunk)
+            trace?.amount(size, of: total)
         }
         return (size, hash.finalize().map { String(format: "%02x", $0) }.joined())
     }

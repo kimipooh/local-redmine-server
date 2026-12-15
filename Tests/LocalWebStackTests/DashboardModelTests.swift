@@ -1,8 +1,62 @@
+import AppKit
 import XCTest
 @testable import LocalWebCore
 @testable import LocalRedmineServer
 
 final class DashboardModelTests: XCTestCase {
+    func testOperationQuitResponse() {
+        let event = NSAppleEventDescriptor(eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEQuitApplication),
+                                           targetDescriptor: nil, returnID: AEReturnID(kAutoGenerateReturnID),
+                                           transactionID: AETransactionID(kAnyTransactionID))
+        XCTAssertNil(QuitResponse.reason(in: event))
+        event.setParam(NSAppleEventDescriptor(enumCode: OSType(kAERestart)), forKeyword: AEKeyword(kAEQuitReason))
+        XCTAssertEqual(QuitResponse.reason(in: event), OSType(kAERestart))
+        var response = QuitResponse()
+        XCTAssertEqual(response.request(reason: nil), .terminateCancel)
+        XCTAssertEqual(response.complete(true), .terminate)
+        XCTAssertEqual(response.complete(true), .none)
+        for reason in [kAELogOut, kAEReallyLogOut, kAERestart, kAEShutDown, kAEQuitAll] {
+            XCTAssertEqual(response.request(reason: OSType(reason)), .terminateLater)
+            XCTAssertEqual(response.complete(true), .reply(true))
+            XCTAssertEqual(response.complete(true), .none)
+        }
+        XCTAssertEqual(response.request(reason: nil), .terminateCancel)
+        XCTAssertEqual(response.request(reason: OSType(kAERestart)), .terminateLater)
+        XCTAssertEqual(response.request(reason: nil), .terminateLater)
+        XCTAssertEqual(response.complete(true), .reply(true))
+        XCTAssertEqual(response.complete(false), .none)
+        XCTAssertEqual(response.request(reason: OSType(kAEShutDown)), .terminateLater)
+        XCTAssertEqual(response.complete(false), .reply(false))
+        XCTAssertEqual(response.complete(true), .none)
+        XCTAssertEqual(response.request(reason: nil), .terminateCancel)
+        XCTAssertEqual(response.complete(false), .none)
+    }
+
+    @MainActor
+    func testOperationPreflightReason() async throws {
+        let root = fs.temporaryDirectory.appending(path: UUID().uuidString)
+        try ProductRoot.initialize(root)
+        defer { try? removeIfPresent(root) }
+        let model = DashboardModel(stack: LocalStack(home: root, redmineOnly: true))
+        try directory(model.stack.layout.run, privateAccess: true)
+        try save("synthetic-nonce", to: model.stack.layout.nonce)
+        _ = await model.runScheduledSave("tracker", creation: UUID()) { _, reporter in
+            try RestoreTrace.saving(reporter) { _ in
+                throw LocalWebError("Check " + NSHomeDirectory() + "/sample synthetic-nonce")
+            }
+        }
+        let expected = "Check ~/sample " + coreText("stack.redacted")
+        XCTAssertEqual(model.saves["tracker"]?.causeLabel, expected)
+        XCTAssertEqual(model.saves["tracker"]?.failureDetail, expected)
+        let report = try await model.importRedmine(nil, id: "tracker", name: nil, retry: false,
+            cancellation: .init(), checkOnly: true, perform: { _, _ in
+                var report = RedmineImportReport()
+                _ = report.check("hashes") { throw LocalWebError(StoredMessage("redmine.import.hash", "synthetic-nonce")) }
+                return report
+            }, progress: { _ in })
+        XCTAssertEqual(report.checks.first?.detail, coreText("redmine.import.hash", coreText("stack.redacted")))
+    }
+
     @MainActor
     func testImportSuggestionReselectionDropsLateErrorOffMainThread() async {
         let file = URL(fileURLWithPath: "/synthetic/backup")
@@ -1650,6 +1704,56 @@ final class DashboardModelTests: XCTestCase {
         XCTAssertEqual(model.restoreProgress?.state(.prepare), .failed)
         model.closeRestore(operation)
         XCTAssertNil(model.restoreProgress)
+    }
+
+    @MainActor
+    func testOperationQuitWaitsForPeriodicCleanupBeforeRetry() async throws {
+        let root = fs.temporaryDirectory.appending(path: UUID().uuidString)
+        try ProductRoot.initialize(root)
+        defer { try? removeIfPresent(root) }
+        let model = DashboardModel(stack: LocalStack(home: root, redmineOnly: true))
+        let creation = UUID()
+        let started = expectation(description: "periodic worker")
+        let save = Task {
+            await model.runScheduledSave("tracker", creation: creation) { token, reporter in
+                XCTAssertFalse(Thread.isMainThread)
+                let trace = RestoreTrace(reporter)
+                trace.start(.saveCheck, plan: RestoreStep.save)
+                trace.saving(.pauseRedmine)
+                started.fulfill()
+                guard eventually(seconds: 5, { token.requested }) else {
+                    XCTFail("Did not forward cancellation")
+                    return nil
+                }
+                trace.saving(.resumeRedmine)
+                trace.saving(.cleanUp)
+                throw RedmineBackupCause.cancelled.error
+            }
+        }
+        await fulfillment(of: [started], timeout: 3)
+        XCTAssertEqual(model.scheduledSaveSite, "tracker")
+        model.selected = "other"
+        XCTAssertEqual(model.saves["tracker"]?.creationID, creation)
+        XCTAssertNil(model.saves["other"])
+        XCTAssertNil(model.alertText)
+        var offeredRetry = false
+        let allowed: Bool = await withCheckedContinuation { continuation in
+            model.requestQuit(completion: { continuation.resume(returning: $0) }, waitForPreparationFrame: {
+                XCTAssertTrue(model.canCancelQuitSave)
+                XCTAssertEqual(model.quitWaitingFor, "tracker")
+                model.cancelQuitSave()
+                XCTAssertTrue(model.cancellingSave)
+            }, choose: { message in
+                XCTAssertEqual(model.saves["tracker"]?.current, .cleanUp)
+                XCTAssertEqual(message, coreText("redmine.backup-cancelled"))
+                offeredRetry = true
+                return .retry
+            })
+        }
+        _ = await save.value
+        XCTAssertTrue(offeredRetry)
+        XCTAssertTrue(allowed)
+        XCTAssertEqual(model.quitState, .finished)
     }
 
     @MainActor

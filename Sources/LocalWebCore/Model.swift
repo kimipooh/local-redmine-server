@@ -3,7 +3,11 @@ import Darwin
 
 struct LocalWebError: MessageError {
     let message: StoredMessage
-    init(_ message: StoredMessage) { self.message = message }
+    let measurement: RedmineArchiveMeasurement?
+    init(_ message: StoredMessage, measurement: RedmineArchiveMeasurement? = nil) {
+        self.message = message
+        self.measurement = measurement
+    }
     init(_ text: String) { self.init(.text(text)) }
 }
 

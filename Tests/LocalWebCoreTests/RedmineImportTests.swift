@@ -334,7 +334,16 @@ enum RedmineImportChecks {
                 return imports[0]
             }
 
+            #if DEBUG
+            let inspection = RestoreEventLog()
+            let report = stack.checkRedmineImport(from: source, id: id, reporter: inspection.reporter)
+            try check(report.passed && inspection.events.first?.step == .inspectFolder)
+            try check(inspection.events.contains { $0.detail == .scan && $0.amount?.unit == .bytes })
+            try check(inspection.events.contains { $0.detail == .checkReferences && $0.amount?.unit == .items })
+            try check(inspection.events.last?.phase == .completed)
+            #endif
             let attempt = try failAfterPreflight()
+            try check(stack.redmineImportDisposition(id: id) == .retry)
             let corrupt = home.appending(path: "redmine-import/broken")
             try fs.createDirectory(at: corrupt, withIntermediateDirectories: true,
                                    attributes: [.posixPermissions: 0o700])
@@ -352,8 +361,14 @@ enum RedmineImportChecks {
             try fs.removeItem(at: corrupt)
             let token = RedmineImportCancellation()
             var resumed = false
+            #if DEBUG
+            let copyEvents = RestoreEventLog()
+            let observer: RedmineRestoreReporter? = copyEvents.reporter
+            #else
+            let observer: RedmineRestoreReporter? = nil
+            #endif
             try rejected {
-                try stack.importRedmine(id: id, retry: true, cancellation: token) { progress in
+                try stack.importRedmine(id: id, retry: true, cancellation: token, reporter: observer) { progress in
                     if progress.attempt == attempt.attempt && progress.completed == .copied {
                         resumed = true
                         token.cancel()
@@ -362,6 +377,11 @@ enum RedmineImportChecks {
             }
             let afterCancellation = try stack.redmineImports()
             try check(resumed && afterCancellation.isEmpty)
+            try check(stack.redmineImportDisposition(id: id) == .absent)
+            #if DEBUG
+            try check(copyEvents.events.contains { $0.step == .copyImport && $0.amount?.unit == .bytes })
+            try check(copyEvents.events.last?.step == .copyImport)
+            #endif
             let second = try failAfterPreflight()
             try check(second.attempt != attempt.attempt)
             try stack.discardRedmineImport(id: id)

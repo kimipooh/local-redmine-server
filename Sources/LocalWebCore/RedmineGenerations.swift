@@ -137,7 +137,8 @@ struct RedmineBackupManifest: Codable {
                                        cancelled: @escaping () -> Bool) throws -> RedmineBackupContents {
         try receipt.archive.verify(archive, trace: trace, cancelled: cancelled)
         inspection?.complete(.archive, next: .structure)
-        trace?.begin(.unpackBackup)
+        if trace?.step == .verifySave { trace?.update(.unpackSave) }
+        else { trace?.begin(.unpackBackup) }
         let unpacked = work.appending(path: "archive")
         let attachments = work.appending(path: "files")
         for folder in [unpacked, attachments] {
@@ -486,10 +487,10 @@ struct RedmineGenerationStore {
         defer { try? removeIfPresent(upload); try? removeIfPresent(metadataUpload) }
         let folderIdentity = try FolderIdentity(shared)
         if entryIsMissing(final) {
-            try RedmineArchive.copy(archive(localFolder, id), to: upload, cancelled: cancelled)
-            try record.archive.verify(upload, cancelled: cancelled)
+            try RedmineArchive.copy(archive(localFolder, id), to: upload, trace: run?.trace, cancelled: cancelled)
+            try record.archive.verify(upload, trace: run?.trace, cancelled: cancelled)
         } else {
-            try record.archive.verify(archive(localFolder, id), cancelled: cancelled)
+            try record.archive.verify(archive(localFolder, id), trace: run?.trace, cancelled: cancelled)
         }
         try encode(record, to: metadataUpload)
         let fd = open(shared.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
@@ -513,7 +514,7 @@ struct RedmineGenerationStore {
             if entryIsMissing(final) {
                 guard renamex_np(upload.path, final.path, UInt32(RENAME_EXCL)) == 0 else { throw CreationMismatch() }
             } else {
-                try record.archive.verify(final)
+                try record.archive.verify(final, trace: run?.trace)
             }
             guard renamex_np(metadataUpload.path, receipt.path, UInt32(RENAME_EXCL)) == 0 else { throw CreationMismatch() }
         }
@@ -522,7 +523,7 @@ struct RedmineGenerationStore {
         // Older publishers can omit the optional display name.
         guard sharedRecord.generation == record.generation, sharedRecord.archive == record.archive,
               sharedRecord.publishedAt == record.publishedAt else { throw CreationMismatch() }
-        try record.archive.verify(final)
+        try record.archive.verify(final, trace: run?.trace)
         run?.confirmed(id, rechecked: rechecked)
         cleanStaleUploads(id)
         if entryIsMissing(metadata(receipts, id)) {

@@ -5,6 +5,15 @@ package enum RestoreStep: String, CaseIterable, Sendable {
     case prepare, verifyBackup, unpackBackup, checkData, prepareRedmine, restoreDatabase, verifyRestore
     case placeSite, stopServices, switchData, checkResponse, startRedmine, cleanUp
 
+    case saveCheck, pauseRedmine, saveDatabase, collectFiles, resumeRedmine, createSave, verifySave, publishSave
+    case inspectFolder, copyImport, expandSQL, expandFiles, loadSQL, verifyImport, disableIntegrations, probeImport, registerImport
+    case checkGeneration
+
+    static let save: [Self] = [.saveCheck, .pauseRedmine, .saveDatabase, .collectFiles, .resumeRedmine,
+                               .createSave, .verifySave, .publishSave, .cleanUp]
+    package static let verification: [Self] = [.checkGeneration, .verifyBackup, .unpackBackup, .checkData, .cleanUp]
+    package static let hyperV: [Self] = [.inspectFolder, .copyImport, .expandSQL, .expandFiles, .prepareRedmine,
+                                         .loadSQL, .verifyImport, .disableIntegrations, .probeImport, .registerImport]
     static let inspection: [Self] = [.prepare, .verifyBackup, .unpackBackup, .checkData]
     package static let candidate = inspection + [.prepareRedmine, .restoreDatabase, .verifyRestore]
     package static let placement = candidate + [.placeSite, .cleanUp]
@@ -14,6 +23,7 @@ package enum RestoreStep: String, CaseIterable, Sendable {
 }
 
 package enum RestoreDetail: String, CaseIterable, Sendable {
+    case paused, readSource, copyDump, copyFiles, inspectFiles, inspectConfig, unpackSave, checkReferences
     case recover, finishPlacement, undoSwitch, restartOriginal, copy, hash, contents, distribution, scan, cipher
     case environment, download, checksum, extract, copyApp, settings, bundle, initialize, startDB, createDB
     case migrate, seed, attachments, restartDB, importSQL, migrations, verifyFiles, integrations, commit
@@ -72,9 +82,12 @@ package struct RestoreEvent: Sendable {
     package let plan: [RestoreStep]?
     package let detail: RestoreDetail?
     package let amount: Amount?
+    package let run: RedmineRun?
+    package let sourceFolder: String?
 
     package init(_ operationID: UUID, _ step: RestoreStep, _ phase: Phase, time: Date = Date(),
-                 plan: [RestoreStep]? = nil, detail: RestoreDetail? = nil, amount: Amount? = nil) {
+                 plan: [RestoreStep]? = nil, detail: RestoreDetail? = nil, amount: Amount? = nil,
+                 run: RedmineRun? = nil, sourceFolder: String? = nil) {
         self.operationID = operationID
         self.step = step
         self.phase = phase
@@ -82,11 +95,18 @@ package struct RestoreEvent: Sendable {
         self.plan = plan
         self.detail = detail
         self.amount = amount
+        self.run = run
+        self.sourceFolder = sourceFolder
     }
 }
 
 // The dashboard supplies non-blocking AsyncStream yields only. Backup metadata travels
 // separately from step telemetry and never becomes part of the CLI result or journal.
+public struct RedmineShutdownReporter: Sendable {
+    let site: @Sendable (String) -> RedmineRestoreReporter
+    package init(_ site: @escaping @Sendable (String) -> RedmineRestoreReporter) { self.site = site }
+}
+
 public struct RedmineRestoreReporter: Sendable {
     package let id: UUID
     let destination: @Sendable (UUID) -> Void
@@ -123,6 +143,60 @@ final class RestoreTrace {
 
     init(_ reporter: RedmineRestoreReporter?) { self.reporter = reporter }
 
+    private var visited: [RestoreStep] = []
+    private var saveRun: RedmineRun?
+    private var savePlan = RestoreStep.save
+
+    func start(_ first: RestoreStep, plan: [RestoreStep], source: URL? = nil) {
+        step = first
+        visited = [first]
+        emit(.started, plan: plan, sourceFolder: source?.lastPathComponent)
+    }
+
+    // The save plan narrows when the supervisor, stopped fingerprint and content digest are known.
+    func saving(_ next: RestoreStep, running: Bool? = nil) {
+        if running == false { savePlan.removeAll { $0 == .pauseRedmine || $0 == .resumeRedmine } }
+        if step != next { visited.append(next) }
+        guard let index = savePlan.firstIndex(of: next) else { return }
+        let plan = visited + savePlan.suffix(from: index + 1)
+        if step == next { update(detail, plan: plan) }
+        else { begin(next, plan: plan) }
+    }
+
+    static func saving<T>(_ reporter: RedmineRestoreReporter?, publishing: Bool = false,
+                          _ body: (RestoreTrace?) throws -> T) throws -> T {
+        guard let reporter else { return try body(nil) }
+        let trace = RestoreTrace(reporter)
+        if publishing { trace.savePlan = [.saveCheck, .publishSave] }
+        trace.start(.saveCheck, plan: trace.savePlan)
+        do {
+            let result = try body(trace)
+            trace.finish(trace.saveRun.map { $0.result != .success } == true ? .other : nil)
+            return result
+        } catch {
+            trace.finish(RestoreCause(error))
+            throw error
+        }
+    }
+
+    func record(_ run: RedmineRun) {
+        saveRun = run
+        emit(.updated)
+    }
+
+    func finish(_ failure: RestoreCause? = nil) {
+        if let failure {
+            if let failureLocation, step != failureLocation.step {
+                emit(.completed)
+                step = failureLocation.step
+                detail = failureLocation.detail
+            }
+            emit(.failed(.unknown, failure))
+        } else {
+            emit(.completed)
+        }
+    }
+
     func run<T>(_ stack: LocalStack, wait: Bool = true, plan: [RestoreStep]? = nil,
                 _ body: () throws -> T) throws -> T {
         emit(.started, plan: plan)
@@ -148,7 +222,7 @@ final class RestoreTrace {
     }
 
     func preserveFailureLocation() {
-        failureLocation = (step, detail)
+        if failureLocation == nil { failureLocation = (step, detail) }
     }
 
     func begin(_ next: RestoreStep, plan: [RestoreStep]? = nil) {
@@ -160,10 +234,10 @@ final class RestoreTrace {
         emit(.started, plan: plan)
     }
 
-    func update(_ value: RestoreDetail?, plan: [RestoreStep]? = nil) {
+    func update(_ value: RestoreDetail?, plan: [RestoreStep]? = nil, source: URL? = nil) {
         detail = value
         previous = nil
-        emit(.updated, plan: plan)
+        emit(.updated, plan: plan, sourceFolder: source?.lastPathComponent)
     }
 
     func amount(_ done: UInt64, of total: UInt64, unit: RestoreEvent.Amount.Unit = .bytes) {
@@ -178,9 +252,11 @@ final class RestoreTrace {
         emit(.updated, amount: .init(done, of: total, unit: unit))
     }
 
-    private func emit(_ phase: RestoreEvent.Phase, plan: [RestoreStep]? = nil, amount: RestoreEvent.Amount? = nil) {
+    private func emit(_ phase: RestoreEvent.Phase, plan: [RestoreStep]? = nil, amount: RestoreEvent.Amount? = nil,
+                      sourceFolder: String? = nil) {
         guard let reporter else { return }
-        reporter.report(.init(reporter.id, step, phase, plan: plan, detail: detail, amount: amount))
+        reporter.report(.init(reporter.id, step, phase, plan: plan, detail: detail, amount: amount,
+                              run: saveRun, sourceFolder: sourceFolder))
     }
 }
 

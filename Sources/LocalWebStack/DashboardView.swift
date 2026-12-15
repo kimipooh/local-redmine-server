@@ -142,7 +142,10 @@ struct DashboardView: View {
             header
             Divider()
             quitProgress
-            if let progress = model.restoreProgress, !progress.importing || model.panel != .createSite {
+            if model.stack.redmineOnly, model.quitState != .idle, model.quitWaitingFor != nil || !model.redmineQuitSites.isEmpty {
+                ScrollView { redmineQuitRows.padding(16) }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let progress = model.restoreProgress, !progress.importing || model.panel != .createSite {
                 if let configuration = model.configuration {
                     HSplitView {
                         siteList(configuration.sites).frame(minWidth: 300, idealWidth: 355)
@@ -196,7 +199,9 @@ struct DashboardView: View {
             }
             Divider()
             HStack {
-                if model.quitState == .idle, let operation = model.operation {
+                if model.quitState == .idle, let site = model.scheduledSaveSite {
+                    Text(appText("progress.waitPeriodic", site)).lineLimit(1)
+                } else if model.quitState == .idle, let operation = model.operation {
                     ProgressView().controlSize(.small)
                     Text(operation).lineLimit(1)
                 } else if let message = model.message {
@@ -261,14 +266,17 @@ struct DashboardView: View {
                         ProgressView().controlSize(.small)
                         Text(progress)
                         Spacer()
+                        if model.canCancelQuitSave {
+                            Button(appText(model.cancellingSave ? "progress.cancelling" : "progress.cancelSave"),
+                                   action: model.cancelQuitSave)
+                                .disabled(model.cancellingSave).fixedSize()
+                        }
                     }
                 }
                 if model.stack.redmineOnly {
                     Text(appText("redmine.quit-service-note")).foregroundStyle(.secondary)
-                    if model.redmineQuitSites.count > 2 {
-                        ScrollView { redmineQuitRows }.frame(maxHeight: 160)
-                    } else if !model.redmineQuitSites.isEmpty {
-                        redmineQuitRows
+                    if let id = model.quitWaitingFor, let progress = model.saves[id] {
+                        Text(appText(progress.operation == .save(.periodic) ? "progress.waitPeriodic" : "progress.waitSave", id))
                     }
                 }
             }
@@ -286,14 +294,32 @@ struct DashboardView: View {
 
     private var redmineQuitRows: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let id = model.quitWaitingFor, let progress = model.saves[id] {
+                quitSteps(progress)
+            }
             ForEach(model.redmineQuitSites) { site in
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(site.name).fontWeight(.semibold)
-                    Text(site.summary).multilineTextAlignment(.leading)
+                if let progress = model.saves[site.id], progress.operation == .save(.quit), progress.end == nil {
+                    quitSteps(progress)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            ForEach(model.redmineQuitSites) { site in
+                if let progress = model.saves[site.id], progress.operation == .save(.quit) {
+                    if let end = progress.end {
+                        DisclosureGroup(site.name + " · " + RestoreProgress.elapsed(end.timeIntervalSince(progress.start))) {
+                            quitSteps(progress)
+                        }
+                        Text(restoreDisplayText(site.summary)).font(.callout)
+                    }
+                } else {
+                    Text(site.name + " · " + restoreDisplayText(site.summary))
+                }
             }
         }
+    }
+
+    private func quitSteps(_ progress: RestoreProgress) -> some View {
+        RestoreProgressView(progress: progress, service: "", locations: progress.records(in: model.stack.home),
+                            embedded: true, close: {}).id(progress.id)
     }
 
     @ViewBuilder
@@ -508,7 +534,13 @@ struct DashboardView: View {
                         Text(site.name).font(.headline)
                         Spacer()
                         if site.kind == .redmine {
-                            if let stage = model.periodicFailure(site) {
+                            if let progress = model.saveProgress(site), progress.end == nil {
+                                Label(appText("progress.saving"), systemImage: "arrow.triangle.2.circlepath")
+                                    .font(.callout).foregroundStyle(Color.accentColor)
+                            } else if model.saveProgress(site)?.needsAttention == true {
+                                Label(appText("progress.warning"), systemImage: "exclamationmark.triangle.fill")
+                                    .font(.callout).foregroundStyle(.orange)
+                            } else if let stage = model.periodicFailure(site) {
                                 let warning = appText("redmine.run.warning") + " " + RedmineRunPresentation.guidance(stage)
                                 Label(appText("redmine.periodic-kind.periodic"), systemImage: "exclamationmark.triangle.fill")
                                     .font(.callout).foregroundStyle(.orange)

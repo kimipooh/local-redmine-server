@@ -1091,20 +1091,22 @@ public extension LocalStack {
 
     @discardableResult
     func shutDown(saveChanges: Bool, retrying failedSites: Set<String> = [], quitting: Bool = true,
-                  cancellation: RedmineSaveCancellation? = nil, progress: (ShutdownProgress) -> Void = { _ in }) throws -> DatabaseSaveReport {
-        try shutDown(saveChanges: saveChanges, retrying: failedSites, quitting: quitting, afterDump: { _ in }, cancellation: cancellation, progress: progress)
+                  cancellation: RedmineSaveCancellation? = nil,
+                  reporter: RedmineShutdownReporter? = nil, progress: (ShutdownProgress) -> Void = { _ in }) throws -> DatabaseSaveReport {
+        try shutDown(saveChanges: saveChanges, retrying: failedSites, quitting: quitting, afterDump: { _ in }, cancellation: cancellation, reporter: reporter, progress: progress)
     }
 
     @discardableResult
     internal func shutDown(saveChanges: Bool, retrying failedSites: Set<String> = [], quitting: Bool = true,
                   afterDump: (MariaDBReadLock?) -> Void,
-                  cancellation: RedmineSaveCancellation? = nil, progress: (ShutdownProgress) -> Void = { _ in }) throws -> DatabaseSaveReport {
+                  cancellation: RedmineSaveCancellation? = nil,
+                  reporter: RedmineShutdownReporter? = nil, progress: (ShutdownProgress) -> Void = { _ in }) throws -> DatabaseSaveReport {
         try validateProductHome(allowingEmpty: true)
         guard fs.fileExists(atPath: layout.settings.path) else { return DatabaseSaveReport() }
         if redmineOnly {
             guard quitting else { return DatabaseSaveReport() }
             return try withDatabaseAdminLock {
-                let saved = saveChanges ? try saveRedmineForQuit(cancellation: cancellation, progress: progress) : []
+                let saved = saveChanges ? try saveRedmineForQuit(cancellation: cancellation, reporter: reporter, progress: progress) : []
                 return try locked {
                     _ = try readLocalSettings()
                     progress(.stopping)

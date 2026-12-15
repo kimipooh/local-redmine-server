@@ -92,6 +92,8 @@ package struct RedmineRun: Codable, Identifiable, Sendable {
     package var cause: Cause?
     package var causeCode: RedmineBackupCause?
     package var cleanupCause: RedmineBackupCause?
+    package var measurement: RedmineArchiveMeasurement?
+    package var cleanupMeasurement: RedmineArchiveMeasurement?
     package var recovery: RedmineRecovery?
     package var recoveryCause: RedmineRecoveryCause?
     package var inProgress: Bool?
@@ -253,6 +255,7 @@ final class RedmineRunRecorder {
             }
         }
     }
+    var trace: RestoreTrace? { didSet { trace?.record(run) } }
     var id: UUID { run.id }
     var recovery: RedmineRecovery { run.recovery ?? .notNeeded }
     var recoveryCause: RedmineRecoveryCause? { run.recoveryCause }
@@ -264,10 +267,12 @@ final class RedmineRunRecorder {
         run.recoveryCause = error.map(RedmineRecoveryCause.init)
         if run.recoveryCause == .responseTimeout { event(.timeout) }
         event(error == nil ? .responding : .recoveryFailed)
+        trace?.record(run)
     }
 
     func cleanupFailed(_ error: Error) {
         run.cleanupCause = .classify(error)
+        run.cleanupMeasurement = .from(error)
         event(.cleanupFailed)
     }
 
@@ -292,6 +297,7 @@ final class RedmineRunRecorder {
     func failed(_ error: Error) {
         run.cause = RedmineRun.Cause(error)
         run.causeCode = .classify(error)
+        run.measurement = .from(error)
         if run.causeCode == .timeout { event(.timeout) }
     }
 
@@ -308,6 +314,7 @@ final class RedmineRunRecorder {
             event(.end)
         }
         RedmineRunHistory.persist(run, in: context)
+        trace?.record(run)
     }
 
     func select(_ receipt: RedmineGenerationReceipt, reused: Bool) {
@@ -377,6 +384,8 @@ enum RedmineOperationLog {
         let cause: RedmineRun.Cause?
         let causeCode: RedmineBackupCause?
         let cleanupCause: RedmineBackupCause?
+        let measurement: RedmineArchiveMeasurement?
+        let cleanupMeasurement: RedmineArchiveMeasurement?
         let recovery: RedmineRecovery?
         let recoveryCause: RedmineRecoveryCause?
     }
@@ -390,6 +399,7 @@ enum RedmineOperationLog {
                           generationID: run.generationID, trigger: run.trigger, stage: stage, event: event,
                           elapsed: elapsed, result: run.inProgress == false ? run.result : nil,
                           cause: run.cause, causeCode: run.causeCode, cleanupCause: run.cleanupCause,
+                          measurement: run.measurement, cleanupMeasurement: run.cleanupMeasurement,
                           recovery: run.recovery, recoveryCause: run.recoveryCause)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .millisecondsSince1970

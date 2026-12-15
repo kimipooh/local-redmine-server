@@ -111,7 +111,7 @@ struct RedmineStateLine: View {
     @ObservedObject var model: DashboardModel
 
     var body: some View {
-        HStack(spacing: 14) {
+        WrappingRow(spacing: 12) {
             state(appText("dashboardView.services-web"), model.redmineServiceState(site))
             state(appText("redmine.db-status-short"), model.redmineMariaDBState(site))
         }
@@ -166,7 +166,24 @@ struct RedminePanel: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text(site.name).font(.title2.bold())
-                if model.stack.redmineOnly {
+                if let times = model.redmineBackupTimes[site.id], times.creationID == site.redmineCreationID,
+                   let retry = times.retryLabel, model.saveProgress(site)?.end != nil || model.saveProgress(site) == nil {
+                    Label(retry, systemImage: "clock.arrow.circlepath").foregroundStyle(.orange)
+                }
+                if let save = model.saveProgress(site) {
+                    RedmineStateLine(site: site, model: model)
+                    RestoreProgressView(progress: save, service: model.redmineStatusLabel(site),
+                                        locations: save.records(in: model.stack.home), close: { model.dismissSave(save) })
+                        .id(save.id)
+                    Divider()
+                } else if let history = status?.backupRuns, history.previousSaveInterrupted,
+                          let run = history.runs.first(where: { $0.trigger != .publish && $0.result != .skippedEquivalent }),
+                          run.causeCode != .cancelled {
+                    Label(appText("progress.interrupted"), systemImage: "exclamationmark.triangle.fill")
+                        .font(.headline).foregroundStyle(.orange)
+                    Text(appText("progress.retrySave"))
+                }
+                if model.stack.redmineOnly && model.saveProgress(site) == nil {
                     RedmineStateLine(site: site, model: model)
                     if let components = model.redmineComponents(site) ?? status?.components {
                         componentVersions(components)
@@ -668,7 +685,7 @@ struct RedminePanel: View {
         if activity.lastPublished == nil, let first = status.lastPublishedAt {
             LabeledContent(appText("redmine.run.first"), value: date(first))
         }
-        LabeledContent(appText("redmine.periodic-next"), value: activity.next.label)
+        LabeledContent(appText("redmine.periodic-next"), value: activity.times?.retryLabel ?? activity.next.label)
         LabeledContent(appText("redmine.pending"), value: String(activity.pendingCount))
         if activity.pendingCount > 0 {
             Text(appText("redmine.run.pending", site.id)).font(.callout).textSelection(.enabled)
@@ -686,7 +703,11 @@ struct RedminePanel: View {
                         Text(RedmineRunPresentation.heading(run)).bold()
                         let mac = run.generationID.flatMap { status.backupSourceMacs?[$0] }
                         Text(RedmineRunPresentation.detail(run, mac: mac)).foregroundStyle(.secondary)
-                        if let cause = run.cause, cause != .other { Text(appText("redmine.run.cause." + cause.rawValue)) }
+                        if let code = run.causeCode, code == .size || code == .count {
+                            Text(RedmineRunPresentation.cause(code, measurement: run.measurement))
+                        } else if let cause = run.cause, cause != .other {
+                            Text(appText("redmine.run.cause." + cause.rawValue))
+                        }
                         if let stage = run.failureStage { Text(RedmineRunPresentation.guidance(stage)) }
                     }
                     .font(.callout).textSelection(.enabled)
@@ -715,7 +736,7 @@ struct RedminePanel: View {
         }
         if let failure = backup?.failure ?? status.saveStatus?.lastFailureReason {
             LabeledContent(appText("redmine.last-failure", date(backup?.failureDate ?? status.saveStatus?.lastFailureAt))) {
-                Text(failure).textSelection(.enabled)
+                Text(restoreDisplayText(failure)).textSelection(.enabled)
             }
         }
         if let pruning = status.saveStatus?.pruning {
@@ -1210,12 +1231,21 @@ struct RestoreProgressView: View {
     var start: (() -> Void)?
     var open: (() -> Void)?
     var recover: (() -> Void)?
+    var embedded = false
     let close: () -> Void
     @State var expanded = false
 
     private var title: String {
-        if progress.failure != nil { return appText("restore.failed") }
-        return appText(progress.succeeded ? "restore.success" : "restore.running")
+        let suffix = progress.failure != nil ? "failed" : progress.succeeded ? "success" : "running"
+        switch progress.operation {
+        case .restore: return appText("restore." + suffix)
+        case .verify: return appText("redmine.verify")
+        case .hyperV(let check): return appText((check ? "progress.inspect." : "progress.import.") + suffix)
+        case .save(let trigger):
+            if trigger == .publish { return appText("progress.publish." + suffix) }
+            let kind = appText("redmine.periodic-kind." + trigger.rawValue)
+            return appText("progress.save." + suffix, kind)
+        }
     }
 
     var body: some View {
@@ -1223,11 +1253,19 @@ struct RestoreProgressView: View {
             HStack {
                 Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 Spacer()
-                if progress.end != nil {
-                    Button(appText("dashboardPanels.close"), action: close)
+                if progress.end != nil && !embedded {
+                    Button(appText("dashboardPanels.close"), action: close).fixedSize()
                 }
             }
-            LabeledContent(appText("restore.destination"), value: restoreDisplayText(progress.site))
+            if case .save = progress.operation, progress.needsAttention {
+                saveWarning
+                disclosure
+            }
+            LabeledContent(appText(progress.operation == .restore ? "restore.destination" : "mampImportPanel.site-id"),
+                           value: restoreDisplayText(progress.site))
+            if progress.end != nil, case .hyperV(let checkOnly) = progress.operation {
+                importResult(checkOnly: checkOnly)
+            }
             if let plan = progress.plan {
                 HStack {
                     Text(appText("restore.number", String(progress.number), String(plan.count))).font(.headline)
@@ -1239,7 +1277,7 @@ struct RestoreProgressView: View {
                 Text(appText("restore.stepOnly", String(progress.number))).font(.headline)
             }
             if let end = progress.end {
-                result
+                if progress.operation == .restore { result }
                 elapsed(end)
             } else {
                 BackupStepProgress(progress: progress, title: stepLabel(progress.current))
@@ -1261,13 +1299,64 @@ struct RestoreProgressView: View {
                 .accessibilityLabel(Text(stepLabel(step) + Localization.listSeparator + label))
             }
             Divider()
-            DisclosureGroup(appText("restore.details"), isExpanded: $expanded) { EmptyView() }
-            if expanded {
-                details.font(.callout).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            if case .save = progress.operation, progress.needsAttention {
+                EmptyView()
+            } else {
+                disclosure
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private var disclosure: some View {
+        HStack {
+            DisclosureGroup(appText("restore.details"), isExpanded: $expanded) { EmptyView() }
+            Spacer()
+            if case .save = progress.operation, let log = locations.first {
+                Button(appText("progress.openLog")) { NSWorkspace.shared.open(log) }.fixedSize()
+            }
+        }
+        if expanded {
+            details.font(.callout).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder private var saveWarning: some View {
+        if progress.failure != nil || progress.run?.cleanupCause != nil {
+            field("progress.cause", progress.causeLabel)
+        } else {
+            field("progress.cause", appText("progress.savedRecoveryFailed"))
+        }
+        field("progress.recovery", progress.recoveryLabel)
+        field("progress.next", progress.nextAction)
+    }
+
+    private func field(_ key: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(appText(key)).fontWeight(.semibold)
+            Text(restoreDisplayText(text)).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder private func importResult(checkOnly: Bool) -> some View {
+        if let source = progress.sourceFolder {
+            LabeledContent(appText("progress.source"), value: restoreDisplayText(source))
+        }
+        if progress.failure != nil {
+            Label(stepLabel(progress.current), systemImage: "xmark.circle.fill").foregroundStyle(.red)
+            field("progress.cause", progress.causeLabel)
+            let state = progress.importState ?? .unknown
+            field("progress.destination", appText("progress.importState." + state.rawValue))
+            field("progress.next", appText("progress.importNext." + state.rawValue))
+            if let record = locations.first {
+                field("restore.records", record.path)
+            }
+        } else if !checkOnly {
+            Label(appText("progress.verified"), systemImage: "checkmark.circle")
+            LabeledContent(appText("redmine.service-status"), value: service)
+            field("progress.next", appText("progress.startImported"))
+        }
     }
 
     @ViewBuilder private var result: some View {
@@ -1304,6 +1393,13 @@ struct RestoreProgressView: View {
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if let reason = progress.failureDetail { field("restore.reason", reason) }
+            if let run = progress.run {
+                field("progress.id", run.id.uuidString)
+                if let cleanup = progress.cleanupLabel {
+                    field("restore.step.cleanUp", cleanup)
+                }
+            }
             LabeledContent(appText("restore.started"), value: progress.start.formatted(.dateTime.year().month().day().hour().minute().second().locale(AppLocalization.locale)))
             ForEach(progress.steps, id: \.self) { step in
                 if let time = progress.timings[step] {
@@ -1354,7 +1450,10 @@ private struct BackupStepProgress: View {
 
     var body: some View {
         Text(title).font(.headline)
-        if let detail = progress.detail {
+        if progress.current == .inspectFolder {
+            Text(appText("progress.reading")).font(.callout)
+        }
+        if let detail = progress.detail, detail != .readSource {
             Text(appText("restore.detail." + detail.rawValue)).font(.callout)
         }
         if let amount = progress.amount, amount.total > 0 {
@@ -1402,12 +1501,12 @@ struct GenerationVerificationSheet: View {
             }
             if let progress = model.verificationProgress {
                 if let selected { Text("\(selected.source.label) · \(selected.generation)") }
-                BackupStepProgress(progress: progress, title: progress.current == .prepare
-                    ? appText("redmine.verify") : appText("restore.step." + progress.current.rawValue))
-                Spacer()
+                ScrollView {
+                    RestoreProgressView(progress: progress, service: "", embedded: true, close: {})
+                }
             } else if let report = model.verificationResult {
                 ScrollView {
-                    Text(verbatim: report.summary).textSelection(.enabled).lineSpacing(5)
+                    Text(verbatim: restoreDisplayText(report.summary)).textSelection(.enabled).lineSpacing(5)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 Button(appText("redmine.verify.back"), action: model.clearVerification)

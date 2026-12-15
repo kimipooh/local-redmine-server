@@ -27,6 +27,12 @@ public struct RedmineImportReport: Codable, Sendable {
     public fileprivate(set) var originallyEnabled: [String: Bool] = [:]
     public var passed: Bool { checks.allSatisfy(\.passed) }
 
+    package func forDashboard(_ stack: LocalStack) -> Self {
+        var copy = self
+        copy.checks = checks.map { .init(item: $0.item, passed: $0.passed, detail: $0.detail.map(stack.redacted)) }
+        return copy
+    }
+
     mutating func check<T>(_ key: String, _ body: () throws -> T) -> T? {
         do {
             let result = try body()
@@ -44,12 +50,32 @@ public enum RedmineImportStage: String, CaseIterable, Codable, Sendable, Compara
 
     public var label: String { coreText("redmine.import.stage." + rawValue) }
 
+    var step: RestoreStep {
+        switch self {
+        case .checked: .inspectFolder
+        case .copied: .copyImport
+        case .dump: .expandSQL
+        case .attachments: .expandFiles
+        case .prepared: .prepareRedmine
+        case .loaded: .loadSQL
+        case .verified: .verifyImport
+        case .integrations: .disableIntegrations
+        case .probed: .probeImport
+        case .complete: .registerImport
+        }
+    }
+
     public static func < (lhs: Self, rhs: Self) -> Bool {
         lhs.index < rhs.index
     }
 
     private var index: Int { Self.allCases.firstIndex(of: self)! }
     fileprivate var next: Self { self == .complete ? .complete : Self.allCases[index + 1] }
+}
+
+// Only observed state is reported. A failed registry read must not enable discard.
+package enum RedmineImportDisposition: String, Sendable {
+    case absent, retry, partial, registered, unknown
 }
 
 public struct RedmineImportProgress: Codable, Sendable {
@@ -64,6 +90,12 @@ public struct RedmineImportProgress: Codable, Sendable {
     public fileprivate(set) var webhookCount: UInt64?
     public fileprivate(set) var mailDeliveryDisabled: Bool?
     public fileprivate(set) var unreferencedAttachments: Int?
+
+    package func forDashboard(_ stack: LocalStack) -> Self {
+        var copy = self
+        copy.failure = failure.map(stack.redacted)
+        return copy
+    }
 }
 
 public final class RedmineImportCancellation: Sendable {
@@ -109,11 +141,13 @@ struct RedmineImportInput {
         return result
     }
 
-    static func verify(_ folder: URL, hashes: [String: String], files: [String] = archives, cancelled: () -> Bool) throws -> UInt64 {
+    static func verify(_ folder: URL, hashes: [String: String], files: [String] = archives,
+                       trace: RestoreTrace? = nil, cancelled: () -> Bool) throws -> UInt64 {
         var size: UInt64 = 0
         for name in files {
             let file = folder.appending(path: name)
-            let digest = try RedmineArchive.digest(file, cancelled: cancelled)
+            trace?.update(.hash)
+            let digest = try RedmineArchive.digest(file, trace: trace, cancelled: cancelled)
             guard digest.sha256 == hashes[name] else {
                 throw LocalWebError(StoredMessage("redmine.import.hash", name))
             }
@@ -123,23 +157,26 @@ struct RedmineImportInput {
     }
 
     static func inspect(_ folder: URL, report: inout RedmineImportReport, local: URL,
-                        cancelled: @escaping () -> Bool) -> [String: String]? {
+                        trace: RestoreTrace? = nil, cancelled: @escaping () -> Bool) -> [String: String]? {
+        trace?.update(.readSource)
         guard let ignored = report.check("input", { try inventory(folder) }) else { return nil }
         report.ignoredFiles = ignored
         guard let hashes = report.check("checksums", { try manifest(folder) }),
-              let compressed = report.check("hashes", { try verify(folder, hashes: hashes, cancelled: cancelled) })
+              let compressed = report.check("hashes", { try verify(folder, hashes: hashes, trace: trace, cancelled: cancelled) })
         else { return nil }
 
+        trace?.update(.inspectConfig)
         if let config = report.check("config", {
             try RedmineArchive.scan(folder.appending(path: "config.tar.gz"), selecting: "compose.yaml",
-                                    limit: 64 * 1024 * 1024, cancelled: cancelled)
+                                    limit: 64 * 1024 * 1024, trace: trace, cancelled: cancelled)
         }), let compose = config.selected.flatMap({ String(data: $0, encoding: .utf8) }) {
             report.redmineImage = image("redmine", in: compose)
             report.databaseImage = image("mariadb", in: compose)
         }
 
+        trace?.update(.scan)
         let sql = report.check("dump", {
-            try RedmineImportSQL.scan(folder.appending(path: "db.sql.gz"), cancelled: cancelled)
+            try RedmineImportSQL.scan(folder.appending(path: "db.sql.gz"), trace: trace, cancelled: cancelled)
         })
         if let sql {
             report.databaseVersion = sql.server
@@ -169,14 +206,20 @@ struct RedmineImportInput {
                 guard sql.encrypted == 0 else { throw LocalWebError(StoredMessage("redmine.import.encrypted", String(sql.encrypted))) }
             }
         }
+        trace?.update(.inspectFiles)
         let files = report.check("archive", {
-            try RedmineArchive.scan(folder.appending(path: "files.tar.gz"), cancelled: cancelled)
+            try RedmineArchive.scan(folder.appending(path: "files.tar.gz"), trace: trace, cancelled: cancelled)
         })
         if let files {
             report.attachmentFiles = files.files.count
             report.attachmentBytes = files.bytes
             if let sql {
-                let missing = sql.references.reduce(0) { $0 + (files.files.contains($1.key) ? 0 : $1.value) }
+                trace?.update(.checkReferences)
+                var missing = 0
+                for (index, reference) in sql.references.enumerated() {
+                    if !files.files.contains(reference.key) { missing += reference.value }
+                    trace?.amount(UInt64(index + 1), of: UInt64(sql.references.count), unit: .items)
+                }
                 report.missingAttachments = missing
                 report.unreferencedAttachments = files.files.subtracting(sql.references.keys).count
                 _ = report.check("references") {
@@ -185,6 +228,7 @@ struct RedmineImportInput {
             }
         }
 
+        trace?.update(nil)
         if let sql, let files {
             // Include the compressed staging copy, expanded attachments, expanded SQL,
             // and four SQL sizes for the DB and its indexes. Reserve 1 GiB for app/gems and headroom.
@@ -263,22 +307,39 @@ extension LocalStack {
         }
     }
 
-    public func checkRedmineImport(from folder: URL, id: String, name: String? = nil) -> RedmineImportReport {
+    public func checkRedmineImport(from folder: URL, id: String, name: String? = nil,
+                                   cancellation: RedmineImportCancellation? = nil,
+                                   reporter: RedmineRestoreReporter? = nil) -> RedmineImportReport {
+        let trace = reporter.map(RestoreTrace.init)
+        trace?.start(.inspectFolder, plan: [.inspectFolder], source: folder)
         var report = RedmineImportReport()
         _ = report.check("site") {
             let context = try importContext(id: id, name: name)
             try requireAvailableImportSite(context)
         }
-        _ = RedmineImportInput.inspect(folder, report: &report, local: layout.root, cancelled: { false })
+        _ = RedmineImportInput.inspect(folder, report: &report, local: layout.root, trace: trace,
+                                      cancelled: { cancellation?.requested == true })
+        trace?.finish(report.passed ? nil : .verification)
         return report
     }
 
     @discardableResult
     public func importRedmine(from folder: URL? = nil, id: String, name: String? = nil,
                               retry: Bool = false, archive: URL? = nil, gemCache: URL? = nil,
-                              cancellation: RedmineImportCancellation = .init(),
+                              cancellation: RedmineImportCancellation = .init(), reporter: RedmineRestoreReporter? = nil,
                               progress: (RedmineImportProgress) -> Void = { _ in }) throws -> RedmineImportReport {
-        try locked(wait: false) {
+        let trace = reporter.map(RestoreTrace.init)
+        trace?.start(.inspectFolder, plan: retry ? [.inspectFolder] : RestoreStep.hyperV, source: folder)
+        do {
+            let result = try locked(wait: false) { try performImport() }
+            trace?.finish(result.passed ? nil : .verification)
+            return result
+        } catch {
+            trace?.finish(RestoreCause(error))
+            throw error
+        }
+
+        func performImport() throws -> RedmineImportReport {
             try requireRedmineMaintenanceAccess(id)
             var saved: RedmineImportRecord
             let settings = try redmineSettings()
@@ -288,11 +349,13 @@ extension LocalStack {
             if retry {
                 guard let record = try readImport(id) else { throw LocalWebError(StoredMessage("redmine.import.no-attempt")) }
                 saved = record
+                trace?.update(.readSource, source: saved.folder)
                 context = try RedmineContext(settings: settings, site: saved.site, home: layout.root)
                 guard saved.shared == (try FolderIdentity(settings.sharedRoot)) else { throw CreationMismatch() }
                 if saved.progress.completed == .complete { return saved.report }
                 if saved.progress.completed == .probed,
                    try SiteRegistry(settings).sites.contains(saved.site) {
+                    trace?.begin(.registerImport, plan: [.inspectFolder, .registerImport])
                     try finishRedmineImport(&saved, context: context, progress: progress)
                     return saved.report
                 }
@@ -301,7 +364,7 @@ extension LocalStack {
                 context = try importContext(id: id, name: name)
                 try requireAvailableImportSite(context)
                 var report = RedmineImportReport()
-                guard let hashes = RedmineImportInput.inspect(folder, report: &report, local: layout.root,
+                guard let hashes = RedmineImportInput.inspect(folder, report: &report, local: layout.root, trace: trace,
                                                             cancelled: { stop.requested }), report.passed else { return report }
                 try checkImportCancellation(stop)
                 try directory(redmineImportRoot, privateAccess: true)
@@ -322,10 +385,10 @@ extension LocalStack {
                 if retry {
                     // Verify the source again, including when the manifest itself was left unchanged.
                     let hashes = try RedmineImportInput.manifest(saved.folder)
-                    _ = try RedmineImportInput.verify(saved.folder, hashes: hashes, cancelled: { stop.requested })
+                    _ = try RedmineImportInput.verify(saved.folder, hashes: hashes, trace: trace, cancelled: { stop.requested })
                     if hashes != saved.hashes {
                         var report = RedmineImportReport()
-                        guard RedmineImportInput.inspect(saved.folder, report: &report, local: layout.root,
+                        guard RedmineImportInput.inspect(saved.folder, report: &report, local: layout.root, trace: trace,
                                                          cancelled: { stop.requested }) != nil, report.passed else {
                             throw LocalWebError(StoredMessage("redmine.import.changed",
                                 report.checks.compactMap(\.detail).joined(separator: "\n")))
@@ -342,8 +405,10 @@ extension LocalStack {
                         try writeImport(saved, to: file)
                     }
                 }
+                let remaining = RedmineImportStage.allCases.filter { $0 > saved.progress.completed }.map(\.step)
+                trace?.update(nil, plan: [.inspectFolder] + remaining)
                 try runRedmineImport(&saved, context: context, archive: archive, gemCache: gemCache,
-                                     termination: stop, progress: progress)
+                                     termination: stop, trace: trace, progress: progress)
                 return saved.report
             } catch {
                 if stop.requested,
@@ -365,6 +430,17 @@ extension LocalStack {
                 throw error
             }
         }
+    }
+
+    package func redmineImportDisposition(id: String) -> RedmineImportDisposition {
+        do {
+            guard let record = try readImport(id) else { return .absent }
+            let settings = try redmineSettings()
+            if try SiteRegistry(settings).sites.contains(record.site) { return .registered }
+            let context = try RedmineContext(settings: settings, site: record.site, home: layout.root)
+            try requireAvailableImportSite(context, attempt: record)
+            return entryIsMissing(context.files.root) ? .retry : .partial
+        } catch { return .unknown }
     }
 
     public func discardRedmineImport(id: String) throws {
@@ -452,7 +528,7 @@ private func checkImportCancellation(_ termination: RedmineTermination) throws {
 extension LocalStack {
     private func runRedmineImport(_ saved: inout RedmineImportRecord, context: RedmineContext,
                                   archive: URL?, gemCache: URL?, termination: RedmineTermination,
-                                  progress: (RedmineImportProgress) -> Void) throws {
+                                  trace: RestoreTrace?, progress: (RedmineImportProgress) -> Void) throws {
         let folder = importDirectory(context.site.id)
         let work = folder.appending(path: "work")
         let sql = work.appending(path: "import.sql")
@@ -461,6 +537,7 @@ extension LocalStack {
         let stop = { termination.requested }
         func publish(_ record: inout RedmineImportRecord, _ stage: RedmineImportStage, done: Bool) throws {
             if done { record.progress.completed = stage }
+            else { trace?.begin(stage.step) }
             record.progress.current = done ? nil : stage
             record.progress.failure = nil
             try writeImport(record, to: folder)
@@ -474,9 +551,10 @@ extension LocalStack {
             try directory(work, privateAccess: true)
             // The config archive may contain credentials. Only its in-memory Compose metadata is used.
             for file in payloads {
-                try RedmineArchive.copy(saved.folder.appending(path: file), to: work.appending(path: file), cancelled: stop)
+                trace?.update(file == "db.sql.gz" ? .copyDump : .copyFiles)
+                try RedmineArchive.copy(saved.folder.appending(path: file), to: work.appending(path: file), trace: trace, cancelled: stop)
             }
-            _ = try RedmineImportInput.verify(work, hashes: saved.hashes, files: payloads, cancelled: stop)
+            _ = try RedmineImportInput.verify(work, hashes: saved.hashes, files: payloads, trace: trace, cancelled: stop)
             try publish(&saved, .copied, done: true)
         }
         if saved.progress.completed < .dump {
@@ -486,7 +564,7 @@ extension LocalStack {
             guard fd >= 0 else { throw CreationMismatch() }
             let output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             defer { try? output.close() }
-            let verified = try RedmineImportSQL.scan(work.appending(path: "db.sql.gz"), output: output, cancelled: stop)
+            let verified = try RedmineImportSQL.scan(work.appending(path: "db.sql.gz"), output: output, trace: trace, cancelled: stop)
             guard verified.counts == saved.report.counts, verified.migrations == RedmineRelease.migrationIDs,
                   verified.plugins.isEmpty, verified.encrypted == 0 else { throw CreationMismatch() }
             try output.synchronize()
@@ -496,7 +574,7 @@ extension LocalStack {
             try publish(&saved, .attachments, done: false)
             try removeIfPresent(attachments)
             try directory(attachments, privateAccess: true)
-            let files = try RedmineArchive.unpack(work.appending(path: "files.tar.gz"), into: attachments, cancelled: stop)
+            let files = try RedmineArchive.unpack(work.appending(path: "files.tar.gz"), into: attachments, trace: trace, cancelled: stop)
             guard files.count == saved.report.attachmentFiles else { throw CreationMismatch() }
             saved.progress.unreferencedAttachments = saved.report.unreferencedAttachments
             try publish(&saved, .attachments, done: true)
@@ -512,7 +590,7 @@ extension LocalStack {
                                      termination: termination, preparingImport: true, workspaceCreated: { identity in
                 saved.workspace = identity
                 try writeImport(saved, to: folder)
-            }, progress: { _ in })
+            }, trace: trace, progress: { _ in })
             let migrations = context.app.appending(path: "db/migrate")
             let installed = try fs.contentsOfDirectory(atPath: migrations.path)
                 .filter { $0.hasSuffix(".rb") }
@@ -554,7 +632,7 @@ extension LocalStack {
                         guard task.ok else { throw LocalWebError(StoredMessage("redmine.restored-migrations-invalid")) }
                         try verifyImportCounts(saved.report.counts, db: db)
                         try verifyRedmineAttachments(db, attachments: context.attachments, work: work,
-                                                     expected: saved.report.counts["attachments"])
+                                                     expected: saved.report.counts["attachments"], trace: trace)
                         try publish(&saved, .verified, done: true)
                     }
                     if saved.progress.completed < .integrations {
@@ -582,6 +660,7 @@ extension LocalStack {
             }
         }
 
+        trace?.begin(.registerImport)
         try requireAvailableImportSite(context, attempt: saved)
         try publish(&saved, .complete, done: false)
         // A registered site must already be install-complete, even if the process

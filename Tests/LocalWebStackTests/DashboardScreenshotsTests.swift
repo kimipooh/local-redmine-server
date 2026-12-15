@@ -82,6 +82,145 @@ final class DashboardScreenshotsTests: XCTestCase {
     }
 
     @MainActor
+    func testRenderOperationScreenshots() async throws {
+        guard let path = ProcessInfo.processInfo.environment["LOCALREDMINE_SCREENSHOTS_DIR"] else {
+            throw XCTSkip("Set LOCALREDMINE_SCREENSHOTS_DIR to render operation screens")
+        }
+        let output = URL(fileURLWithPath: path, isDirectory: true)
+        try directory(output)
+        let root = fs.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? removeIfPresent(root) }
+        let stack = LocalStack(home: root.appending(path: "local"), redmineOnly: true)
+        try stack.initialize(sharedRoot: root.appending(path: "shared"))
+        try installRedmineFixture(in: stack, id: "tracker", name: "Sample Tracker")
+        let model = DashboardModel(stack: stack, readRedmineRuntime: { _, _ in
+            .init(installed: true, responding: true, startupFailure: nil, hasLiveProcesses: true, agentLoaded: false,
+                  recoveryRequired: false, mariaDBRunning: true, scope: .full, supervisorRunning: true)
+        })
+        model.reloadSites()
+        let deadline = ContinuousClock.now + .seconds(10)
+        while model.busy && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        let site = try XCTUnwrap(model.configuration?.sites.first { $0.id == "tracker" })
+        let creation = try XCTUnwrap(site.redmineCreationID)
+        let status = try stack.redmineStatusForDashboard(id: site.id)
+        model.selectSite(site.id)
+        try verifyPeriodicScroll(model: model, site: site, status: status)
+        let scenarios: [(String, RestoreStep)] = [
+            ("saving", .verifySave), ("paused", .saveDatabase), ("failed", .saveDatabase), ("retry", .publishSave),
+            ("size-limit", .createSave), ("unclassified", .saveCheck),
+            ("quit", .createSave), ("hyperv-running", .expandSQL), ("hyperv-complete", .registerImport),
+            ("hyperv-failed", .loadSQL)
+        ]
+        for language in ["ja", "en"] {
+            try Localization.$languageOverride.withValue(language) {
+                for dark in [false, true] {
+                    for (name, current) in scenarios {
+                        let start = Date() - 125
+                        let importing = name.hasPrefix("hyperv")
+                        let trigger: RedmineRun.Trigger = name == "quit" ? .quit : name == "saving" ? .manual : .periodic
+                        let plan = importing ? RestoreStep.hyperV : RestoreStep.save
+                        let failed = ["failed", "retry", "hyperv-failed", "size-limit", "unclassified"].contains(name)
+                        var progress = RestoreProgress(site: site.id, importing: importing, start: start,
+                            operation: importing ? .hyperV(checkOnly: false) : .save(trigger), creationID: creation)
+                        var run = RedmineRun(id: UUID(), trigger: trigger, slot: nil, retry: 0, startedAt: start,
+                            endedAt: start + 125, result: .failed, failureStage: name == "retry" ? .publication : .capture,
+                            causeCode: failed ? .space : nil, recovery: name == "failed" ? .failed : .confirmed,
+                            recoveryCause: name == "failed" ? .restartFailed : nil)
+                        if name == "size-limit" {
+                            run.causeCode = .size
+                            run.measurement = .init(actual: 17 << 30, limit: 16 << 30)
+                            run.failureStage = .local
+                        } else if name == "unclassified" {
+                            run.causeCode = .unknown
+                            run.failureStage = .checking
+                            run.recovery = .notNeeded
+                        }
+                        for (index, step) in plan.enumerated() {
+                            let date = start + Double(index * 10)
+                            progress.receive(.init(progress.id, step, .started, time: date, plan: plan,
+                                detail: name == "paused" ? .paused : nil, run: importing ? nil : run,
+                                sourceFolder: importing ? "2026-12-14_0200" : nil))
+                            if step == current {
+                                if failed {
+                                    progress.receive(.init(progress.id, step, .failed(.unknown, importing ? .database : .other)))
+                                    if name == "unclassified" {
+                                        let error = LocalWebError(StoredMessage("redmine.trial.unavailable"))
+                                        progress.recordFailure(error, redacted: stack.redacted(error.localizedDescription))
+                                    }
+                                    if importing { progress.importState = .retry }
+                                } else if name == "hyperv-complete" {
+                                    progress.receive(.init(progress.id, step, .completed))
+                                    progress.succeed()
+                                } else if name != "paused" && name != "quit" {
+                                    progress.receive(.init(progress.id, step, .updated, amount: .init(28_000_000, of: 90_000_000, unit: .bytes)))
+                                }
+                                break
+                            }
+                            progress.receive(.init(progress.id, step, .completed, time: date + 10))
+                        }
+                        let file = output.appending(path: "\(name)-\(language)-\(dark ? "dark" : "light")-min.png")
+                        if importing {
+                            let view = DashboardPanel(title: appText("redmine.add-site"), close: {}, closeDisabled: progress.end == nil) {
+                                HyperVProgressPanel(progress: progress, home: URL(fileURLWithPath: "/Users/demo/Local"),
+                                    cancel: {}, retry: {}, discard: {})
+                            }
+                            try render(view, width: 660, height: 435, to: file, dark: dark)
+                        } else {
+                            model.setBackupScreenshotState(status, times: .init(creationID: creation, retrying: name == "retry",
+                                deferred: false, success: nil, next: Date() + 300, failureDate: nil, failure: nil,
+                                retryNumber: name == "retry" ? 2 : 0))
+                            model.setOperationScreenshotState(progress, quit: name == "quit")
+                            try render(DashboardView(model: model), width: 800, height: 520, to: file, dark: dark)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func verifyPeriodicScroll(model: DashboardModel, site: DashboardSite, status: RedmineStatus) throws {
+        _ = NSApplication.shared
+        model.setBackupScreenshotState(status, times: .init(creationID: try XCTUnwrap(site.redmineCreationID),
+            retrying: false, deferred: false, success: nil, next: nil, failureDate: nil, failure: nil))
+        let rect = NSRect(x: 0, y: 0, width: 420, height: 360)
+        let window = NSWindow(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let hosting = NSHostingView(rootView: RedminePanel(site: site, model: model, status: status))
+        window.contentView = hosting
+        hosting.frame = rect
+        func scrollView(_ view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView { return scroll }
+            for child in view.subviews {
+                if let found = scrollView(child) { return found }
+            }
+            return nil
+        }
+        func layout() {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+            hosting.layoutSubtreeIfNeeded()
+        }
+        layout()
+        let scroll = try XCTUnwrap(scrollView(hosting))
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 120))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        layout()
+        let offset = scroll.contentView.bounds.minY
+        XCTAssertGreaterThan(offset, 0)
+        var save = RestoreProgress(site: site.id, importing: false, operation: .save(.periodic),
+                                   creationID: site.redmineCreationID)
+        for phase in 0...2 {
+            if phase == 1 { save.succeed() }
+            if phase == 2 { model.dismissSave(save) }
+            else { model.setOperationScreenshotState(save) }
+            layout()
+            XCTAssertTrue(scrollView(hosting) === scroll)
+            XCTAssertEqual(scroll.contentView.bounds.minY, offset, accuracy: 1)
+        }
+    }
+
+    @MainActor
     func testRenderRestoreProgressScreenshots() throws {
         guard let path = ProcessInfo.processInfo.environment["LOCALREDMINE_SCREENSHOTS_DIR"] else {
             throw XCTSkip("LOCALREDMINE_SCREENSHOTS_DIR を指定した場合にレンダリングします")

@@ -313,6 +313,20 @@ enum RedmineNextBackup: Equatable {
 }
 
 enum RedmineRunPresentation {
+    static func cause(_ code: RedmineBackupCause, measurement: RedmineArchiveMeasurement?) -> String {
+        guard code == .size || code == .count else { return Localization.text(code.rawValue, arguments: []) }
+        guard let measurement else { return appText(code == .size ? "progress.size" : "progress.count") }
+        let values = [measurement.actual, measurement.limit]
+        let numbers = values.map { $0.formatted(.number.locale(AppLocalization.locale)) }
+        if code == .count { return Localization.text(code.rawValue, arguments: numbers) }
+        var sizes = values.map { ByteCountFormatter.string(fromByteCount: Int64(clamping: $0), countStyle: .binary) }
+        // An archive can exceed the limit by one byte. Do not round that difference away.
+        if sizes[0] == sizes[1] {
+            sizes = zip(sizes, numbers).map { "\($0) (\($1) B)" }
+        }
+        return Localization.text(code.rawValue, arguments: sizes)
+    }
+
     static func date(_ date: Date?) -> String {
         date?.formatted(.dateTime.year().month().day().hour().minute().second().locale(AppLocalization.locale))
             ?? appText("redmine.none-yet")
@@ -344,6 +358,7 @@ enum RedmineRunPresentation {
 
 enum RedmineServicePresentation {
     case checking, unavailable, installRequired, installing, installFailed, starting, stopping
+    case pausedForSave, resuming, resumeFailed
     case running, unresponsive, startupFailed, stopped, recoveryRequired, databaseOnly, stopFailed, scopePending
 
     static func stopLabel(site: String, retrying: Bool) -> String {
@@ -359,6 +374,10 @@ enum RedmineServicePresentation {
         else if !runtime.installed { self = .installRequired }
         else if runtime.scope == .db { self = runtime.responding ? .unavailable : .databaseOnly }
         else if runtime.responding { self = .running }
+        else if runtime.supervisorRunning, let components = runtime.components,
+                [components.apache, components.puma, components.mariaDB].contains(where: { $0.state == .starting }) {
+            self = .starting
+        }
         else if runtime.hasLiveProcesses || runtime.agentLoaded { self = .unresponsive }
         else { self = .stopped }
     }
@@ -375,6 +394,9 @@ enum RedmineServicePresentation {
 
     var label: String {
         switch self {
+        case .pausedForSave: appText("progress.paused")
+        case .resuming: appText("progress.resuming")
+        case .resumeFailed: appText("progress.resumeFailed")
         case .databaseOnly: appText("redmine.db-only")
         case .stopFailed: appText("redmine.stop-failed")
         case .scopePending: appText("redmine.scope-pending")
@@ -401,9 +423,9 @@ enum RedmineServicePresentation {
         switch self {
         case .running: ServicePresentation.icon(.running)
         case .databaseOnly, .stopped, .installRequired: ServicePresentation.icon(.stopped)
-        case .stopFailed, .unavailable, .installFailed, .unresponsive, .startupFailed, .recoveryRequired:
+        case .resumeFailed, .stopFailed, .unavailable, .installFailed, .unresponsive, .startupFailed, .recoveryRequired:
             ServicePresentation.icon(.failed)
-        case .scopePending, .checking, .installing, .starting, .stopping: ServicePresentation.icon(nil)
+        case .pausedForSave, .resuming, .scopePending, .checking, .installing, .starting, .stopping: ServicePresentation.icon(nil)
         }
     }
 
@@ -494,8 +516,11 @@ struct RedmineServiceTiles {
         default: .checking
         }
         func tile(_ service: RedmineLogService, _ name: String, _ component: RedmineComponent?) -> Tile {
-            Tile(service: service, name: name, state: registration == nil ? .init(component: component, fallback: fallback) : .unavailable,
-                 version: component?.version)
+            let serviceState: RedmineServicePresentation
+            if registration != nil { serviceState = .unavailable }
+            else if service == .puma && [.pausedForSave, .resuming, .resumeFailed].contains(state) { serviceState = state }
+            else { serviceState = .init(component: component, fallback: fallback) }
+            return Tile(service: service, name: name, state: serviceState, version: component?.version)
         }
         var puma = tile(.puma, "Puma", components?.puma)
         puma.ruby = components?.ruby
@@ -511,6 +536,87 @@ func restoreDisplayText(_ text: String) -> String {
 }
 
 struct RestoreProgress {
+    enum Operation: Equatable {
+        case restore, save(RedmineRun.Trigger), verify, hyperV(checkOnly: Bool)
+
+        var initialSteps: [RestoreStep] {
+            switch self {
+            case .restore: RestoreStep.candidate
+            case .save: [.saveCheck]
+            case .verify: RestoreStep.verification
+            case .hyperV(let checkOnly): checkOnly ? [.inspectFolder] : RestoreStep.hyperV
+            }
+        }
+    }
+
+    let operation: Operation
+    var creationID: UUID?
+    private(set) var run: RedmineRun?
+    private(set) var sourceFolder: String?
+    private var failureCode: RedmineBackupCause?
+    private var measurement: RedmineArchiveMeasurement?
+    private(set) var failureDetail: String?
+    var importState: RedmineImportDisposition?
+    var failedCheck: String?
+    var serviceReconfirmed = false
+
+    var needsAttention: Bool { failure != nil || run?.recovery == .failed || run?.cleanupCause != nil }
+
+    var saveService: RedmineServicePresentation? {
+        guard case .save = operation else { return nil }
+        if run?.recovery == .failed && !serviceReconfirmed { return .resumeFailed }
+        guard end == nil else { return nil }
+        if current == .resumeRedmine && run?.recovery != .confirmed { return .resuming }
+        if current == .pauseRedmine { return .checking }
+        if detail == .paused || (current == .collectFiles && timings[.pauseRedmine] != nil) { return .pausedForSave }
+        return nil
+    }
+
+    var cleanupLabel: String? {
+        run?.cleanupCause.map { RedmineRunPresentation.cause($0, measurement: run?.cleanupMeasurement) }
+    }
+
+    var causeLabel: String {
+        if failure == nil, let cleanupLabel { return cleanupLabel }
+        if let code = failureCode ?? run?.causeCode, code != .unknown {
+            return RedmineRunPresentation.cause(code, measurement: measurement ?? run?.measurement)
+        }
+        if let cause = run?.cause, cause != .other { return appText("redmine.run.cause." + cause.rawValue) }
+        if let failedCheck {
+            return failureDetail ?? appText("progress.checkFailed", appText("redmine.import.check." + failedCheck))
+        }
+        if let cause, cause != .other { return appText("restore.cause." + cause.rawValue) }
+        return failureDetail ?? Localization.text(RedmineBackupCause.unknown.rawValue, arguments: [])
+    }
+
+    var recoveryLabel: String {
+        switch run?.recovery {
+        case .confirmed: appText("progress.confirmed")
+        case .notNeeded: appText(timings[.pauseRedmine] == nil ? "progress.notNeeded" : "redmine.state-unverified")
+        case .failed: Localization.text((run?.recoveryCause ?? .unknown).rawValue, arguments: [])
+        case nil: appText("redmine.state-unverified")
+        }
+    }
+
+    var nextAction: String {
+        let save = run?.failureStage.map(RedmineRunPresentation.guidance) ?? appText("progress.retrySave")
+        guard run?.recovery == .failed else { return save }
+        let restart = appText("progress.restart")
+        return failure == nil && run?.cleanupCause == nil ? restart : restart + "\n" + save
+    }
+
+    // The trace can have ended before the worker returns its redacted diagnostic.
+    mutating func recordFailure(_ error: Error? = nil, redacted: String?) {
+        let text = redacted?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let text, !text.isEmpty { failureDetail = restoreDisplayText(text) }
+        if let error, run?.causeCode == nil || run?.causeCode == .unknown {
+            failureCode = .classify(error)
+            measurement = .from(error)
+        }
+        guard end == nil else { return }
+        receive(.init(id, current, .failed(.unknown, error.map(RestoreCause.init) ?? .other)))
+    }
+
     enum Recovery: Equatable {
         case returned
         case failed(RestoreCause)
@@ -550,7 +656,15 @@ struct RestoreProgress {
     var backup: RedmineGeneration?
     var warnings: [String] = []
 
-    init(site: String, importing: Bool, id: UUID = UUID(), start: Date = Date()) {
+    init(site: String, importing: Bool, id: UUID = UUID(), start: Date = Date(),
+         operation: Operation = .restore, creationID: UUID? = nil) {
+        self.operation = operation
+        self.creationID = creationID
+        steps = operation.initialSteps
+        if operation != .restore, let first = steps.first {
+            current = first
+            timings[first] = Timing(start: start)
+        }
         self.site = site
         self.importing = importing
         self.id = id
@@ -564,6 +678,8 @@ struct RestoreProgress {
 
     mutating func receive(_ event: RestoreEvent) {
         guard event.operationID == id, end == nil else { return }
+        if let run = event.run { self.run = run }
+        if let source = event.sourceFolder { sourceFolder = source }
         if let plan = event.plan {
             self.plan = plan
             steps = plan
@@ -588,7 +704,7 @@ struct RestoreProgress {
             timings[step]?.finish = event.time
         case .failed(let outcome, let reason):
             current = step
-            timings[step]?.finish = event.time
+            if timings[step]?.finish == nil { timings[step]?.finish = event.time }
             detail = event.detail
             failure = outcome
             cause = reason
@@ -613,6 +729,7 @@ struct RestoreProgress {
 
     func state(_ step: RestoreStep) -> State {
         if current == step && failure != nil { return .failed }
+        if step == .resumeRedmine && run?.recovery == .failed { return .failed }
         guard let timing = timings[step] else { return .pending }
         return timing.finish == nil ? .running : .done
     }
@@ -623,8 +740,20 @@ struct RestoreProgress {
         return seconds < 3600 ? minutes : "\(seconds / 3600):\(minutes)"
     }
 
+    func records(in home: URL) -> [URL] {
+        guard site.range(of: #"^[a-z][a-z0-9_-]{0,31}\z"#, options: .regularExpression) != nil else { return [] }
+        switch operation {
+        case .save:
+            let root = home.appending(path: "redmine").appending(path: site)
+            return [root.appending(path: "logs/operations.log"), root.appending(path: "state/backup-runs.json")]
+        case .hyperV(false) where succeeded || importState == .retry || importState == .partial || importState == .registered:
+            return [home.appending(path: "redmine-import").appending(path: site).appending(path: "import.json")]
+        default: return []
+        }
+    }
+
     var errorSummary: String? {
-        guard let cause else { return nil }
+        guard operation == .restore, let cause else { return nil }
         let reason = appText("restore.cause." + cause.rawValue)
         if detail == .commit { return appText("restore.detail.commit") + Localization.listSeparator + reason }
         return reason

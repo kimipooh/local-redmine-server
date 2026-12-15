@@ -60,10 +60,10 @@ struct RedmineImportSQL {
         case disableKeys(String, hasLock: Bool), writeRows(String, hasLock: Bool), unlock, commit, restore
     }
 
-    static func scan(_ file: URL, output: FileHandle? = nil,
+    static func scan(_ file: URL, output: FileHandle? = nil, trace: RestoreTrace? = nil,
                      cancelled: @escaping () -> Bool = { false }) throws -> Self {
         try scan(profile: .hyperV, output: output) { line in
-            try RedmineArchive.readSQL(file, cancelled: cancelled, line: line)
+            try RedmineArchive.readSQL(file, trace: trace, cancelled: cancelled, line: line)
         }
     }
 
