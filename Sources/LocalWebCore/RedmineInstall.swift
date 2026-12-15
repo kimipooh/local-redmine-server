@@ -219,7 +219,17 @@ public final class RedmineSaveCancellation: @unchecked Sendable {
     private let lock = NSLock()
     private var stopped = false
     public init() {}
-    public func cancel() { lock.withLock { stopped = true } }
+    private var stoppingServices = false
+    public func cancel() { lock.withLock { if !stoppingServices { stopped = true } } }
+
+    // The UI receives progress asynchronously. Serialize the last cancellation
+    // with the worker's decision to start irreversible service shutdown.
+    func beginStoppingServices() throws {
+        try lock.withLock {
+            if stopped { throw RedmineBackupCause.cancelled.error }
+            stoppingServices = true
+        }
+    }
     package var requested: Bool { lock.withLock { stopped } }
 }
 
@@ -364,7 +374,7 @@ extension LocalStack {
             guard try FolderIdentity(context.files.root) == workspace else { throw CreationMismatch() }
             if !entryIsMissing(context.files.run) {
                 try withLocalLock(at: context.supervisorLock, wait: false) {
-                    try cleanRedmineChildren(context)
+                    try cleanRedmineChildren(context, workspace: entryIsMissing(context.journalFile) ? nil : context.journal())
                     if !entryIsMissing(context.files.data) {
                         try requireUnusedDatabaseFiles(context.files, socket: context.databaseSocket)
                     }
@@ -488,7 +498,7 @@ extension LocalStack {
                                 preparingImport: Bool, trace: RestoreTrace?, progress: (String) -> Void) throws {
         var config = RedmineConfiguration(context: context, journal: journal)
         try context.prepareRuntime()
-        try cleanRedmineChildren(context)
+        try cleanRedmineChildren(context, workspace: journal)
         for name in ["app", "read", "maintenance", "rails"] {
             if entryIsMissing(context.secrets.appending(path: name)) {
                 guard journal.stage == .started, entryIsMissing(context.files.data) else { throw CreationMismatch() }
@@ -577,10 +587,10 @@ extension LocalStack {
                 try advance(&journal, to: .complete, context: context, preparingImport: preparingImport)
             }
         } catch {
-            try cleanRedmineChildren(context)
+            try cleanRedmineChildren(context, workspace: journal)
             throw error
         }
-        try cleanRedmineChildren(context)
+        try cleanRedmineChildren(context, workspace: journal)
         if !preparingImport { progress(coreText("redmine.install-complete", journal.version)) }
     }
 

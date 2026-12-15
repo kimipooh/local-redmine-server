@@ -2453,3 +2453,47 @@ extension DashboardModelTests {
         }
     }
 }
+
+extension DashboardModelTests {
+    @MainActor
+    func testRecoveryRuleCancelAfterDiscard() async throws {
+        let root = fs.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? removeIfPresent(root) }
+        let stack = LocalStack(home: root.appending(path: "local"), redmineOnly: true)
+        try stack.initialize(sharedRoot: root.appending(path: "shared"))
+        let model = DashboardModel(stack: stack)
+        let release = DispatchSemaphore(value: 0)
+        let held = expectation(description: "Held root")
+        let released = expectation(description: "Released root")
+        DispatchQueue.global().async {
+            defer { released.fulfill() }
+            do {
+                try stack.locked {
+                    held.fulfill()
+                    XCTAssertEqual(release.wait(timeout: .now() + 8), .success)
+                }
+            } catch { XCTFail(error.localizedDescription) }
+        }
+        await fulfillment(of: [held], timeout: 3)
+        var choices = 0
+        let allowed: Bool = await withCheckedContinuation { continuation in
+            model.requestQuit(completion: { continuation.resume(returning: $0) }, choose: { _ in
+                choices += 1
+                return choices == 1 ? .discard : .cancel
+            })
+            Task {
+                await self.waitUntil { model.canCancelQuitSave }
+                model.cancelQuitSave()
+                await self.waitUntil { choices == 1 && model.quitProgressLabel == appText("restore.detail.waitRoot") }
+                XCTAssertTrue(model.canCancelQuitSave)
+                model.cancelQuitSave()
+            }
+        }
+        release.signal()
+        await fulfillment(of: [released], timeout: 3)
+        XCTAssertFalse(allowed)
+        XCTAssertEqual(choices, 1)
+        XCTAssertEqual(model.quitState, .idle)
+        XCTAssertFalse(model.busy)
+    }
+}

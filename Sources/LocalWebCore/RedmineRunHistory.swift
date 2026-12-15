@@ -177,7 +177,7 @@ package struct RedmineRunHistory: Codable, Sendable {
             var run = RedmineRun(id: id, trigger: .periodic, slot: .init(revision: state.revision, day: day),
                                  retry: count - 1, startedAt: started, endedAt: started)
             run.inProgress = true
-            history.record(run)
+            history.record(run, backfill: true)
         }
         var changed = false
         for index in history.runs.indices where history.runs[index].inProgress == true {
@@ -193,11 +193,11 @@ package struct RedmineRunHistory: Codable, Sendable {
         if changed { try writeRedminePrivate(history.encoded(), to: url(context)) }
     }
 
-    mutating func record(_ run: RedmineRun) {
+    mutating func record(_ run: RedmineRun, backfill: Bool = false) {
         runs.removeAll { $0.id == run.id }
         if run.result != .skippedEquivalent {
-            lastAttemptAt = max(lastAttemptAt ?? run.startedAt, run.startedAt)
-            if run.trigger == .periodic, !runs.contains(where: {
+            lastAttemptAt = backfill ? max(lastAttemptAt ?? run.startedAt, run.startedAt) : run.startedAt
+            if run.trigger == .periodic, !backfill || !runs.contains(where: {
                 $0.trigger == .periodic && $0.result != .skippedEquivalent && $0.startedAt > run.startedAt
             }) {
                 periodicFailure = run.result == .success ? nil : run.failureStage
@@ -206,7 +206,7 @@ package struct RedmineRunHistory: Codable, Sendable {
         }
         if let local = run.localAt { lastLocalAt = local }
         if let confirmed = run.publishedAt ?? run.confirmations.last?.at { lastPublishedAt = confirmed }
-        let index = runs.firstIndex { $0.startedAt <= run.startedAt } ?? runs.endIndex
+        let index = backfill ? (runs.firstIndex { $0.startedAt <= run.startedAt } ?? runs.endIndex) : 0
         runs.insert(run, at: index)
         runs = Array(runs.prefix(50))
     }

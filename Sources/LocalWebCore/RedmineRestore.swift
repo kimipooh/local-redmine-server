@@ -23,7 +23,7 @@ package enum RestoreStep: String, CaseIterable, Sendable {
 }
 
 package enum RestoreDetail: String, CaseIterable, Sendable {
-    case waitSave, waitRoot, waitAdmin
+    case waitSave, waitRoot, waitAdmin, waitShared
     case paused, readSource, copyDump, copyFiles, inspectFiles, inspectConfig, unpackSave, checkReferences
     case recover, finishPlacement, undoSwitch, restartOriginal, copy, hash, contents, distribution, scan, cipher
     case environment, download, checksum, extract, copyApp, settings, bundle, initialize, startDB, createDB
@@ -782,7 +782,7 @@ extension LocalStack {
             if !entryIsMissing(candidate.files.run) {
                 try requireRedminePrivate(candidate.files.root, mode: 0o700, type: S_IFDIR)
                 try candidate.prepareRuntime()
-                try cleanRedmineChildren(candidate)
+                try cleanRedmineWorkspace(candidate)
                 try candidate.removeShortSocketDirectory()
             }
             if reversing {
@@ -847,7 +847,7 @@ extension LocalStack {
                                            sql: ValidatedRedmineGenerationSQL, cipher: RedmineGenerationCipher,
                                            sandbox: [String], work: URL, termination: RedmineTermination,
                                            migrationIDs: Set<UInt64>?, trace: RestoreTrace) throws -> [String] {
-        for folder in [candidate.files.root, candidate.files.run, candidate.files.logs, candidate.files.config,
+        for folder in [candidate.files.root, candidate.files.state, candidate.files.run, candidate.files.logs, candidate.files.config,
                        candidate.secrets, candidate.files.root.appending(path: "tmp")] {
             try fs.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         }
@@ -865,13 +865,20 @@ extension LocalStack {
         try config.configureRailsSettings()
         trace.update(.initialize)
         try initializeRedmineDatabase(config, termination: termination)
-        var staging = journal
+        // The original may still be serving requests. Give the temporary DB
+        // its own verifiable workspace and ports before releasing the spawn gate.
+        let reserved = try reservedRedminePorts(except: "", settings: candidate.settings)
+        var staging = try RedmineJournal(candidate, ports: allocateRedminePorts(excluding: reserved), locale: journal.locale)
+        staging.token = journal.token
         staging.stage = .dataDirectory
         staging.dataIdentity = try FolderIdentity(candidate.files.data)
+        try writeRedmineJournal(staging, context: candidate)
         config = RedmineConfiguration(context: candidate, journal: staging)
         let result = Result {
             trace.update(.startDB)
-            try startRedmineDB(config, termination: termination)
+            try startRedmineDB(config, termination: termination) {
+                try writeRedminePrivate(Data(), to: candidate.temporaryBackupDB)
+            }
             let db = RedmineDatabase(configuration: config)
             trace.update(.createDB)
             try db.provision(charset: contents.manifest.charset, collation: contents.manifest.collation) {}
@@ -883,7 +890,7 @@ extension LocalStack {
             trace.begin(.stopServices)
             return warnings
         }
-        try cleanRedmineChildren(candidate)
+        try cleanRedmineWorkspace(candidate)
         return try result.get()
     }
 }

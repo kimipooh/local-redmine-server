@@ -18,7 +18,7 @@ extension LocalStack {
         let candidate = try RedmineContext(settings: settings, site: site, home: layout.root, workspace: workspace)
         try journal.verifyLocalWorkspace(candidate)
         try withLocalLock(at: candidate.supervisorLock, wait: false) {
-            try cleanRedmineChildren(candidate)
+            try cleanRedmineChildren(candidate, workspace: journal)
             if !entryIsMissing(files.data) {
                 try requireUnusedDatabaseFiles(files, socket: candidate.databaseSocket)
             }
@@ -127,7 +127,7 @@ extension LocalStack {
                 else { throw backupError("integration-check") }
             }
         }
-        try verify.finishing { try cleanRedmineChildren(candidate) }
+        try verify.finishing { try cleanRedmineWorkspace(candidate) }
         journal.stage = .complete
         journal.savedLAN = .init()
         journal.requiresDatabaseCipherKey = !entryIsMissing(candidate.cipherKey)

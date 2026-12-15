@@ -159,7 +159,7 @@ extension LocalStack {
         }.map { warnings in
             trace?.begin(afterVerification)
             return warnings
-        }.finishing { try cleanRedmineChildren(candidate) }
+        }.finishing { try cleanRedmineWorkspace(candidate) }
         trace?.update(.commit)
         journal.stage = .complete
         journal.installedAt = Date()

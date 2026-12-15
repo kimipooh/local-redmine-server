@@ -230,17 +230,6 @@ extension LocalStack {
     public func redmineStatus(id: String) throws -> RedmineStatus {
         try locked {
             let (context, registered) = try redmineLocalOrRegisteredContext(id)
-            if try context.unregistrationStatus() == nil, !entryIsMissing(context.temporaryBackupDB) {
-                try withLocalLock(at: context.supervisorLock, wait: false) {
-                    if owned(readRecord("mariadb", context.files)) == nil {
-                        try retireStoppedRedmineChildren(context)
-                    } else {
-                        try context.prepareRuntime()
-                        try stopRedmineChild(.mariadb, context: context)
-                        try removeIfPresent(context.temporaryBackupDB)
-                    }
-                }
-            }
             var status = try redmineStatus(context, registered: registered)
             // Receipt labels are only needed in the dashboard, not in CLI status JSON.
             status.backupSourceMacs = nil
@@ -310,14 +299,8 @@ extension LocalStack {
             service in ownedRedmineProcess(service, in: context).map { (service.rawValue, $0.pid) }
         })
         let supervisor = inactive ? (try? supervisorProcesses(context).first) : try supervisorProcesses(context).first
-        if !inactive && supervisor == nil && !entryIsMissing(context.files.record(RedmineSupervisorMode.direct.record)) {
-            // A status refresh must not wait for a running supervisor or delete
-            // a record that another process published after the first check.
-            try? withLocalLock(at: context.supervisorLock, wait: false) {
-                try removeStoppedDirectSupervisor(context)
-            }
-        }
-        let ack = try supervisor.flatMap { try context.acknowledgement(for: $0) }
+        let failed = try? context.scopeRecord(ProcessIdentity.self, at: context.failedSupervisorFile)
+        let ack = try supervisor.flatMap { $0 == failed ? nil : try context.acknowledgement(for: $0) }
         let configuration = try ack?.scope == .db && ack?.webClosureUnverified != true
             ? nil : activeRedmineRuntime(context)?.configuration
         let direct = readRecord(RedmineSupervisorMode.direct.record, context.files)
@@ -443,6 +426,15 @@ extension LocalStack {
         let accepted = try? context.scopeRecord(RedmineScopeRequest.self, at: context.scopeAccepted)
         let requested = try? context.scopeRecord(RedmineScopeRequest.self, at: context.scopeRequest)
         let uncertain = try? context.unresolvedScopeRequest()
+        // Observation never retires records. Preserve the existing compatibility
+        // and unconfirmed states while a supervisor is actively processing work.
+        let failed = try? context.scopeRecord(ProcessIdentity.self, at: context.failedSupervisorFile)
+        if let parents = try? supervisorProcesses(context), parents.allSatisfy({ $0 == failed }) {
+            let unconfirmed = try? context.scopeRecord(RedmineScopeRequest.self, at: context.uncertainScopeFile)
+            let requests = [accepted, requested, unconfirmed].compactMap { $0 }
+            guard let live = requests.first(where: { $0.matches(context) && $0.isLive }) else { return nil }
+            return (live.generation, live == accepted ? "applying" : "pending")
+        }
         if let pending = accepted ?? requested, pending.matches(context) {
             return (pending.generation, uncertain == pending ? "unconfirmed" : (accepted == nil ? "pending" : "applying"))
         } else if let uncertain {
@@ -552,7 +544,7 @@ extension LocalStack {
         try withLocalLock(at: context.supervisorLock, wait: false) {
             try requireRedmineStopped(context)
             try context.prepareRuntime()
-            try cleanRedmineChildren(context)
+            try retireStoppedRedmineChildrenLocked(context)
             let termination = RedmineTermination()
             let result = Result {
                 try startRedmineDB(configuration, termination: termination)
@@ -645,6 +637,7 @@ extension LocalStack {
     func launchRedmineAndWait(_ context: RedmineContext, journal: RedmineJournal, executable: URL,
                               launchd: RedmineLaunchd = .live) throws {
         let directChild: RedmineDirectChild?
+        var issued: RedmineScopeRequest?
         let agentFile = launchd.agentFile(context)
         if !entryIsMissing(agentFile) {
             try verifyAgentFile(context, file: agentFile)
@@ -655,16 +648,27 @@ extension LocalStack {
             let request = RedmineScopeRequest(site: context.site.id, creationId: context.creationId, generation: UUID(),
                                               previous: nil, scope: .full, supervisor: nil, database: nil)
             try context.writeScope(request, to: context.scopeRequest)
+            issued = request
             let process = try spawn(RedmineSupervisorMode.direct.record, executable: executable,
                                     arguments: supervisorArguments(context, mode: .direct), layout: context.files,
                                     environment: commandEnvironment, databaseAdminIntent: request.generation)
             directChild = RedmineDirectChild(process)
         }
-        defer { if directChild != nil { try? removeIfPresent(context.scopeRequest) } }
+        func cancelUnacceptedStart() throws {
+            guard let issued else { return }
+            try withLocalLock(at: context.scopeLock, deadline: .now + .seconds(6)) {
+                if try context.scopeRecord(RedmineScopeRequest.self, at: context.scopeRequest) == issued {
+                    try removeIfPresent(context.scopeRequest)
+                }
+            }
+        }
         do { try waitForRedmine(context, journal: journal, directChild: directChild, launchd: launchd) }
         catch let startupError {
             var failure = StoredMessage(startupError)
-            do { try stopRedmine(context, launchd: launchd) }
+            do {
+                try cancelUnacceptedStart()
+                try stopRedmine(context, launchd: launchd)
+            }
             catch { failure = .localized("redmine.startup-and-cleanup-failed", [failure, StoredMessage(error)]) }
             if directChild?.exitFailure() != nil, (try? redmineStartupFailure(context)) == nil {
                 // Preserve the diagnostic for the next dashboard refresh.
@@ -672,6 +676,7 @@ extension LocalStack {
             }
             throw LocalWebError(failure)
         }
+        try cancelUnacceptedStart()
     }
 
     public func restartRedmine(id: String, expectedCreationID: UUID? = nil, executable: URL) throws {
@@ -707,11 +712,14 @@ extension LocalStack {
 
     private func stopRedmineSite(_ context: RedmineContext) throws -> String? {
         let id = "redmine:" + context.site.id
+        if let failed = try context.scopeRecord(ProcessIdentity.self, at: context.failedSupervisorFile),
+           try redmineSupervisor(.agent, context: context) == failed,
+           try releaseFailedRedmineAgent(context) { return nil }
         if !entryIsMissing(context.holdFile) || !entryIsMissing(context.temporaryBackupDB),
            owned(readRecord("mariadb", context.files)) == nil, try supervisorProcesses(context).isEmpty {
             try withLocalLock(at: context.supervisorLock, wait: false) {
                 try requireRedmineStopped(context)
-                try retireStoppedRedmineChildren(context)
+                try retireStoppedRedmineChildrenLocked(context)
             }
         }
         let users = try currentAdminUsersForControl(id)
@@ -838,11 +846,11 @@ extension LocalStack {
             let parent = try redmineSupervisor(.agent, context: context)
             try verifyLoadedAgent(context, launchd: launchd, parent: parent)
             try self.launchctl(["bootout", "\(agentDomain)/\(context.label)"], launchd: launchd)
-            try waitForRedmineShutdown(context, targets: Set([parent].compactMap { $0 }), root: root)
+            try waitForRedmineShutdown(context, targets: Set([parent].compactMap { $0 }), root: root, launchd: launchd)
         } else if let process = try redmineSupervisor(.agent, context: context) {
             let root = try shutdownRoot(context)
             _ = signalOwned(process, SIGTERM)
-            try waitForRedmineShutdown(context, targets: [process], root: root)
+            try waitForRedmineShutdown(context, targets: [process], root: root, launchd: launchd)
         }
         if installed { try removeIfPresent(agentFile) }
     }
@@ -879,10 +887,24 @@ extension LocalStack {
             try requireNoRedmineRestore(context, forSupervisor: true)
             _ = try requireInstalledRedmine(context)
             guard let current = identity(getpid()) else { throw LocalWebError(StoredMessage("redmine.supervisor-identity-unverified")) }
-            let initial = try initialRedmineScope(context, mode: mode, process: current)
-            if mode != .direct, !entryIsMissing(context.scopeAccepted) {
-                try retireStoppedRedmineChildren(context)
+            if mode != .direct {
+                do { try recoverAutomaticRedmineStart(context, mode: mode) }
+                catch {
+                    // Do not let KeepAlive loop on a permanent refusal. The
+                    // existing receipt may be the evidence that blocked recovery.
+                    if mode == .agent, entryIsMissing(context.failedSupervisorFile) {
+                        try context.writeScope(current, to: context.failedSupervisorFile)
+                        termination.waitUntilRequested()
+                        if try context.scopeRecord(ProcessIdentity.self, at: context.failedSupervisorFile) == current {
+                            try removeIfPresent(context.failedSupervisorFile)
+                        }
+                        return
+                    }
+                    if mode == .daemon { termination.waitUntilRequested(); return }
+                    throw error
+                }
             }
+            let initial = try initialRedmineScope(context, mode: mode, process: current)
             try publishSupervisor(context, mode: mode)
             try removeIfPresent(context.failedSupervisorFile)
             var candidate: RedmineLANConfiguration?
@@ -902,7 +924,7 @@ extension LocalStack {
                                 try requireNoRedmineRestore(context, forSupervisor: true)
                                 return try requireInstalledRedmine(context)
                             },
-                            preflight: { try preflightRedmine(context, journal: $0, active: candidate, recovering: true) },
+                            preflight: { try preflightRedmine(context, journal: $0, active: candidate) },
                             recordFailure: { try recordRedmineStartupFailure($0, context: context) }
                         ) else { break }
                         journal = prepared.0
@@ -1014,6 +1036,18 @@ extension LocalStack {
         }
     }
 
+    // Run before publishing this job's receipt, outside the network retry loop.
+    func recoverAutomaticRedmineStart(_ context: RedmineContext, mode: RedmineSupervisorMode) throws {
+        do { try retireStoppedRedmineChildrenLocked(context, owner: .supervisor(mode)) }
+        catch {
+            let failure = mode == .daemon
+                ? LocalWebError(.joined([StoredMessage(error), StoredMessage("redmine.stop-daemon")], separator: " "))
+                : error
+            try recordRedmineStartupFailure(failure, context: context)
+            throw failure
+        }
+    }
+
     private func publishSupervisor(_ context: RedmineContext, mode: RedmineSupervisorMode) throws {
         guard let current = identity(getpid()) else { throw LocalWebError(StoredMessage("redmine.supervisor-identity-unverified")) }
         let processes = try supervisorProcesses(context)
@@ -1066,26 +1100,26 @@ extension LocalStack {
 
     private func preflightStoppedRedmine(_ context: RedmineContext, journal: RedmineJournal) throws {
         try withLocalLock(at: context.supervisorLock, wait: false) {
-            try requireRedmineStopped(context)
-            try removeIfPresent(context.startupFailureFile)
             do {
-                try retireStoppedRedmineChildren(context)
-                try requireDatabaseAdminReleased("redmine:" + context.site.id)
+                try prepareStoppedRedmineStart(context)
+                try removeIfPresent(context.startupFailureFile)
                 _ = try preflightRedmine(context, journal: journal)
             }
             catch {
                 try recordRedmineStartupFailure(error, context: context)
                 throw error
             }
-            try removeStoppedDirectSupervisor(context)
         }
     }
 
-    private func preflightRedmine(_ context: RedmineContext, journal: RedmineJournal, active: RedmineLANConfiguration? = nil,
-                                  recovering: Bool = false) throws -> RedmineLANConfiguration {
-        // The short socket directory may have disappeared at reboot. Its
-        // recreation requires an empty DB receipt, so prove exit first.
-        if recovering { try retireStoppedRedmineChildren(context, controller: false) }
+    func prepareStoppedRedmineStart(_ context: RedmineContext, launchd: RedmineLaunchd = .live) throws {
+        guard try supervisorProcesses(context).isEmpty, try !agentLoaded(context, launchd: launchd),
+              try !launchd.daemonActive(context) else { throw LocalWebError(StoredMessage("redmine.stop-supervisor-first")) }
+        try retireStoppedRedmineChildrenLocked(context, launchd: launchd)
+        try requireDatabaseAdminReleased("redmine:" + context.site.id)
+    }
+
+    private func preflightRedmine(_ context: RedmineContext, journal: RedmineJournal, active: RedmineLANConfiguration? = nil) throws -> RedmineLANConfiguration {
         try context.prepareMissingDatabaseSocketDirectory(journal)
         try context.prepareRuntime()
         try closeDatabaseAdminBeforeRedmineStart(context)
@@ -1141,7 +1175,7 @@ extension LocalStack {
                     """], config: config, termination: termination)
                 guard probe.ok else { throw LocalWebError(StoredMessage("redmine.restored-health-check-failed")) }
             }
-            try cleanRedmineChildren(context)
+            try cleanRedmineChildren(context, workspace: journal)
             try result.get()
         }
     }
@@ -1149,14 +1183,6 @@ extension LocalStack {
     private func requireRedmineStopped(_ context: RedmineContext) throws {
         guard try !agentLoaded(context), try supervisorProcesses(context).isEmpty else {
             throw LocalWebError(StoredMessage("redmine.stop-supervisor-first"))
-        }
-    }
-
-    private func removeStoppedDirectSupervisor(_ context: RedmineContext) throws {
-        // A refresh must preserve the only link to an accepted startup request.
-        if entryIsMissing(context.scopeAccepted), entryIsMissing(context.scopeAck),
-           try redmineSupervisor(.direct, context: context) == nil {
-            try removeIfPresent(context.files.record(RedmineSupervisorMode.direct.record))
         }
     }
 
@@ -1213,15 +1239,8 @@ extension LocalStack {
             try verifyLoadedAgent(context, launchd: launchd, parent: failed)
             guard try proveStopped() == retired else { throw CreationMismatch() }
             try self.launchctl(["bootout", agentDomain + "/" + context.label], launchd: launchd)
-            // A failed agent may already have retired its own receipt on TERM.
-            if let remaining = try retiredDatabase() {
-                guard remaining == retired else { throw CreationMismatch() }
-                try removeIfPresent(context.files.pid("mariadb"))
-                try removeIfPresent(context.files.record("mariadb"))
-            }
-            try waitForRedmineShutdown(context, targets: [failed], root: root)
-            try removeIfPresent(context.holdFile)
         }
+        try waitForRedmineShutdown(context, targets: [failed], root: root, launchd: launchd)
         return true
     }
 
@@ -1321,7 +1340,7 @@ extension LocalStack {
                     }
                 }
                 do {
-                    try waitForRedmineShutdown(context, targets: targets, root: root, deadline: deadline, explicitStop: explicitStop)
+                    try waitForRedmineShutdown(context, targets: targets, root: root, deadline: deadline, explicitStop: explicitStop, launchd: launchd)
                     return
                 } catch is RedmineSupervisorReplaced {
                     guard expected == nil, released == nil, ContinuousClock.now < deadline else { throw CreationMismatch() }
@@ -1361,7 +1380,8 @@ extension LocalStack {
     }
 
     private func waitForRedmineShutdown(_ context: RedmineContext, targets: Set<ProcessIdentity>, root: FolderIdentity,
-                                        deadline: ContinuousClock.Instant = .now + .seconds(38), explicitStop: Bool = false) throws {
+                                        deadline: ContinuousClock.Instant = .now + .seconds(38), explicitStop: Bool = false,
+                                        launchd: RedmineLaunchd = .live) throws {
         while !targets.allSatisfy({ serviceProcessState($0) == .stopped }) {
             guard try shutdownRoot(context) == root else { throw CreationMismatch() }
             if let record = readRecord(RedmineSupervisorMode.direct.record, context.files),
@@ -1382,22 +1402,22 @@ extension LocalStack {
                     guard try shutdownRoot(context) == root else { throw CreationMismatch() }
                     guard try supervisorProcesses(context).isEmpty else { throw RedmineSupervisorReplaced() }
                     try context.prepareRuntime()
-                    let database = readRecord("mariadb", context.files)?.process
-                    try cleanRedmineChildren(context, explicitStop: explicitStop)
-                    try verifyClosedRedmineWeb(context)
-                    if !entryIsMissing(context.scopeAck) || !entryIsMissing(context.scopeAccepted) {
-                        try requireUnusedDatabaseFiles(context.files, socket: context.databaseSocket)
-                        try context.retireStoppedScope(database: database)
+                    if explicitStop {
+                        // A user stop still refuses to target a reused PID.
+                        for service in RedmineService.allCases {
+                            if let recorded = readRecord(service.rawValue, context.files)?.process,
+                               let live = identity(recorded.pid), live.start != recorded.start {
+                                throw LocalWebError(StoredMessage("redmine.process-ownership-unverified", service.rawValue))
+                            }
+                        }
                     }
-                    if let uncertain = try context.scopeRecord(RedmineScopeRequest.self, at: context.uncertainScopeFile) {
-                        guard uncertain.matches(context),
-                              [uncertain.supervisor, uncertain.database].compactMap({ $0 }).allSatisfy({ serviceProcessState($0) == .stopped })
-                        else { throw CreationMismatch() }
-                        try removeIfPresent(context.uncertainScopeFile)
+                    if RedmineService.allCases.contains(where: { owned(readRecord($0.rawValue, context.files)) != nil }) {
+                        try cleanRedmineChildren(context, explicitStop: explicitStop)
                     }
-                    try removeIfPresent(context.activeLANFile)
-                    for mode in [RedmineSupervisorMode.direct, .agent, .daemon] {
-                        try removeIfPresent(context.files.record(mode.record))
+                    // Recovery checks the effective listeners before retiring
+                    // activeLANFile. A second check would use the legacy binding.
+                    if try !retireStoppedRedmineChildrenLocked(context, launchd: launchd) {
+                        try verifyClosedRedmineWeb(context)
                     }
                 }
                 return
@@ -1509,6 +1529,13 @@ extension LocalStack {
 
 func redmineSupervisor(_ mode: RedmineSupervisorMode, context: RedmineContext) throws -> ProcessIdentity? {
     let file = context.files.record(mode.record)
+    // A failed automatic recovery has not published over the old receipt.
+    // Only accept a verified agent, and never shadow another live generation.
+    if mode == .agent, let failed = try? context.scopeRecord(ProcessIdentity.self, at: context.failedSupervisorFile),
+       checkRecordedSupervisor(failed, home: context.home, site: context.site.id, mode: mode.rawValue) == .running,
+       entryIsMissing(file) || readRecord(mode.record, context.files)?.process.map({ serviceProcessState($0) == .stopped }) == true {
+        return failed
+    }
     guard !entryIsMissing(file) else { return nil }
     let record: ServiceRecord
     do { record = try decode(ServiceRecord.self, from: file) }
@@ -1564,102 +1591,168 @@ private func redmineExecutable(_ service: RedmineService, context: RedmineContex
     }
 }
 
-// Called under the supervisor lock. Start never signals a process. Validate
-// the whole set before deleting even one receipt, including native PID files.
-func retireStoppedRedmineChildren(_ context: RedmineContext, controller: Bool = true) throws {
-    let markers = !entryIsMissing(context.holdFile) || !entryIsMissing(context.temporaryBackupDB)
-    do {
-        try verifyAndRetireStoppedChildren(context, controller: controller, markers: markers)
-    } catch where markers {
-        throw LocalWebError(.joined([StoredMessage(error), StoredMessage("redmine.stale-db-recovery")], separator: " "))
+// Controllers take the supervisor lock before inspecting records. Supervisors
+// and workspace owners already hold it for the entire operation.
+enum RedmineRecoveryOwner {
+    case controller
+    case supervisor(RedmineSupervisorMode)
+    case workspace(RedmineJournal)
+}
+
+func retireStoppedRedmineChildren(_ context: RedmineContext, launchd: RedmineLaunchd = .live,
+                                  afterRemoval: (URL) throws -> Void = { _ in }) throws {
+    try LocalStack(home: context.home).withLocalLock(at: context.supervisorLock, wait: false) {
+        _ = try retireStoppedRedmineChildrenLocked(context, launchd: launchd, afterRemoval: afterRemoval)
     }
 }
 
-private func verifyAndRetireStoppedChildren(_ context: RedmineContext, controller: Bool, markers: Bool) throws {
-    let files = context.files
-    try requireRedminePrivate(files.run, mode: 0o700, type: S_IFDIR)
-    func stopped() throws -> [RedmineService: ProcessIdentity] {
-        var result = [RedmineService: ProcessIdentity]()
-        for service in RedmineService.allCases {
-            let name = service.rawValue
-            let receipt = files.record(name), native = files.pid(name)
-            if entryIsMissing(receipt) && entryIsMissing(native) { continue }
-            let unknown = LocalWebError(StoredMessage("redmine.process-ownership-unverified", name))
-            for file in [receipt, native] where !entryIsMissing(file) {
-                var info = stat()
-                guard lstat(file.path, &info) == 0, info.st_uid == geteuid(), info.st_mode & S_IFMT == S_IFREG,
-                      info.st_nlink == 1, info.st_mode & (file == receipt ? 0o022 : 0o002) == 0,
-                      info.st_size <= 65536 else { throw unknown }
-            }
-            guard let record = readRecord(name, files), let old = record.process,
-                  old.executable == redmineExecutable(service, context: context),
-                  record.launchRoot == (try FolderIdentity(files.root)),
-                  serviceProcessState(old) == .stopped else { throw unknown }
-            if service == .mariadb, record.dataDirectory != (try FolderIdentity(files.data)) { throw unknown }
-            if !entryIsMissing(native) {
-                let text = try String(contentsOf: native, encoding: .utf8)
-                guard text.trimmingCharacters(in: .whitespacesAndNewlines) == String(old.pid) else { throw unknown }
-            }
-            result[service] = old
-        }
-        return result
-    }
-    let retired = try stopped()
-    let scope = controller && (!entryIsMissing(context.scopeAccepted) || !entryIsMissing(context.scopeAck))
-    guard !retired.isEmpty || scope || markers else { return }
-    if entryIsMissing(context.socketDirectory) {
-        try RedmineContext.requireShortSocketBase()
-    } else {
-        try requireRedminePrivate(context.socketDirectory, mode: 0o700, type: S_IFDIR)
-    }
+@discardableResult
+func retireStoppedRedmineChildrenLocked(_ context: RedmineContext, owner: RedmineRecoveryOwner = .controller,
+                                       launchd: RedmineLaunchd = .live, afterRemoval: (URL) throws -> Void = { _ in }) throws -> Bool {
     let stack = LocalStack(home: context.home)
-    try stack.withDatabaseStartReservation(files.data) {
-        let journal = try RedmineContext.readLocalJournal(files)
-        try journal.verifyLocalWorkspace(context)
-        guard journal.stage == .complete, journal.dataIdentity == (try FolderIdentity(files.data)),
-              try hasRedmineMarker(files.data, journal: journal),
-              try !stack.databaseAdminWebUses("redmine:" + context.site.id) else { throw CreationMismatch() }
-        let temporary = !entryIsMissing(context.temporaryBackupDB)
-        let hold = try context.scopeRecord(RedmineDatabaseHold.self, at: context.holdFile)
-        if markers || temporary || hold != nil {
-            guard controller, try stack.supervisorProcesses(context).isEmpty,
-                  try !stack.agentLoaded(context), try !RedmineLaunchd.live.daemonPresent(context),
-                  try !databaseOperationIsActive(context.backupLock) else { throw CreationMismatch() }
-            try requireNoRedmineRestore(context)
-            try stack.requireNoRedmineImport(context.site.id)
-            try requireRedminePrivate(files.data, mode: 0o700, type: S_IFDIR)
-            try requireRealDirectory(files.data.appending(path: "mysql"))
-            if let hold {
-                guard hold.creationId == context.creationId, hold.data == journal.dataIdentity else { throw CreationMismatch() }
-                if let process = hold.database {
-                    guard process.executable == redmineExecutable(.mariadb, context: context),
-                          serviceProcessState(process) == .stopped,
-                          retired[.mariadb] == nil || retired[.mariadb] == process else { throw CreationMismatch() }
-                } else if let old = retired[.mariadb] {
-                    guard hold.matches(context, database: old) else { throw CreationMismatch() }
+    let files = context.files
+    let modes: [RedmineSupervisorMode] = [.direct, .agent, .daemon]
+    let requests = [context.scopeRequest, context.scopeAccepted, context.uncertainScopeFile]
+    let services = RedmineService.allCases.flatMap { [files.pid($0.rawValue), files.record($0.rawValue)] }
+    // Remove native PIDs before their identifying records. Every remaining
+    // suffix is independently verifiable, even after a failed unlink.
+    let supervisors = modes.map { files.record($0.record) }
+    let retired = services + [context.holdFile, context.scopeAck] + requests
+        + [context.failedSupervisorFile] + supervisors + [context.temporaryBackupDB, context.activeLANFile]
+    let kept = [context.scopeCheckpoint, context.agentPolicy, context.agentIntent, context.recoveredDBIntent]
+    do {
+        try requireRedminePrivate(files.run, mode: 0o700, type: S_IFDIR)
+        return try stack.withLocalLock(at: context.scopeLock, deadline: .now + .seconds(6)) {
+            func snapshot() throws -> [URL: Data] {
+                var result: [URL: Data] = [:]
+                for file in retired + kept where !entryIsMissing(file) {
+                    var info = stat()
+                    guard lstat(file.path, &info) == 0, info.st_uid == geteuid(), info.st_mode & S_IFMT == S_IFREG,
+                          info.st_nlink == 1, info.st_mode & 0o7000 == 0, info.st_size <= 65536 else { throw CreationMismatch() }
+                    if services.contains(file) || supervisors.contains(file) {
+                        guard info.st_mode & (file.pathExtension == "pid" ? 0o002 : 0o022) == 0 else { throw CreationMismatch() }
+                    } else {
+                        guard info.st_mode & 0o777 == 0o600 else { throw CreationMismatch() }
+                    }
+                    result[file] = try Data(contentsOf: file)
+                }
+                return result
+            }
+            let records = try snapshot()
+            func read<T: Decodable>(_ type: T.Type, _ file: URL) throws -> T? {
+                try records[file].map { try JSONDecoder().decode(type, from: $0) }
+            }
+            func stopped(_ process: ProcessIdentity?) throws {
+                if let process, serviceProcessState(process) != .stopped { throw CreationMismatch() }
+            }
+            var dbOnly = false
+            for file in requests {
+                guard let request = try read(RedmineScopeRequest.self, file) else { continue }
+                guard request.matches(context) else { throw CreationMismatch() }
+                if !request.expired, let requester = request.requester, serviceProcessState(requester) != .stopped {
+                    throw LocalWebError(StoredMessage("redmine.scope-busy"))
+                }
+                try stopped(request.supervisor)
+                try stopped(request.database)
+                dbOnly = dbOnly || request.scope == .db
+            }
+            for file in [context.scopeAck, context.scopeCheckpoint] {
+                guard let ack = try read(RedmineScopeAcknowledgement.self, file) else { continue }
+                guard ack.version == 1, ack.creationId == context.creationId, ack.site == context.site.id else { throw CreationMismatch() }
+                try stopped(ack.supervisor)
+                try stopped(ack.database)
+            }
+            for file in [context.agentPolicy, context.agentIntent, context.recoveredDBIntent] {
+                if let intent = try read(RedmineAgentStopIntent.self, file) {
+                    _ = try intent.scope(in: context, session: nil)
                 }
             }
-            if temporary {
-                try requireRedminePrivate(context.temporaryBackupDB, mode: 0o600, type: S_IFREG)
-                var info = stat()
-                guard lstat(context.temporaryBackupDB.path, &info) == 0, info.st_nlink == 1,
-                      info.st_size == 0 else { throw CreationMismatch() }
+            guard retired.contains(where: { records[$0] != nil }) else { return false }
+            let journal = try RedmineContext.readLocalJournal(files)
+            try journal.verifyLocalWorkspace(context)
+            let parents = try stack.supervisorProcesses(context)
+            switch owner {
+            case .supervisor(let mode):
+                guard mode != .direct, let current = identity(getpid()), parents.allSatisfy({ $0 == current }) else {
+                    throw CreationMismatch()
+                }
+                try requireNoRedmineRestore(context, forSupervisor: true)
+                try stack.requireNoRedmineImport(context.site.id)
+                guard journal.stage == .complete else { throw CreationMismatch() }
+            case .controller, .workspace:
+                guard parents.isEmpty, try !stack.agentLoaded(context, launchd: launchd),
+                      try !launchd.daemonActive(context) else { throw CreationMismatch() }
+                if case .workspace(let expected) = owner {
+                    guard journal == expected, journal.stage.rawValue >= RedmineJournal.Stage.dataDirectory.rawValue,
+                          records[context.temporaryBackupDB] != nil else { throw CreationMismatch() }
+                    try journal.verify(context)
+                    try stack.verifyTemporaryImportOwner(context, journal: journal)
+                } else {
+                    guard journal.stage == .complete else { throw CreationMismatch() }
+                    try stack.requireNoRedmineImport(context.site.id)
+                    if !entryIsMissing(context.restoreJournal) { _ = try readRedmineRestore(context) }
+                }
             }
+            for mode in modes {
+                if let record = try read(ServiceRecord.self, files.record(mode.record)) {
+                    guard let process = record.process, record.launchRoot == nil || record.launchRoot == journal.workspace else {
+                        throw CreationMismatch()
+                    }
+                    try stopped(process)
+                }
+            }
+            try stopped(read(ProcessIdentity.self, context.failedSupervisorFile))
+            try stopped(read(RedmineRuntimeLAN.self, context.activeLANFile)?.supervisor)
+            for service in RedmineService.allCases {
+                let name = service.rawValue
+                let receipt = files.record(name), pid = files.pid(name)
+                guard records[receipt] != nil || records[pid] != nil else { continue }
+                let unknown = LocalWebError(StoredMessage("redmine.process-ownership-unverified", name))
+                guard let record = try read(ServiceRecord.self, receipt), let old = record.process,
+                      old.executable == redmineExecutable(service, context: context),
+                      record.launchRoot == nil || record.launchRoot == journal.workspace,
+                      record.dataDirectory == nil || record.dataDirectory == journal.dataIdentity,
+                      serviceProcessState(old) == .stopped else { throw unknown }
+                if let parent = record.launchParent, parent != identity(getpid()) { try stopped(parent) }
+                if let native = records[pid] {
+                    guard String(data: native, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) == String(old.pid)
+                    else { throw unknown }
+                }
+            }
+            if let hold = try read(RedmineDatabaseHold.self, context.holdFile) {
+                guard hold.creationId == context.creationId, hold.data == journal.dataIdentity else { throw CreationMismatch() }
+                try stopped(hold.database)
+            }
+            if let marker = records[context.temporaryBackupDB], !marker.isEmpty { throw CreationMismatch() }
+            if entryIsMissing(context.socketDirectory) { try RedmineContext.requireShortSocketBase() }
+            else { try requireRedminePrivate(context.socketDirectory, mode: 0o700, type: S_IFDIR) }
+            try stack.withDatabaseStartReservation(files.data) {
+                try requireRedminePrivate(files.data, mode: 0o700, type: S_IFDIR)
+                try requireRealDirectory(files.data.appending(path: "mysql"))
+                guard journal.dataIdentity == (try FolderIdentity(files.data)), try hasRedmineMarker(files.data, journal: journal),
+                      try !stack.databaseAdminWebUses("redmine:" + context.site.id),
+                      try !databaseOperationIsActive(context.backupLock),
+                      try !databaseOperationIsActive(files.run.appending(path: ".save.lock")) else { throw CreationMismatch() }
+                try stack.requireUnusedDatabaseFiles(files, socket: context.databaseSocket)
+                try verifyRedminePublicListenersClosed(context)
+                try Endpoint.tcp(journal.ports.puma).checkUnused()
+                guard try snapshot() == records, try RedmineContext.readLocalJournal(files) == journal,
+                      try FolderIdentity(files.root) == journal.workspace, try FolderIdentity(files.data) == journal.dataIdentity
+                else { throw CreationMismatch() }
+                if dbOnly && records[context.recoveredDBIntent] == nil {
+                    let intent = RedmineAgentStopIntent(site: context.site.id, creationId: context.creationId, session: nil, requested: .db)
+                    try context.writeScope(intent, to: context.recoveredDBIntent)
+                }
+                try Endpoint.unix(context.databaseSocket.path).checkUnused()
+                for file in retired where records[file] != nil {
+                    try removeIfPresent(file)
+                    try afterRemoval(file)
+                }
+            }
+            return true
         }
-        try stack.requireUnusedDatabaseFiles(files, socket: context.databaseSocket)
-        try verifyRedminePublicListenersClosed(context)
-        try Endpoint.tcp(journal.ports.puma).checkUnused()
-        guard try stopped() == retired, journal.dataIdentity == (try FolderIdentity(files.data)),
-              try context.scopeRecord(RedmineDatabaseHold.self, at: context.holdFile) == hold,
-              temporary == !entryIsMissing(context.temporaryBackupDB) else { throw CreationMismatch() }
-        try Endpoint.unix(context.databaseSocket.path).checkUnused()
-        if scope { try context.retireStoppedScope(database: retired[.mariadb]) }
-        if hold != nil { try removeIfPresent(context.holdFile) }
-        if temporary { try removeIfPresent(context.temporaryBackupDB) }
-        for service in retired.keys {
-            try removeIfPresent(files.pid(service.rawValue))
-            try removeIfPresent(files.record(service.rawValue))
-        }
+    } catch {
+        throw LocalWebError(.joined([StoredMessage(error), StoredMessage("redmine.stale-db-recovery")], separator: " "))
     }
 }
 
@@ -1682,12 +1775,23 @@ final class RedmineWebChildren {
     }
 }
 
+func cleanRedmineWorkspace(_ context: RedmineContext) throws {
+    try LocalStack(home: context.home).withLocalLock(at: context.supervisorLock, wait: false) {
+        // A rolled-back candidate may already contain swapped data. Only
+        // consult its install journal when there is a temporary DB to recover.
+        let journal = try entryIsMissing(context.temporaryBackupDB) ? nil : context.journal()
+        try cleanRedmineChildren(context, workspace: journal)
+    }
+}
+
 func cleanRedmineChildren(_ context: RedmineContext, closingSupervisor: Bool = false, confirmed: RedmineScopeAcknowledgement? = nil,
-                          webChildren: RedmineWebChildren? = nil, explicitStop: Bool = false) throws {
+                          webChildren: RedmineWebChildren? = nil, explicitStop: Bool = false,
+                          workspace: RedmineJournal? = nil) throws {
     let stack = LocalStack(home: context.home)
     let target = "redmine:" + context.site.id
-    if !closingSupervisor, !entryIsMissing(context.temporaryBackupDB), owned(readRecord("mariadb", context.files)) == nil {
-        try retireStoppedRedmineChildren(context)
+    if !closingSupervisor, !RedmineService.allCases.contains(where: { owned(readRecord($0.rawValue, context.files)) != nil }) {
+        try retireStoppedRedmineChildrenLocked(context, owner: workspace.map(RedmineRecoveryOwner.workspace) ?? .controller)
+        return
     }
     let ack = try confirmed ?? (closingSupervisor ? context.scopeRecord(RedmineScopeAcknowledgement.self, at: context.scopeAck) : nil)
     var verified: ProcessIdentity?
@@ -2064,9 +2168,11 @@ extension LocalStack {
                     throw LocalWebError(StoredMessage("redmine.scope-unsupported"))
                 }
                 try context.consumeScopeRequest(request)
+                if request.scope == .full { try removeIfPresent(context.recoveredDBIntent) }
                 return (request.scope, generation)
             }
         }
+        if !entryIsMissing(context.recoveredDBIntent) { return (.db, UUID()) }
         if mode == .agent { return (try context.registeredAgentScope(), UUID()) }
         return (.full, UUID())
     }
@@ -2124,6 +2230,7 @@ extension LocalStack {
                               request.matches(context), request.follows(ack), request.isLive,
                               (try? redmineSupervisor(mode, context: context)) == ack.supervisor else { return nil }
                         try context.consumeScopeRequest(request)
+                        if request.scope == .full { try removeIfPresent(context.recoveredDBIntent) }
                         return request
                     }
                 } catch is LocalLockTimeout { continue }

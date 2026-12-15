@@ -267,7 +267,8 @@ struct DashboardView: View {
                         Text(progress)
                         Spacer()
                         if model.canCancelQuitSave {
-                            let cancel = model.hyperVProgress == nil ? "progress.cancelSave" : "progress.cancelImport"
+                            let cancel = model.quitState == .waitingToStop ? "redmine.quit-cancel"
+                                : (model.hyperVProgress == nil ? "progress.cancelSave" : "progress.cancelImport")
                             Button(appText(model.cancellingSave ? "progress.cancelling" : cancel),
                                    action: model.cancelQuitSave)
                                 .disabled(model.cancellingSave).fixedSize()

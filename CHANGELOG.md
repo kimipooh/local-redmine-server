@@ -4,6 +4,10 @@ English · [日本語](CHANGELOG.ja.md)
 
 ## 1.2.0 - Unreleased
 
+- Start and automatic startup check that the previous services have exited before clearing stale records, including records from earlier versions. Interrupted imports can recover their own temporary database on retry or discard.
+- You can cancel waits for publication and cleanup in the shared folder. After choosing **Quit Without Saving…**, you can cancel quitting until service shutdown starts.
+- Recent runs and periodic backup warnings follow execution order even if the clock moves back. Only missing runs recovered after an interruption are inserted by time.
+
 - When only a local receipt remains, republication checks the registered destination, generation, size, SHA-256 and archive format. Recovery now checks stale supervisor and database records and places interrupted backups in chronological order.
 - Quit shows what a backup is waiting for and lets you cancel the wait or a Hyper-V inspection or import. Recovery warnings no longer imply early backup success. Quit errors after skipping a backup show the current failure.
 

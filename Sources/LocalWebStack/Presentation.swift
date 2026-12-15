@@ -2,7 +2,7 @@ import Foundation
 import LocalWebCore
 
 enum QuitState: Equatable {
-    case idle, preparing, saving, failed, confirmingDiscard, stopping, saveReport, finished
+    case idle, preparing, saving, failed, confirmingDiscard, waitingToStop, stopping, saveReport, finished
 
     enum TerminationRequest {
         case begin, waitForReply, terminate
@@ -18,7 +18,7 @@ enum QuitState: Equatable {
 
     var progressLabel: String? {
         switch self {
-        case .preparing: appText("dashboardModel.preparing-to-quit")
+        case .preparing, .waitingToStop: appText("dashboardModel.preparing-to-quit")
         case .saving: appText("dashboardModel.saving-before-quit")
         case .stopping: appText("dashboardModel.stopping-services")
         default: nil
@@ -41,7 +41,7 @@ enum QuitState: Equatable {
     mutating func fail() { self = .failed }
     mutating func retry() { self = .preparing }
     mutating func confirmDiscard() { self = .confirmingDiscard }
-    mutating func discard() { self = .stopping }
+    mutating func discard() { self = .waitingToStop }
     mutating func showingSaveReport() { self = .saveReport }
     mutating func finish() { self = .finished }
     mutating func cancel() { self = .idle }

@@ -462,7 +462,7 @@ private func withTrialDatabase<T>(_ config: RedmineConfiguration, termination: R
         let db = RedmineDatabase(configuration: config)
         guard db.ownsSchema() else { throw CreationMismatch() }
         return try body(db)
-    }.finishing { try cleanRedmineChildren(config.context) }
+    }.finishing { try cleanRedmineWorkspace(config.context) }
 }
 
 private func disableTrialIntegrations(_ db: RedmineDatabase) throws {

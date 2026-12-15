@@ -54,7 +54,7 @@ extension RedmineGenerationStore {
     }
 
     func pruneShared(keeping limit: Int, confirmed: UUID, restored: UUID?, sharedIdentity: FolderIdentity,
-                     cancelled: @escaping () -> Bool = { false },
+                     trace: RestoreTrace? = nil, cancelled: @escaping () -> Bool = { false },
                      checkpoint: (PruningStep, UUID) throws -> Void = { _, _ in }) throws -> RedminePruningReport {
         try requireRegistration(sharedIdentity: sharedIdentity)
         try checkSharedDirectories(create: false)
@@ -64,9 +64,7 @@ extension RedmineGenerationStore {
         defer { close(fd) }
         // Publication uses the same directory lock. Retention requires a lock
         // even on filesystems where publication can use exclusive renames alone.
-        while flock(fd, LOCK_EX) != 0 {
-            guard errno == EINTR else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-        }
+        try lockSharedDirectory(fd, publishing: false, trace: trace, cancelled: cancelled)
         func recheck() throws {
             guard !cancelled(), try FolderIdentity(shared) == identity else { throw CreationMismatch() }
             try requireRegistration(sharedIdentity: sharedIdentity)

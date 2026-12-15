@@ -30,7 +30,9 @@ Normally the app clones the attachments, then compresses, verifies and publishes
 
 With a large site, a quit backup can take more than a minute. **Do not force quit during a backup**, even if the app seems unresponsive. Watch the site name, current step and measured progress, or click **Cancel Backup**. You can also cancel a running periodic backup or stop waiting for another backup or operation to finish. Wait for the recovery attempt and cleanup, then choose **Retry**, **Cancel Quit** or **Quit Without Saving…** when prompted.
 
-If you quit during a Hyper-V inspection or import, wait for it to finish or choose **Cancel inspection or import**. The quit backup follows. Cancelling preserves any existing record for retrying or discarding the import.
+If you quit during a Hyper-V inspection or import, wait for it to finish or choose **Cancel inspection or import**. The quit backup follows. Inspection alone creates no import record. Cancelling before registration removes the temporary site and its import record. If the import fails after a record is created, the record remains for retry or discard. If cleanup fails, the record and part of the temporary site may remain. Check the error, resolve the cause and retry or discard the import. Leave the source folder intact.
+
+You can cancel while waiting for publication or cleanup to finish in the shared folder. After choosing **Quit Without Saving…**, use **Cancel Quit** to return to the app while it waits for a lock. Once service shutdown begins, wait for it to finish.
 
 ![Quit backup creating backup files, with the step list and Cancel Backup button visible](../screenshots/backup-quit-en.png)
 

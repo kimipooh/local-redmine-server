@@ -489,6 +489,22 @@ struct RedmineGenerationStore {
         }
     }
 
+    // Publication can rely on exclusive renames without flock. Pruning cannot.
+    func lockSharedDirectory(_ fd: Int32, publishing: Bool, trace: RestoreTrace?, cancelled: () -> Bool) throws {
+        var waiting = false
+        defer { if waiting { trace?.update(nil) } }
+        while true {
+            if cancelled() { throw RedmineBackupCause.cancelled.error }
+            if flock(fd, LOCK_EX | LOCK_NB) == 0 { return }
+            let failure = errno
+            if failure == EINTR { continue }
+            if publishing && (failure == ENOTSUP || failure == EOPNOTSUPP) { return }
+            guard failure == EWOULDBLOCK else { throw POSIXError(POSIXErrorCode(rawValue: failure) ?? .EIO) }
+            if !waiting { trace?.update(.waitShared); waiting = true }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+    }
+
     func publish(_ record: RedmineGenerationReceipt, sharedIdentity: FolderIdentity? = nil,
                  run: RedmineRunRecorder? = nil,
                  cancelled: @escaping () -> Bool = { false }) throws {
@@ -518,12 +534,7 @@ struct RedmineGenerationStore {
         let fd = open(shared.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         defer { close(fd) }
-        if flock(fd, LOCK_EX) != 0 {
-            let failure = errno
-            guard failure == ENOTSUP || failure == EOPNOTSUPP else {
-                throw POSIXError(POSIXErrorCode(rawValue: failure) ?? .EIO)
-            }
-        }
+        try lockSharedDirectory(fd, publishing: true, trace: run?.trace, cancelled: cancelled)
         try requireRegistration(sharedIdentity: sharedIdentity)
         try checkSharedDirectories(create: false)
         guard !cancelled(), try FolderIdentity(shared) == folderIdentity else { throw CreationMismatch() }

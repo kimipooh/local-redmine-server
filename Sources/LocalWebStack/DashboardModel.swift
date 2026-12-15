@@ -301,7 +301,7 @@ final class DashboardModel: ObservableObject {
     }
 
     func cancelQuitSave() {
-        guard quitState == .preparing || quitState == .saving, quitCancellation != nil else { return }
+        guard quitState == .preparing || quitState == .saving || quitState == .waitingToStop, quitCancellation != nil else { return }
         cancellingSave = true
         if let importCancellation {
             importCancellation.cancel()
@@ -312,7 +312,7 @@ final class DashboardModel: ObservableObject {
     }
 
     var canCancelQuitSave: Bool {
-        quitCancellation != nil && (quitState == .saving || quitWaitingFor != nil || quitLockWait != nil || importCancellation != nil)
+        quitCancellation != nil && quitState != .stopping && (quitState == .waitingToStop || quitState == .saving || quitWaitingFor != nil || quitLockWait != nil || importCancellation != nil)
     }
 
     @Published private(set) var verificationProgress: RestoreProgress?
@@ -1471,7 +1471,8 @@ final class DashboardModel: ObservableObject {
                         }
                         reason = failures.isEmpty ? await safeError(error) : failures.joined(separator: "\n\n")
                     }
-                    switch choose(restoreDisplayText(reason)) {
+                    let cancelledQuit = !save && quitCancellation?.requested == true
+                    switch cancelledQuit ? QuitChoice.cancel : choose(restoreDisplayText(reason)) {
                     case .retry:
                         if save {
                             quitState.retry()
@@ -1479,10 +1480,13 @@ final class DashboardModel: ObservableObject {
                             cancellingSave = false
                             redmineQuitSites = []
                             displayProgress()
-                        } else { quitState.discard() }
+                        } else {
+                            quitCancellation = stack.redmineOnly ? RedmineSaveCancellation() : nil
+                            quitState.discard()
+                        }
                     case .discard:
                         quitState.confirmDiscard()
-                        quitCancellation = nil
+                        quitCancellation = stack.redmineOnly ? RedmineSaveCancellation() : nil
                         cancellingSave = false
                         redmineQuitSites = []
                         save = false
@@ -1537,7 +1541,7 @@ final class DashboardModel: ObservableObject {
 
     private func performRedmineShutdown(save: Bool, requestedAt: Date, display: () -> Void) async throws -> DatabaseSaveReport {
         let (events, updates) = AsyncStream<QuitEvent>.makeStream()
-        let cancellation = save ? quitCancellation : nil
+        let cancellation = quitCancellation
         let worker = Task.detached(priority: .userInitiated) { [stack] in
             defer { updates.finish() }
             let reporter = RedmineShutdownReporter(quitRequestedAt: requestedAt, waiting: { updates.yield(.waiting($0)) }) { site in
@@ -1560,6 +1564,7 @@ final class DashboardModel: ObservableObject {
                 saves[id]?.receive(value)
             case .phase(let phase):
                 quitLockWait = nil
+                if case .stopping = phase { quitCancellation = nil; cancellingSave = false }
                 await showQuitProgress(phase, display: display)
                 if case .redmine(let id, _, let state) = phase {
                     switch state {

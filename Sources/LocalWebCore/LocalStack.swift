@@ -1105,11 +1105,12 @@ public extension LocalStack {
         guard fs.fileExists(atPath: layout.settings.path) else { return DatabaseSaveReport() }
         if redmineOnly {
             guard quitting else { return DatabaseSaveReport() }
-            let token = saveChanges ? cancellation : nil
+            let token = cancellation
             return try withDatabaseAdminLock(cancellation: token, waiting: { reporter?.waiting(.waitAdmin) }) {
                 let saved = saveChanges ? try saveRedmineForQuit(cancellation: token, reporter: reporter, progress: progress) : []
                 return try locked(cancellation: token, waiting: { reporter?.waiting(.waitRoot) }) {
                     _ = try readLocalSettings()
+                    try token?.beginStoppingServices()
                     progress(.stopping)
                     if hasAdminWebRecords { try stopDatabaseAdminLocked() }
                     try releaseRedmineDatabasesForQuit()

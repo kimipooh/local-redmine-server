@@ -91,3 +91,16 @@ class HelpDiagramTests(unittest.TestCase):
                         anchors = {re.sub(r"[^\w -]", "", h.lower()).replace(" ", "-") for h in headings}
                         self.assertIn(unquote(url.fragment), anchors, target)
         self.assertEqual(diagrams, set(RESOURCES.glob("*.lproj/diagram-*.svg")))
+
+    def test_import_cleanup_guidance(self):
+        for lang, outcomes in {
+            "en": ("Cancelling before registration removes", "If the import fails", "If cleanup fails"),
+            "ja": ("登録前に中止すると", "取り込みに失敗すると", "後片付けに失敗すると"),
+        }.items():
+            guide = ROOT / "docs" / lang / "backup.md"
+            help_page = RESOURCES / f"{lang}.lproj" / "index.html"
+            for document in (guide, help_page):
+                with self.subTest(document=document):
+                    text = document.read_text(encoding="utf-8")
+                    for outcome in outcomes:
+                        self.assertIn(outcome, text, str(document))

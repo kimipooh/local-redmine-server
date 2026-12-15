@@ -277,6 +277,18 @@ extension LocalStack {
             record.site.creationId == journal.creationId && record.workspace == journal.workspace
     }
 
+    func verifyTemporaryImportOwner(_ context: RedmineContext, journal: RedmineJournal) throws {
+        // A staged restore has its own install journal, separate from the registered site.
+        guard context.files.root == layout.root.appending(path: "redmine/" + context.site.id),
+              let record = try readImport(context.site.id), record.progress.completed != .complete else { return }
+        guard record.site.creationId == context.creationId, record.workspace == journal.workspace,
+              record.shared == journal.sharedIdentity, record.progress.completed >= .attachments,
+              record.progress.completed < .probed, journal.stage == .database ||
+                (record.progress.completed == .attachments && journal.stage == .dataDirectory),
+              try !SiteRegistry(context.settings).sites.contains(where: { $0.id == context.site.id })
+        else { throw CreationMismatch() }
+    }
+
     func requireNoRedmineImport(_ id: String) throws {
         // Successful receipts remain visible in status; their registered workspace
         // is independently protected by the normal creation checks.
@@ -514,7 +526,12 @@ extension LocalStack {
         if !entryIsMissing(context.journalFile) {
             let journal = try context.journal()
             guard journal.creationId == record.site.creationId else { throw CreationMismatch() }
-            try cleanRedmineChildren(context)
+            try withLocalLock(at: context.supervisorLock, wait: false) {
+                try cleanRedmineChildren(context, workspace: journal)
+                if journal.dataIdentity != nil {
+                    try requireUnusedDatabaseFiles(context.files, socket: context.databaseSocket)
+                }
+            }
         }
         try context.removeShortSocketDirectory()
         try fs.removeItem(at: context.files.root)
@@ -610,8 +627,9 @@ extension LocalStack {
 
         if saved.progress.completed < .probed {
             try withLocalLock(at: context.supervisorLock, wait: false) {
-                try cleanRedmineChildren(context)
-                let config = try RedmineConfiguration(context: context, journal: context.journal())
+                let journal = try context.journal()
+                try cleanRedmineChildren(context, workspace: journal)
+                let config = RedmineConfiguration(context: context, journal: journal)
                 let first = saved.progress.completed.next
                 try publish(&saved, first, done: false)
                 let attempt = Result {
@@ -654,7 +672,7 @@ extension LocalStack {
                     try startRedminePuma(config, termination: termination)
                     saved.progress.mailDeliveryDisabled = true
                 }
-                try cleanRedmineChildren(context)
+                try cleanRedmineChildren(context, workspace: journal)
                 try attempt.get()
                 try publish(&saved, .probed, done: true)
             }

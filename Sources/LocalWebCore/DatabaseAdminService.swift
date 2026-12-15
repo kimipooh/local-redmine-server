@@ -441,6 +441,18 @@ extension LocalStack {
         }
     }
 
+    #if DEBUG
+    // Only the synthetic matrix substitutes the system-wide open-file scan.
+    @TaskLocal static var databaseFileUnused: (@Sendable (URL) -> Bool)?
+    #endif
+
+    private func databaseFileIsUnused(_ file: URL) -> Bool {
+        #if DEBUG
+        if let check = Self.databaseFileUnused { return check(file) }
+        #endif
+        return lw_database_file_unused(file.path) != 0
+    }
+
     func requireUnusedDatabaseFiles(_ files: Layout, dataDirectory: URL? = nil, socket: URL) throws {
         let data = dataDirectory ?? files.data
         try Endpoint.unix(socket.path).checkUnused(removeStaleSocket: false)
@@ -449,7 +461,7 @@ extension LocalStack {
             let file = data.appending(path: name)
             var info = stat()
             guard lstat(file.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(), info.st_size > 0,
-                  lw_database_file_unused(file.path) != 0 else { throw LocalWebError(StoredMessage("dbAdmin.identity")) }
+                  databaseFileIsUnused(file) else { throw LocalWebError(StoredMessage("dbAdmin.identity")) }
         }
     }
 
@@ -592,7 +604,7 @@ extension LocalStack {
     }
 
     @discardableResult
-    func requireRedmineMaintenanceAccess(_ id: String, forQuitSave: Bool = false) throws -> RedmineScope? {
+    func requireRedmineMaintenanceAccess(_ id: String, forQuitSave: Bool = false, launchd: RedmineLaunchd = .live) throws -> RedmineScope? {
         guard matches(id, #"^[a-z][a-z0-9_-]{0,31}\z"#) else { throw LocalWebError(StoredMessage("redmine.invalid-site-id")) }
         let target = "redmine:" + id
         if forQuitSave { _ = try databaseAdminWebUses(target) }
@@ -608,7 +620,7 @@ extension LocalStack {
             }
         }
         if !entryIsMissing(files.root), let context = try redmineShutdownContext(id) {
-            let scope = try confirmedRedmineMaintenanceScope(context, allowDatabaseOnly: forQuitSave)
+            let scope = try confirmedRedmineMaintenanceScope(context, allowDatabaseOnly: forQuitSave, launchd: launchd)
             if forQuitSave, let hold = try context.scopeRecord(RedmineDatabaseHold.self, at: context.holdFile) {
                 guard let database = try redmineOwnedProcess("mariadb", files: files),
                       hold.matches(context, database: database) else {
@@ -623,7 +635,8 @@ extension LocalStack {
         return nil
     }
 
-    func confirmedRedmineMaintenanceScope(_ context: RedmineContext, allowDatabaseOnly: Bool = false) throws -> RedmineScope? {
+    func confirmedRedmineMaintenanceScope(_ context: RedmineContext, allowDatabaseOnly: Bool = false,
+                                          launchd: RedmineLaunchd = .live) throws -> RedmineScope? {
         let parents = try supervisorProcesses(context)
         guard entryIsMissing(context.scopeRequest), entryIsMissing(context.scopeAccepted) else {
             throw LocalWebError(StoredMessage("redmine.scope-busy"))
@@ -633,7 +646,7 @@ extension LocalStack {
         }
         if parents.isEmpty {
             guard entryIsMissing(context.scopeAck), try !databaseOperationIsActive(context.supervisorLock),
-                  try !agentLoaded(context), try !RedmineLaunchd.live.daemonActive(context) else {
+                  try !agentLoaded(context, launchd: launchd), try !launchd.daemonActive(context) else {
                 throw LocalWebError(StoredMessage("redmine.scope-unsupported"))
             }
             return nil
@@ -659,9 +672,7 @@ extension LocalStack {
         if target.hasPrefix("redmine:"), users.contains(coreText("dbAdmin.hold")),
            try redmineDatabasePermissions(target).state == .stopped,
            let context = try redmineShutdownContext(String(target.dropFirst(8))) {
-            try withLocalLock(at: context.supervisorLock, wait: false) {
-                try retireStoppedRedmineChildren(context)
-            }
+            try retireStoppedRedmineChildren(context)
             users.removeAll { $0 == coreText("dbAdmin.hold") }
         }
         return users

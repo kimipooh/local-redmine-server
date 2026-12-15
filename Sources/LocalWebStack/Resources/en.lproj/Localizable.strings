@@ -899,6 +899,7 @@
 "progress.back" = "Back to Setup";
 "restore.detail.waitSave" = "Waiting for another backup or publication for this site";
 "restore.detail.waitRoot" = "Waiting for another operation in this local environment";
+"restore.detail.waitShared" = "Waiting for another publication or cleanup in the shared folder";
 "restore.detail.waitAdmin" = "Waiting for database administration to finish";
 "progress.savingRecoveryFailed" = "Could not confirm that Redmine is running again. The backup is continuing.";
 "progress.cancelImport" = "Cancel inspection or import";

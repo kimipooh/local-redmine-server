@@ -766,6 +766,9 @@ extension LocalStack {
             }
             return held.intent
         }
+        if current.permissions.state == .stopped {
+            try retireStoppedRedmineChildren(context)
+        }
         var hold = RedmineDatabaseHold(creationId: context.creationId, data: data, intent: UUID(), database: target.process)
         try context.writeScope(hold, to: context.holdFile)
         do {
@@ -800,8 +803,10 @@ extension LocalStack {
         if let process = current.target.process {
             let expected = try managedStopExpectation(context, database: process)
             try stopRedmine(context, releasingHold: true, expecting: expected)
+            try removeIfPresent(context.holdFile)
+        } else if !entryIsMissing(context.holdFile) {
+            try retireStoppedRedmineChildren(context)
         }
-        try removeIfPresent(context.holdFile)
     }
 
     func releaseRedmineDatabasesForQuit(release: ((RedmineContext) throws -> Void)? = nil) throws {

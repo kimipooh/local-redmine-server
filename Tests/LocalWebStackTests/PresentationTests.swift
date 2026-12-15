@@ -121,6 +121,8 @@ final class PresentationTests: XCTestCase {
         state.fail()
         state.confirmDiscard()
         state.discard()
+        XCTAssertEqual(state, .waitingToStop)
+        state.show(.stopping)
         XCTAssertEqual(state, .stopping)
         state.showingSaveReport()
         XCTAssertEqual(state.terminationRequest, .waitForReply)

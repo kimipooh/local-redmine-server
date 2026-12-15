@@ -899,6 +899,7 @@
 "progress.back" = "入力に戻る";
 "restore.detail.waitSave" = "このサイトの先行する保存・発行が終わるのを待っています。";
 "restore.detail.waitRoot" = "このローカル環境で別の操作が終わるのを待っています。";
+"restore.detail.waitShared" = "共有先で別の発行や保存世代の整理が終わるのを待っています。";
 "restore.detail.waitAdmin" = "データベース管理の操作が終わるのを待っています。";
 "progress.savingRecoveryFailed" = "Redmine の復帰を確認できませんでした。保存は続けています。";
 "progress.cancelImport" = "検査・取り込みを中止";

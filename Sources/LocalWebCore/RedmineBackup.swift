@@ -399,7 +399,7 @@ extension LocalStack {
                 try status.write(context)
                 if publicationError == nil {
                     recordRedminePruning(status, store: store, journal: journal, confirmed: record.generation.id,
-                                          termination: termination)
+                                          termination: termination, trace: trace)
                 }
             } catch let skipped as RedmineAutomaticSaveSkipped where attempt == nil {
                 outcome = nil
@@ -425,13 +425,13 @@ extension LocalStack {
 
     private func recordRedminePruning(_ saved: RedmineSaveStatus, store: RedmineGenerationStore,
                                       journal: RedmineJournal, confirmed: UUID,
-                                      termination: RedmineTermination) {
+                                      termination: RedmineTermination, trace: RestoreTrace?) {
         var status = saved
         var keep = RedmineBackupSchedule().keep
         do {
             keep = try redmineBackupKeep(creationID: store.context.creationId)
             status.pruning = try store.pruneShared(keeping: keep, confirmed: confirmed, restored: journal.restoredGeneration,
-                                                   sharedIdentity: journal.sharedIdentity,
+                                                   sharedIdentity: journal.sharedIdentity, trace: trace,
                                                    cancelled: { termination.requested })
         } catch {
             status.pruning = RedminePruningReport(date: Date(), limit: keep, issues: [redacted(error.localizedDescription)])
@@ -575,7 +575,7 @@ extension LocalStack {
             }
             if let confirmed = results.last?.generation.id {
                 let status = (try? RedmineSaveStatus.read(context)) ?? RedmineSaveStatus(creationID: context.creationId)
-                recordRedminePruning(status, store: store, journal: journal, confirmed: confirmed, termination: termination)
+                recordRedminePruning(status, store: store, journal: journal, confirmed: confirmed, termination: termination, trace: trace)
             }
             return results
         }
