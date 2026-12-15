@@ -752,6 +752,7 @@ extension LocalStack {
         }
         try verifyRedmineRestoreWork(tx)
         let local = try redmineRestoreShutdownContext(context, original: tx.original, incoming: tx.incoming ?? tx.previousRegistration)
+        if local.waitingAgent != nil { try releaseFailedRedmineAgent(local) }
         try recoverStoppedRedmineForMaintenance(local)
         try requireRedmineMaintenanceAccess(context.site.id)
         if tx.phase == .publishing {

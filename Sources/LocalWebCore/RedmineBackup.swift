@@ -218,18 +218,17 @@ extension LocalStack {
             if scheduled == nil || scheduled?.creationID == context.creationId {
                 try termination.checkSave()
                 try context.requireRedmineRegistered()
-                try requireNoRedmineRestore(context)
-                if quitting {
-                    // Quit handles stale records in the release pass, after saving
-                    // all running sites. A waiting agent has not started children.
+                if automatic {
+                    // Stopped sites need no automatic save. Leave any restore
+                    // transaction intact and let quit check managed DBs separately.
                     let parents = try supervisorProcesses(context)
                     if parents.allSatisfy({ $0 == context.waitingAgent }),
                        RedmineService.allCases.allSatisfy({ redmineChildIsStopped($0, context: context) }) {
                         throw RedmineAutomaticSaveSkipped()
                     }
-                } else {
-                    try recoverStoppedRedmineForMaintenance(context, lease: lease)
                 }
+                try requireNoRedmineRestore(context)
+                if !quitting { try recoverStoppedRedmineForMaintenance(context, lease: lease) }
             }
             var attempt: RedmineCalendarState?
             if let scheduled {

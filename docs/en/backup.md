@@ -120,7 +120,15 @@ Exit codes are 0 for a pass, 1 for a failed, unavailable or cancelled check, and
 
 Restore uses the Redmine version and distribution SHA-256 checksum recorded at backup time. For older 7.0.4 generations without a recorded checksum the app uses its known value. Other versions require internet access for official verification. Even 7.0.4 may need downloads for the distribution and gems.
 
-If the Data Folder is missing, you can restore a local generation of the same version to an installed, stopped site. When the folder is present, the app checks that it matches the original. After an interruption, choose **Recover interrupted restore** or run `localredmine redmine recover --site <id>`. Once the Data Folder is available again, choose **Start** and sign in to check the data.
+### When the Data Folder is missing
+
+The app cannot open the site list without the Data Folder. Use the CLI to restore an installed site from a local generation of the same Redmine version. Restore replaces the database and attachments with the saved copies. Back up any changes you want to keep first.
+
+1. Check that the CLI uses the site’s Local Environment Folder. Run `localredmine redmine status --site <id>`, replacing `<id>` with the site ID. Under `localVerifiedGenerations`, check `createdAt` and copy the desired generation’s `id` (UUID).
+2. Under `components`, check that `state` is `stopped` for `apache`, `puma` and `mariaDB`. Confirm that `services` is empty, `supervisorPID` is absent and `agentLoaded` is `false`. Stop here if you cannot confirm shutdown or find the desired generation.
+3. Run `localredmine redmine restore --site <id> --generation <uuid>`, replacing `<uuid>` with the generation ID you copied.
+4. If interrupted, run `localredmine redmine recover --site <id>`. Repeat the status command from step 1 and check that `restoreRecoveryRequired` is `false`.
+5. The app checks the identity of the Data Folder when it is present. Once the original folder is back, choose **Start** in the app, sign in and check issues and attachments.
 
 ### Before you confirm
 

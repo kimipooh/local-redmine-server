@@ -699,6 +699,24 @@ final class RedmineTests: XCTestCase {
         }
     }
 
+    private static func waitingLaunchd(_ context: RedmineContext, file: URL, job: Process, parent: ProcessIdentity,
+                                       onBootout: @escaping () -> Void = {}) -> RedmineLaunchd {
+        RedmineLaunchd(agentDirectory: context.files.root, daemonDirectory: context.files.root) { args, _ in
+            if args.first == "bootout" {
+                onBootout()
+                job.terminate()
+                job.waitUntilExit()
+                return .init(code: 0, text: "")
+            }
+            if !job.isRunning || args.last?.hasPrefix("system/") == true { return .init(code: 1, text: "Could not find service \"\(context.label)\"") }
+            // launchctl prints the spelling from ProgramArguments, including macOS /var aliases.
+            let argv = [canonical(URL(fileURLWithPath: parent.executable)).path] + (job.arguments ?? [])
+            let lines = [args[1] + " = {", "\tpath = " + file.path, "\tpid = " + String(parent.pid), "\targuments = {"]
+                + argv.map { "\t\t" + $0 } + ["\t}", "}"]
+            return .init(code: 0, text: lines.joined(separator: "\n"))
+        }
+    }
+
     func testFailedAgentReleaseRequiresSameParentAndStoppedDatabase() throws {
         try withFixture { stack, _ in
             let (context, journal) = try workspace(stack, installed: true)
@@ -711,20 +729,7 @@ final class RedmineTests: XCTestCase {
             let plist = try stack.redminePlist(context, executable: URL(fileURLWithPath: parent.executable), mode: .agent)
             try writeRedminePrivate(plist, to: file)
             var removed = 0
-            let launchd = RedmineLaunchd(agentDirectory: context.files.root, daemonDirectory: context.files.root) { args, _ in
-                if args.first == "bootout" {
-                    removed += 1
-                    job.terminate()
-                    job.waitUntilExit()
-                    return .init(code: 0, text: "")
-                }
-                if removed > 0 || args.last?.hasPrefix("system/") == true { return .init(code: 1, text: "Could not find service \"\(context.label)\"") }
-                // launchctl prints the spelling from ProgramArguments, including macOS /var aliases.
-                let argv = [canonical(URL(fileURLWithPath: parent.executable)).path] + (job.arguments ?? [])
-                let lines = [args[1] + " = {", "\tpath = " + file.path, "\tpid = " + String(parent.pid), "\targuments = {"]
-                    + argv.map { "\t\t" + $0 } + ["\t}", "}"]
-                return .init(code: 0, text: lines.joined(separator: "\n"))
-            }
+            let launchd = Self.waitingLaunchd(context, file: file, job: job, parent: parent) { removed += 1 }
             let old = ProcessIdentity(pid: parent.pid, start: parent.start - 1, executable: parent.executable)
             try context.writeScope(old, to: context.failedSupervisorFile)
             XCTAssertThrowsError(try stack.releaseFailedRedmineAgent(context, launchd: launchd)) {
@@ -2670,6 +2675,11 @@ final class RedmineTests: XCTestCase {
         let base = ProcessInfo.processInfo.environment["LOCALREDMINE_SERVICE_TEST_DIR"].map { URL(fileURLWithPath: $0) } ?? fs.temporaryDirectory
         let root = canonical(base).appending(path: UUID().uuidString)
         defer { try? removeIfPresent(root) }
+        let (stack, settings) = try makeFixture(root: root, localName: localName, markProduct: markProduct)
+        try body(stack, settings)
+    }
+
+    private func makeFixture(root: URL, localName: String, markProduct: Bool) throws -> (LocalStack, Settings) {
         let stack = LocalStack(home: root.appending(path: localName))
         let settings = Settings(sharedRoot: root.appending(path: "shared"), brewPrefix: root.appending(path: "brew"),
                                 sitePort: 58460, healthPort: 58461)
@@ -2683,7 +2693,7 @@ final class RedmineTests: XCTestCase {
         }
         try encode(settings, to: stack.layout.settings)
         try save("[]", to: settings.sites)
-        try body(stack, settings)
+        return (stack, settings)
     }
 
     private func workspace(_ stack: LocalStack, id: String = "tracker",
@@ -6867,7 +6877,7 @@ extension RedmineTests {
         let id = UUID()
         let folder = try stack.redmineRestoreFolder(id, createParent: true)
         try directory(folder, privateAccess: true)
-        let tx = try RedmineRestoreRecord(id: id, folder: FolderIdentity(folder), original: site.journal(), running: false)
+        let tx = try RedmineRestoreRecord(id: id, folder: FolderIdentity(folder), original: RedmineContext.readLocalJournal(site.files), running: false)
         try writeRedmineRestore(tx, context: site)
         return folder
     }
@@ -6995,7 +7005,7 @@ extension RedmineTests {
     // Exercise exactly the same operation three times. Compare bytes, including
     // the checkpoint and transaction, before allowing the operation to succeed.
     private func checkEntry(_ label: String, site: RedmineContext, paths: [URL], retained: [URL] = [],
-                            quitting: Bool = false,
+                            skipOnConflict: Bool = false, preserveOnSkip: Bool = false,
                             operation: () throws -> Void) throws {
         func snapshot() throws -> [URL: Data] {
             var bytes: [URL: Data] = [:]
@@ -7007,7 +7017,7 @@ extension RedmineTests {
         }
         let original = try snapshot()
         try LocalStack.$databaseFileUnused.withValue({ $0.lastPathComponent != "ibdata1" }) {
-            if quitting { XCTAssertNoThrow(try operation(), label + " busy DB") }
+            if skipOnConflict { XCTAssertNoThrow(try operation(), label + " busy DB") }
             else { XCTAssertThrowsError(try operation(), label + " busy DB") }
         }
         XCTAssertEqual(try snapshot(), original, label + " changed busy DB evidence")
@@ -7015,13 +7025,17 @@ extension RedmineTests {
             previous: nil, scope: .full, supervisor: nil, database: nil)
         try site.writeScope(active, to: site.scopeRequest)
         let pending = try snapshot()
-        if quitting { XCTAssertNoThrow(try operation(), label + " live request") }
+        if skipOnConflict { XCTAssertNoThrow(try operation(), label + " live request") }
         else { XCTAssertThrowsError(try operation(), label + " live request") }
         XCTAssertEqual(try snapshot(), pending, label + " changed request evidence")
         if let prior = original[site.scopeRequest] { try writeRedminePrivate(prior, to: site.scopeRequest) }
         else { try removeIfPresent(site.scopeRequest) }
         do { try operation() }
         catch { return XCTFail("\(label) failed after release: \(error)") }
+        if preserveOnSkip {
+            XCTAssertEqual(try snapshot(), original, label + " changed skipped records")
+            return
+        }
         for path in paths where path != site.scopeCheckpoint {
             XCTAssertTrue(entryIsMissing(path), "\(label) left \(path.lastPathComponent)")
         }
@@ -7175,6 +7189,201 @@ extension RedmineTests {
         }
     }
 
+    private func withWaitingAgent(_ stack: LocalStack, _ site: RedmineContext,
+                                  _ body: (ProcessIdentity, Process) throws -> Void) throws {
+        let job = try runFixtureSupervisor(site, mode: .agent)
+        defer { stopFixtureSupervisor(job) }
+        let agent = try XCTUnwrap(identity(job.processIdentifier))
+        try site.writeScope(agent, to: site.failedSupervisorFile)
+        let file = site.files.root.appending(path: site.agentFile.lastPathComponent)
+        try writeRedminePrivate(stack.redminePlist(site, executable: URL(fileURLWithPath: agent.executable), mode: .agent), to: file)
+        try LocalStack.$quitLaunchd.withValue({ context in
+            Self.waitingLaunchd(context, file: file, job: job, parent: agent)
+        }) {
+            try body(agent, job)
+            XCTAssertFalse(job.isRunning, "Expected bootout")
+        }
+    }
+
+    func testEntryWaitingAgentReferences() throws {
+        enum Reference: CaseIterable { case lan, ack, checkpoint, supervisor, launchParent, request, waiting }
+        let other = Process()
+        other.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        other.arguments = ["120"]
+        try other.run()
+        defer { stopFixtureSupervisor(other) }
+        let foreign = try XCTUnwrap(identity(other.processIdentifier))
+        for references in Reference.allCases.map({ [$0] }) + [Reference.allCases] {
+            try withQuitSaveFixture { stack, site, _ in
+                try withWaitingAgent(stack, site) { agent, job in
+                    let db = ProcessIdentity(pid: Int32.max, start: 1, executable: "/old")
+                    let web = ProcessIdentity(pid: Int32.max - 1, start: 1, executable: canonical(site.settings.httpd).path)
+                    func write(_ parent: ProcessIdentity) throws -> [URL] {
+                        var paths = [site.failedSupervisorFile]
+                        for reference in references {
+                            let file: URL
+                            switch reference {
+                            case .lan:
+                                file = site.activeLANFile
+                                let configuration = try resolveRedmineLAN(site.journal().savedLAN)
+                                try site.writeScope(RedmineRuntimeLAN(supervisor: parent, configuration: configuration), to: file)
+                            case .ack, .checkpoint:
+                                file = reference == .ack ? site.scopeAck : site.scopeCheckpoint
+                                try site.writeScope(RedmineScopeAcknowledgement(site: site.site.id, creationId: site.creationId,
+                                    generation: UUID(), scope: .full, supervisor: parent, database: db), to: file)
+                            case .supervisor:
+                                file = site.files.record(RedmineSupervisorMode.agent.record)
+                                try encode(ServiceRecord(process: parent), to: file)
+                            case .launchParent:
+                                file = site.files.record("apache")
+                                try encode(ServiceRecord(process: web, launchParent: parent), to: file)
+                            case .request:
+                                file = site.scopeRequest
+                                var request = RedmineScopeRequest(site: site.site.id, creationId: site.creationId,
+                                    generation: UUID(), previous: UUID(), scope: .full, supervisor: parent, database: db)
+                                request.uptimeDeadline = 0
+                                try site.writeScope(request, to: file)
+                            case .waiting:
+                                file = site.waitingAgentFile
+                                try site.writeScope(parent, to: file)
+                            }
+                            paths.append(file)
+                        }
+                        return paths
+                    }
+                    let label = "stop/\(references.map { String(describing: $0) }.joined(separator: ","))"
+                    let paths = try write(foreign)
+                    let bytes = try paths.map { try Data(contentsOf: $0) }
+                    XCTAssertThrowsError(try stack.stopRedmine(id: site.site.id), label)
+                    XCTAssertTrue(job.isRunning, label)
+                    XCTAssertEqual(try paths.map { try Data(contentsOf: $0) }, bytes, label)
+                    _ = try write(agent)
+                    if references.contains(.ack) {
+                        let ack = try Data(contentsOf: site.scopeAck)
+                        try site.writeScope(RedmineScopeAcknowledgement(site: site.site.id, creationId: site.creationId,
+                            generation: UUID(), scope: .full, supervisor: agent, database: agent), to: site.scopeAck)
+                        XCTAssertThrowsError(try stack.stopRedmine(id: site.site.id))
+                        XCTAssertTrue(job.isRunning)
+                        try writeRedminePrivate(ack, to: site.scopeAck)
+                    }
+                    try checkEntry(label, site: site, paths: paths) {
+                        _ = try stack.stopRedmine(id: site.site.id)
+                    }
+                }
+            }
+        }
+    }
+
+    func testEntryWaitingAgentDuringRestore() throws {
+        for phase in [RedmineRestoreRecord.Phase.preparing, .rolledBack, .committed] {
+            for stop in [false, true] {
+                try withQuitSaveFixture { stack, site, _ in
+                    let folder = try interruptedRestore(stack, site)
+                    var tx = try readRedmineRestore(site)
+                    tx.phase = phase
+                    if phase == .committed {
+                        let staged = try stack.redmineRestoreCandidate(site, folder: folder)
+                        tx.swaps = try RedmineRestoreSwap.Part.generationParts.map { part in
+                            try directory(part.folder(site), privateAccess: true)
+                            try directory(part.folder(staged), privateAccess: true)
+                            return try RedmineRestoreSwap(part, active: site, staged: staged)
+                        }
+                    }
+                    try writeRedmineRestore(tx, context: site)
+                    try stoppedWeb(site)
+                    try withWaitingAgent(stack, site) { _, job in
+                        let id = site.site.id
+                        let state = try RedmineServiceObservation(runtime: stack.redmineRuntimeForDashboard(id: id))
+                        XCTAssertEqual(state.state, .recoveryRequired)
+                        XCTAssertFalse(state.permits(.stop, busy: false, unregistering: false))
+                        XCTAssertTrue(try stack.redmineStatusForDashboard(id: id).restoreRecoveryRequired)
+                        let paths = [site.restoreJournal, site.failedSupervisorFile, site.files.record("apache"), site.files.pid("apache")]
+                        try checkEntry("restore/\(phase)/stop=\(stop)", site: site, paths: paths) {
+                            XCTAssertTrue(job.isRunning)
+                            if stop { _ = try stack.stopRedmine(id: id) }
+                            else { try stack.recoverRedmineRestore(id: id, executable: URL(fileURLWithPath: "/usr/bin/true")) }
+                        }
+                        XCTAssertFalse(try stack.redmineStatusForDashboard(id: id).restoreRecoveryRequired)
+                        XCTAssertEqual(entryIsMissing(folder), phase != .committed)
+                    }
+                }
+            }
+        }
+    }
+
+    func testEntryQuitWithStoppedRestoreAndRunningSite() throws {
+        for saveChanges in [false, true] {
+            try withQuitSaveFixture { stack, site, probe in
+                let folder = try interruptedRestore(stack, site)
+                let bytes = try Data(contentsOf: site.restoreJournal)
+                let (other, journal) = try workspace(stack, id: "zzz", installed: true)
+                try prepareQuitSaveFixture(other, journal: journal)
+                let supervisor = try runFixtureSupervisor(other)
+                defer { stopFixtureSupervisor(supervisor) }
+                try recordRunningQuitSaveFixture(supervisor, context: other)
+                var skipped = false, completed = false
+                try stack.shutDown(saveChanges: saveChanges) { event in
+                    if case .redmine(site.site.id, _, .skippedStopped) = event { skipped = true }
+                    if case .redmine(other.site.id, _, .completed) = event { completed = true }
+                }
+                XCTAssertEqual(skipped, saveChanges)
+                XCTAssertEqual(completed, saveChanges)
+                XCTAssertEqual(probe.captures, saveChanges ? [.full] : [])
+                XCTAssertEqual(try Data(contentsOf: site.restoreJournal), bytes)
+                XCTAssertFalse(entryIsMissing(folder))
+            }
+        }
+    }
+
+    func testEntryQuitDoesNotSkipUnverifiedOrRunningRestore() throws {
+        for running in [false, true] {
+            try withQuitSaveFixture(running: running) { stack, site, probe in
+                _ = try interruptedRestore(stack, site)
+                if !running { try save("123", to: site.files.pid("apache")) }
+                let bytes = try Data(contentsOf: site.restoreJournal)
+                XCTAssertThrowsError(try stack.saveRedmine(id: site.site.id, quitting: true)) {
+                    XCTAssertEqual($0.localizedDescription, coreText("redmine.restore-needs-recovery"))
+                }
+                XCTAssertEqual(try Data(contentsOf: site.restoreJournal), bytes)
+                XCTAssertTrue(probe.captures.isEmpty)
+            }
+        }
+    }
+
+    func testEntryOfflineRestoreCLI() async throws {
+        let root = canonical(fs.temporaryDirectory).appending(path: UUID().uuidString)
+        defer { try? removeIfPresent(root) }
+        let (stack, settings) = try makeFixture(root: root, localName: "l", markProduct: true)
+        let (site, generation) = try localRestoreInputs(stack, settings: settings)
+        let prefix = ["--home", stack.home.path, "redmine"]
+        let target = ["--site", site.site.id]
+        let cli = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appending(path: "localredmine")
+        try fs.moveItem(at: settings.sharedRoot, to: settings.sharedRoot.appendingPathExtension("away"))
+        let result = command(cli, prefix + ["status"] + target)
+        XCTAssertTrue(result.ok, result.text)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let status = try decoder.decode(RedmineStatus.self, from: Data(result.text.utf8))
+        XCTAssertEqual(status.localVerifiedGenerations?.map(\.id), [generation])
+        XCTAssertNil(status.supervisorPID)
+        XCTAssertFalse(status.agentLoaded)
+        XCTAssertTrue(status.services.isEmpty)
+        let components = try XCTUnwrap(status.components)
+        XCTAssertEqual([components.mariaDB.state, components.apache.state, components.puma.state], [.stopped, .stopped, .stopped])
+        _ = try interruptedRestore(stack, site)
+        try await CLI.run(prefix + ["recover"] + target)
+        XCTAssertTrue(entryIsMissing(site.restoreJournal))
+        try await RestoreTrace.$installFixture.withValue({ candidate in
+            try Self.makeStoppedDatabaseEvidence(candidate, journal: RedmineContext.readLocalJournal(candidate.files))
+            try writeRedminePrivate(Data(), to: candidate.temporaryBackupDB)
+        }) {
+            try await CLI.run(prefix + ["restore"] + target + ["--generation", generation.uuidString])
+        }
+        XCTAssertEqual(try RedmineContext.readLocalJournal(site.files).restoredGeneration, generation)
+        XCTAssertTrue(entryIsMissing(site.restoreJournal))
+        XCTAssertTrue(entryIsMissing(settings.sharedRoot))
+    }
+
     func testEntryServiceAndMaintenanceMatrix() throws {
         enum Entry: CaseIterable {
             case direct, agent, autoAgent, autoDaemon, stop, manual, quitSave, quitSkip, periodic
@@ -7204,7 +7413,8 @@ extension RedmineTests {
                     }
                     let pending = automatic ? try Data(contentsOf: site.restoreJournal) : nil
                     try checkEntry("\(entry)/\(kind)", site: site, paths: paths, retained: automatic ? [site.restoreJournal] : [],
-                                   quitting: entry == .quitSave || entry == .quitSkip) {
+                                   skipOnConflict: [.quitSave, .quitSkip, .periodic].contains(entry),
+                                   preserveOnSkip: entry == .periodic) {
                         switch entry {
                         case .direct, .agent, .startDuringRestore, .agentDuringRestore:
                             try LocalStack.$startSupervisorFixture.withValue({ context, mode in

@@ -120,7 +120,15 @@ localredmine redmine verify-generation --site tracker --generation 12345678-1234
 
 復元には世代に記録された Redmine の版と配布物の SHA-256（照合用の値）を使います。旧形式の 7.0.4 は記録に SHA-256 がなくても既知の値で確認できます。それ以外の版は公式情報との照合にインターネット接続が必要です。7.0.4 でも配布物や gem の取得に通信が必要な場合があります。
 
-共有フォルダが見つからないときも、導入済みで停止中のサイトなら、この Mac に残る同じ版の世代から復元できます。共有フォルダがある場合は、元のフォルダと一致することを確認します。復元が中断したら「中断した復元を回復」または `localredmine redmine recover --site <id>` を実行します。共有先が戻ってから「起動」し、ログインして内容を確認します。
+### 共有フォルダが見つからないとき
+
+共有フォルダがないと、アプリでサイト一覧を開けません。この Mac に導入済みのサイトは、同じ版のローカル世代から CLI で復元できます。復元すると DB と添付が保存時点の内容に置き換わります。残したい変更がある場合は、先にバックアップしてください。
+
+1. CLI が対象サイトのローカル環境を参照していることを確認し、`<id>` をサイト ID に置き換えて `localredmine redmine status --site <id>` を実行します。`localVerifiedGenerations` の `createdAt` で保存日時を確認し、目的の世代の `id`（UUID）を控えます。
+2. `components` 内の `apache`、`puma`、`mariaDB` の `state` がすべて `stopped` で、`services` が空、`supervisorPID` がなく、`agentLoaded` が `false` であることを確認します。停止を確認できない場合や目的の世代がない場合は、復元に進まないでください。
+3. `<uuid>` を控えた世代 ID に置き換えて `localredmine redmine restore --site <id> --generation <uuid>` を実行します。
+4. 復元が中断した場合は `localredmine redmine recover --site <id>` を実行し、手順 1 のコマンドを再実行して `restoreRecoveryRequired` が `false` になったことを確認します。
+5. 共有フォルダがある場合は、元のフォルダと一致するか照合します。元の共有フォルダが戻ってから、アプリで「起動」を選び、ログインしてチケットと添付を確認します。
 
 ### 確定する前に
 
