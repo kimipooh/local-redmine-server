@@ -33,7 +33,8 @@ package enum RestoreCause: String, CaseIterable, Sendable {
             return
         }
         switch key {
-        case "redmine.invalid-archive", "redmine.backup-integrity-mismatch", "redmine.unexpected-backup-members",
+        case "redmine.archive-missing", "redmine.archive-unreadable", "redmine.archive-size-limit",
+             "redmine.archive-count-limit", "redmine.archive-creation-failed", "redmine.invalid-archive", "redmine.backup-integrity-mismatch", "redmine.unexpected-backup-members",
              "redmine.invalid-backup-receipt", "redmine.invalid-backup-manifest": self = .archive
         case "redmine.import.sql-line", "redmine.import.encoding", "redmine.import.server": self = .sql
         case "redmine.sql-import-failed": self = .database
@@ -42,7 +43,7 @@ package enum RestoreCause: String, CaseIterable, Sendable {
         case "redmine.restored-counts-mismatch", "redmine.restored-migrations-invalid",
              "redmine.attachment-content-mismatch", "redmine.plugin-mismatch": self = .verification
         case "redmine.invalid-cipher-key", "redmine.migration.key-required", "redmine.cipher-key-unverified": self = .key
-        case "redmine.restore-interrupted", "redmine.import.cancelled": self = .interrupted
+        case "redmine.backup-interrupted", "redmine.backup-cancelled", "redmine.restore-interrupted", "redmine.import.cancelled": self = .interrupted
         default: self = .other
         }
     }

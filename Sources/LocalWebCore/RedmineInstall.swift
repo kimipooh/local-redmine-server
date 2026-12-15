@@ -13,13 +13,14 @@ public enum RedmineDatabaseAccount: String, CaseIterable, Sendable {
 
 struct RedmineDatabase {
     let configuration: RedmineConfiguration
+    var termination: RedmineTermination? = nil
     var context: RedmineContext { configuration.context }
     var files: Layout { context.files }
 
     func query(_ sql: String, timeout: Double = 3, outputFile: URL? = nil, socket: URL? = nil) -> CommandResult {
         let (client, arguments) = query(socket: socket)
         return command(client, arguments, input: sql, environment: configuration.environment,
-                       timeout: timeout, outputFile: outputFile, captureErrors: false)
+                       timeout: timeout, outputFile: outputFile, captureErrors: false, cancelled: { termination?.requested == true })
     }
 
     func query(socket: URL?) -> (URL, [String]) {
@@ -97,18 +98,21 @@ struct RedmineOwnershipFailure: Encodable, MessageError {
 final class RedmineOwnershipCheck {
     let database: RedmineDatabase
     private var started: UInt64 = 0
+    private var interrupted = false
     private var unavailable: (RedmineOwnershipFailure.Stage, Int32?, Bool, UInt64)?
 
     init(database: RedmineDatabase) { self.database = database }
 
     private func couldNotCheck(_ stage: RedmineOwnershipFailure.Stage, _ result: CommandResult? = nil) -> Bool {
         let elapsed = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+        interrupted = result?.signal != nil
         unavailable = (stage, result?.code, result?.timedOut ?? false, elapsed)
         return false
     }
 
     func failure(at caller: String) -> any Error {
         guard let (stage, code, timedOut, elapsed) = unavailable else { return CreationMismatch() }
+        if database.termination != nil, interrupted { return RedmineBackupCause.interrupted.error }
         let error = RedmineOwnershipFailure(caller: caller, stage: stage, elapsedMilliseconds: elapsed, exitCode: code, timedOut: timedOut)
         RedmineOwnershipFailure.report?(error)
         return error
@@ -209,13 +213,26 @@ func readRedmineSecret(_ name: String, context: RedmineContext) throws -> String
     return value
 }
 
+// One token per GUI operation. Share it with the periodic worker if quit
+// is waiting for that worker. Cleanup and supervisor recovery never use it.
+public final class RedmineSaveCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopped = false
+    public init() {}
+    public func cancel() { lock.withLock { stopped = true } }
+    package var requested: Bool { lock.withLock { stopped } }
+}
+
 final class RedmineTermination: @unchecked Sendable {
+    private let cancellation: RedmineSaveCancellation?
+
     private let pending = NSLock()
     private let stopped = DispatchGroup()
     private var stopping = false
     private let sources: [any DispatchSourceSignal]
 
-    init(handleSignals: Bool = true) {
+    init(handleSignals: Bool = true, cancellation: RedmineSaveCancellation? = nil) {
+        self.cancellation = cancellation
         stopped.enter()
         sources = (handleSignals ? [SIGTERM, SIGINT] : []).map { number in
             signal(number) { _ in }
@@ -230,7 +247,21 @@ final class RedmineTermination: @unchecked Sendable {
     var requested: Bool {
         pending.lock()
         defer { pending.unlock() }
-        return stopping
+        return stopping || cancellation?.requested == true
+    }
+
+    func checkSave() throws {
+        if requested { throw cancellation?.requested == true ? RedmineBackupCause.cancelled.error : RedmineBackupCause.interrupted.error }
+    }
+
+    func saveError(_ error: Error) -> Error {
+        do { try checkSave() } catch { return error }
+        if let posix = error as? POSIXError, [.EACCES, .EPERM, .EROFS].contains(posix.code) { return error }
+        if error is POSIXError || error is CocoaError {
+            let cause = RedmineBackupCause.classify(error)
+            if cause != .unknown { return cause.error }
+        }
+        return error
     }
 
     func request() {

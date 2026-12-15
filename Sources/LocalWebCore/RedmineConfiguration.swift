@@ -10,10 +10,10 @@ struct RedmineSoftware {
         "--with-mysql-config=\(shellQuote(settings.maria.appending(path: "bin/mariadb_config").path)) --with-openssl-dir=\(shellQuote(settings.formula("openssl@3").path))"
     }
 
-    func version(_ name: String) -> BinaryVersion {
+    func version(_ name: String, run: (URL, [String]) -> CommandResult = { command($0, $1) }) -> BinaryVersion {
         switch name {
         case "ruby":
-            let version = BinaryVersion.read(ruby, arguments: ["-v"], pattern: #"^ruby ([0-9]+\.[0-9]+\.[0-9]+)\b"#)
+            let version = BinaryVersion.read(ruby, arguments: ["-v"], pattern: #"^ruby ([0-9]+\.[0-9]+\.[0-9]+)\b"#, run: run)
             if case .installed(let number) = version,
                number.compare("4.0.4", options: .numeric) == .orderedAscending { return .unavailable }
             return version

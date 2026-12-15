@@ -341,6 +341,7 @@ extension LocalStack {
         let journal = entryIsMissing(context.files.root) ? nil : try RedmineContext.readLocalJournal(context.files)
         if !recovery { try journal?.verifyLocalWorkspace(context) }
         let store = RedmineGenerationStore(context: context)
+        try? RedmineRunHistory.reconcile(context, state: try? RedmineCalendarState.read(context), now: Date())
         let runs = try? RedmineRunHistory.read(context)
         // A CLI save or publication can invalidate the dashboard's local receipt cache.
         let cached = previousStatus.flatMap { previous -> RedmineStatus? in
@@ -927,12 +928,12 @@ extension LocalStack {
                             guard let initial = try context.scopeRecord(RedmineScopeRequest.self, at: context.scopeAccepted),
                                   initial.generation == generation else { throw CreationMismatch() }
                         }
-                        try context.publishScope(ack)
+                        let staleBackup = try publishRedmineServiceGeneration(context, mode: mode, ack: ack)
                         if mode == .direct {
                             try removeIfPresent(context.scopeAccepted)
                         }
                         defer { confirmed = ack }
-                        try superviseScope(context, mode: mode, ack: &ack, candidate: &candidate, resolved: &resolved,
+                        try superviseScope(context, mode: mode, staleBackup: staleBackup, ack: &ack, candidate: &candidate, resolved: &resolved,
                                            termination: termination, children: webChildren)
                         break
                     } catch is RedmineChildExited where mode != .direct && !termination.requested {
@@ -1379,17 +1380,25 @@ extension LocalStack {
 
     private func waitForRedmine(_ context: RedmineContext, journal: RedmineJournal, backupRequest: String? = nil,
                                 directChild: RedmineDirectChild?, launchd: RedmineLaunchd) throws {
-        let deadline = ContinuousClock.now + .seconds(90)
+        #if DEBUG
+        let probe = backupRequest == nil ? nil : RedmineBackupProbe.response
+        #else
+        let probe: (() -> Bool)? = nil
+        #endif
+        let deadline = ContinuousClock.now + .seconds(probe == nil ? 90 : 0)
         repeat {
             if let exit = directChild?.exitFailure() {
                 throw LocalWebError((try? redmineStartupFailure(context)) ?? exit)
             }
             let runtime = try activeRedmineRuntime(context)
             let lan = runtime == nil ? journal.legacyLAN : runtime?.configuration.binding
-            let responding = redmineResponding(context, journal: journal, lan: lan)
+            let responding = probe?() ?? redmineResponding(context, journal: journal, lan: lan)
             if let backupRequest,
                (try? String(contentsOf: context.backupResumeFailure, encoding: .utf8)) == backupRequest {
                 throw LocalWebError(StoredMessage("redmine.backup-resume-failed"))
+            }
+            if backupRequest != nil, try supervisorProcesses(context).isEmpty {
+                throw LocalWebError(StoredMessage("redmine.backup-supervisor-gone"))
             }
             if responding, let process = try supervisorProcesses(context).first {
                 let scoped = [RedmineSupervisorMode.direct, .agent, .daemon].contains {
@@ -1400,9 +1409,10 @@ extension LocalStack {
                 if let ack = try context.acknowledgement(for: process), ack.scope == .full, ack.failure == nil { return }
             }
             if let failure = try redmineStartupFailure(context) { throw LocalWebError(failure) }
-            if directChild == nil, try !agentLoaded(context, launchd: launchd), try supervisorProcesses(context).isEmpty { break }
+            if backupRequest == nil, directChild == nil, try !agentLoaded(context, launchd: launchd), try supervisorProcesses(context).isEmpty { break }
             Thread.sleep(forTimeInterval: 0.25)
         } while ContinuousClock.now < deadline
+        if backupRequest != nil { throw LocalWebError(StoredMessage("redmine.backup-response-timeout")) }
         throw LocalWebError(StoredMessage("redmine.startup-not-ready", context.files.logs.path))
     }
 
@@ -1904,9 +1914,23 @@ extension LocalStack {
         guard observed.state == .stopped else { throw LocalWebError(observed.reason ?? coreText("dbAdmin.identity")) }
     }
 
-    private func superviseScope(_ context: RedmineContext, mode: RedmineSupervisorMode,
+    // Serialize a daemon's new acknowledgement with the saver's last generation
+    // check + UUID write. A request already present belongs to the old Web
+    // generation. Older supervisors still read exactly the same request file.
+    func publishRedmineServiceGeneration(_ context: RedmineContext, mode: RedmineSupervisorMode,
+                                         ack: RedmineScopeAcknowledgement) throws -> String? {
+        guard mode == .daemon else { try context.publishScope(ack); return nil }
+        return try withLocalLock(at: context.scopeLock) {
+            let stale = try redmineBackupRequest(context)
+            try context.publishScope(ack)
+            return stale
+        }
+    }
+
+    private func superviseScope(_ context: RedmineContext, mode: RedmineSupervisorMode, staleBackup: String?,
                                 ack: inout RedmineScopeAcknowledgement, candidate: inout RedmineLANConfiguration?,
                                 resolved: inout RedmineLANConfiguration?, termination: RedmineTermination, children: RedmineWebChildren) throws {
+        var staleRequest = staleBackup
         var resumeRequest: String?
         let files = context.files
         var config = RedmineConfiguration(context: context, journal: try requireInstalledRedmine(context),
@@ -1933,7 +1957,8 @@ extension LocalStack {
                 termination.wait(upTo: 0.15)
                 continue
             }
-            if let request = try redmineBackupRequest(context) {
+            if resumeRequest == nil, let request = try redmineBackupRequest(context), request != staleRequest,
+               owned(readRecord("puma", files)) != nil {
                 try children.verify(.puma, context: context)
                 try stopRedmineChild(.puma, context: context)
                 try writeRedminePrivate(Data(request.utf8), to: context.backupReady)
@@ -1941,7 +1966,9 @@ extension LocalStack {
                     guard owned(readRecord("mariadb", files)) != nil else { throw CreationMismatch() }
                     Thread.sleep(forTimeInterval: 0.1)
                 }
-                try removeIfPresent(context.backupReady)
+                if (try? String(contentsOf: context.backupReady, encoding: .utf8)) == request {
+                    try removeIfPresent(context.backupReady)
+                }
                 if termination.requested { break }
                 resumeRequest = request
             }
@@ -1967,7 +1994,7 @@ extension LocalStack {
                     ack.failure = StoredMessage(error)
                     try recordRedmineStartupFailure(error, context: context)
                 }
-                try context.publishScope(ack)
+                staleRequest = try publishRedmineServiceGeneration(context, mode: mode, ack: ack)
                 continue
             }
             if let request = resumeRequest, !termination.requested {

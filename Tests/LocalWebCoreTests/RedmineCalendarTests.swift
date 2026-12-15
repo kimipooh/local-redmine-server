@@ -270,6 +270,30 @@ final class RedmineCalendarTests: XCTestCase {
         XCTAssertNotNil(site.check(s, due + 86400).ticket)
     }
 
+    func testIncidentDSTCatchUpAfterRestartClockRollbackAndZoneChange() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let west = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        for (time, expected) in [("02:30", "2026-03-08T07:00:00"), ("01:30", "2026-11-01T05:30:00")] {
+            let instant = date(expected)
+            let schedule = try schedule(time, since: instant - 600)
+            var site = state(schedule, since: instant - 100)
+            XCTAssertNil(site.check(schedule, instant - 1, zone: zone).ticket)
+            site = try restarted(site)
+            XCTAssertNil(site.check(schedule, instant + 3600, zone: zone, elapsed: 59).ticket)
+            let ticket = try XCTUnwrap(site.check(schedule, instant + 3601, zone: zone).ticket)
+            XCTAssertEqual(ticket.occurrence.date, instant)
+            site.begin(ticket, now: instant + 3601)
+            site.finish(success: true, now: instant + 3602)
+            site = try restarted(site)
+            for (now, tz) in [(instant - 60, zone), (instant, zone), (instant + 3600, zone),
+                              (instant + 14400, west), (instant + 18000, TimeZone.gmt)] {
+                XCTAssertNil(site.check(schedule, now, zone: tz).ticket)
+            }
+            let next = try XCTUnwrap(site.check(schedule, instant + 26 * 3600, zone: zone).ticket)
+            XCTAssertGreaterThan(next.occurrence.day, ticket.occurrence.day)
+        }
+    }
+
     func testCalendarDSTGapAndFold() throws {
         let zone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
         for (time, expected) in [("02:30", "2026-03-08T07:00:00"), ("01:30", "2026-11-01T05:30:00")] {

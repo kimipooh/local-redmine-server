@@ -98,9 +98,18 @@ struct RedmineCalendarState: Codable, Equatable, Sendable {
         case idle
         case attempt(day: String, count: Int, retryAt: Date, inProgress: Bool)
     }
-    var phase = Phase.idle
+    var phase = Phase.idle {
+        didSet {
+            switch phase {
+            case .attempt(_, _, _, true): break
+            default: runID = nil
+            }
+        }
+    }
+    var runID: UUID?
 
-    mutating func begin(_ ticket: RedmineCalendarTicket, now: Date) {
+    mutating func begin(_ ticket: RedmineCalendarTicket, now: Date, runID: UUID? = nil) {
+        self.runID = runID
         phase = .attempt(day: ticket.occurrence.day, count: ticket.attempt, retryAt: now + 300, inProgress: true)
     }
 
@@ -262,30 +271,47 @@ package struct RedminePeriodicSnapshot: Sendable {
     package var invalidStates: Set<UUID> = []
     package var futureStates: Set<UUID> = []
     package var lockBusy = false
+    package var busySites: Set<UUID> = []
+
+    package func waitingForLock(_ creationID: UUID) -> Bool {
+        lockBusy || busySites.contains(creationID)
+    }
 }
 
 extension LocalStack {
     package func redminePeriodicSnapshot(clock: RedmineScheduleClock, started: TimeInterval) throws -> RedminePeriodicSnapshot {
         let schedule = try redmineBackupSchedule()
         var snapshot = RedminePeriodicSnapshot(schedule: schedule)
-        guard schedule.calendar != nil, let revision = schedule.revision else {
-            snapshot.sites = try redmineBackupScheduleSites()
-            return snapshot
-        }
         guard !entryIsMissing(layout.settings) else { return snapshot }
         do {
             try locked(deadline: .now) {
-                guard try redmineBackupSchedule().revision == revision else { return }
+                guard try redmineBackupSchedule().revision == schedule.revision else { return }
                 for site in try redmineQuitCandidates() {
                     guard let context = try? redmineShutdownContext(site.id) else { continue }
                     do {
+                        let busy = try databaseOperationIsActive(context.files.run.appending(path: ".save.lock"))
+                        let now = clock.now()
+                        let calendarState = Result { try RedmineCalendarState.read(context) }
+                        if busy {
+                            snapshot.busySites.insert(context.creationId)
+                        } else {
+                            try? RedmineRunHistory.reconcile(context, state: try? calendarState.get(), now: now)
+                        }
+                        // Preserve the observed generation (and its startup grace)
+                        // while another owner has the site lease.
+                        guard !busy, schedule.calendar != nil, let revision = schedule.revision else {
+                            if let generation = redmineBackupFullGeneration(context) {
+                                let status = (try? RedmineSaveStatus.read(context)) ?? RedmineSaveStatus(creationID: context.creationId)
+                                snapshot.sites[site.id] = RedminePeriodicSite(status: status, fullGeneration: generation)
+                            }
+                            continue
+                        }
                         let journal = try RedmineContext.readLocalJournal(context.files)
                         guard journal.stage == .complete, journal.testSite != true,
                               entryIsMissing(context.restoreJournal) else { continue }
                         let status = try RedmineSaveStatus.read(context)
-                        let previous = try RedmineCalendarState.read(context)
+                        let previous = try calendarState.get()
                         let generation = redmineBackupFullGeneration(context)
-                        let now = clock.now()
                         // Observe stopped sites too, so a later return to full can catch up.
                         var state = previous ?? RedmineCalendarState(creationID: context.creationId,
                                                                      revision: revision, lowerBound: now)

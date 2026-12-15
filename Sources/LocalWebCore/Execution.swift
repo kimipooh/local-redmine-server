@@ -14,6 +14,7 @@ let commandEnvironment = [
 #if DEBUG
 // Test-only barrier for read-only operations. Includes MariaDB clients and service launches.
 enum ExecutionProbe {
+    @TaskLocal static var tar: (@Sendable () -> CommandResult)?
     @TaskLocal static var reject: (@Sendable (String) -> Void)?
 }
 #endif
@@ -22,13 +23,16 @@ struct CommandResult {
     let code: Int32
     let text: String
     var timedOut = false
-    var ok: Bool { code == 0 }
+    var cancelled = false
+    var signal: Int32?
+    var ioError: Int32?
+    var ok: Bool { code == 0 && !timedOut && !cancelled && signal == nil }
 }
 
 func unlinkedFile() throws -> FileHandle {
     var template = Array(fs.temporaryDirectory.appending(path: "localredmine.XXXXXX").path.utf8CString)
     let fd = mkstemp(&template)
-    guard fd >= 0 else { throw POSIXError(.EIO) }
+    guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     unlink(&template)
     _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
     return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -40,12 +44,14 @@ func command(_ url: URL, _ arguments: [String], input: String = "",
              discardOutput: Bool = false, workingDirectory: URL? = nil, progressLog: URL? = nil,
              cancelled: () -> Bool = { false }) -> CommandResult {
     #if DEBUG
+    if url.path == "/usr/bin/tar", let tar = ExecutionProbe.tar { return tar() }
     if let reject = ExecutionProbe.reject {
         reject(url.lastPathComponent)
         return CommandResult(code: -1, text: "")
     }
     #endif
     do {
+        if cancelled() { return CommandResult(code: -1, text: "", cancelled: true) }
         let output = try unlinkedFile()
         defer { try? output.close() }
         let stdin = try inputFile.map(FileHandle.init(forReadingFrom:)) ?? unlinkedFile()
@@ -57,11 +63,11 @@ func command(_ url: URL, _ arguments: [String], input: String = "",
         let stdout: FileHandle
         if let progressLog {
             let fd = open(progressLog.path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0o600)
-            guard fd >= 0 else { return CommandResult(code: -1, text: "") }
+            guard fd >= 0 else { return CommandResult(code: -1, text: "", ioError: errno) }
             stdout = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         } else if let outputFile {
             let fd = open(outputFile.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
-            guard fd >= 0 else { return CommandResult(code: -1, text: "") }
+            guard fd >= 0 else { return CommandResult(code: -1, text: "", ioError: errno) }
             stdout = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         } else {
             stdout = output
@@ -92,13 +98,14 @@ func command(_ url: URL, _ arguments: [String], input: String = "",
                 }
                 if process.isRunning, signalOwned(child, SIGKILL) { process.waitUntilExit() }
             }
-            return CommandResult(code: -1, text: coreText("execution.external-command-timed-out"), timedOut: !wasCancelled)
+            return CommandResult(code: -1, text: coreText("execution.external-command-timed-out"), timedOut: !wasCancelled, cancelled: wasCancelled)
         }
         try output.seek(toOffset: 0)
         let data = try output.read(upToCount: 262_144) ?? Data()
-        return CommandResult(code: process.terminationStatus, text: String(decoding: data, as: UTF8.self))
+        return CommandResult(code: process.terminationStatus, text: String(decoding: data, as: UTF8.self),
+                             signal: process.terminationReason == .uncaughtSignal ? process.terminationStatus : nil)
     } catch {
-        return CommandResult(code: -1, text: "")
+        return CommandResult(code: -1, text: "", ioError: (error as? POSIXError)?.code.rawValue)
     }
 }
 

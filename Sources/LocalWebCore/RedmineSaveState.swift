@@ -4,7 +4,7 @@ import Foundation
 
 extension RedmineBackupManifest {
     func digest(sql: URL, attachments: URL, paths: Set<String>, options: RedmineBackupOptions,
-                inspecting: Bool = false, cancelled: () -> Bool) throws -> String {
+                cancelled: () -> Bool) throws -> String {
         struct Attachment: Encodable {
             let path: String
             let size: UInt64
@@ -15,20 +15,16 @@ extension RedmineBackupManifest {
         let dump = try comparableDump(sql)
         var hash = SHA256()
         hash.update(data: dump.prefix)
-        if inspecting {
-            var remaining = dump.sql[...]
-            while !remaining.isEmpty {
-                if cancelled() { throw CancellationError() }
-                let block = remaining.prefix(1_048_576)
-                hash.update(data: block)
-                remaining = remaining.dropFirst(block.count)
-            }
-        } else {
-            hash.update(data: dump.sql)
+        var remaining = dump.sql[...]
+        while !remaining.isEmpty {
+            if cancelled() { throw CancellationError() }
+            let block = remaining.prefix(1_048_576)
+            hash.update(data: block)
+            remaining = remaining.dropFirst(block.count)
         }
         let files = try paths.sorted().map { path in
-            guard !cancelled() else { throw CreationMismatch() }
-            let digest = try fileDigest(attachments.appending(path: path)) { inspecting && cancelled() }
+            if cancelled() { throw CancellationError() }
+            let digest = try fileDigest(attachments.appending(path: path), cancelled: cancelled)
             return Attachment(path: path, size: digest.size, sha256: digest.sha256)
         }
         // Hash a structured record so paths and option values cannot alias one another.
@@ -117,12 +113,23 @@ public struct RedmineSaveStatus: Codable, Sendable {
     public internal(set) var lastFailureAt: Date?
     public internal(set) var lastFailureReason: String?
     public internal(set) var lastResult: RedmineSaveResult?
+    package var recovery: RedmineRecovery?
+    package var recoveryCause: RedmineRecoveryCause?
+    package var causeCode: RedmineBackupCause?
+    package var cleanupCause: RedmineBackupCause?
     public internal(set) var pruning: RedminePruningReport?
     var creationID: UUID
     package var siteCreationID: UUID { creationID }
     var stoppedGeneration: UUID?
     var stoppedFingerprint: String?
     var lastWebStoppedAt: Date?
+
+    mutating func recordDiagnostics(_ run: RedmineRunRecorder) {
+        recovery = run.recovery
+        recoveryCause = run.recoveryCause
+        causeCode = run.causeCode
+        cleanupCause = run.cleanupCause
+    }
 
     public var mayHaveUnsavedChangesAtStop: Bool {
         (lastWebStoppedAt ?? .distantPast) > (lastSuccessAt ?? .distantPast)
@@ -192,15 +199,16 @@ extension LocalStack {
     }
 
     @discardableResult
-    func saveRedmineForQuit(progress: (ShutdownProgress) -> Void) throws -> [(id: String, name: String, result: RedmineSaveResult)] {
+    func saveRedmineForQuit(cancellation: RedmineSaveCancellation? = nil, progress: (ShutdownProgress) -> Void) throws -> [(id: String, name: String, result: RedmineSaveResult)] {
         let sites = try locked { try redmineQuitCandidates() }
         var failures: [String] = []
         var completed: [(String, String, RedmineSaveResult)] = []
         for site in sites { progress(.redmine(site.id, site.name, .checking)) }
         for site in sites {
+            if cancellation?.requested == true { throw RedmineBackupCause.cancelled.error }
             func update(_ state: RedmineQuitSaveState) { progress(.redmine(site.id, site.name, state)) }
             do {
-                let result = try saveRedmine(id: site.id, quitting: true) { phase in
+                let result = try saveRedmine(id: site.id, quitting: true, cancellation: cancellation) { phase in
                     switch phase {
                     case .checking: update(.waiting)
                     case .saving: update(.saving)

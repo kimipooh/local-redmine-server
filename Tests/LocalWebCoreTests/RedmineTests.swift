@@ -4524,8 +4524,10 @@ private final class RedmineQuitCaptureProbe: @unchecked Sendable {
     private var scopes: [RedmineScope?] = []
     private let entered: DispatchSemaphore?
     private let release: DispatchSemaphore?
+    private let application: String
 
-    init(entered: DispatchSemaphore? = nil, release: DispatchSemaphore? = nil) {
+    init(entered: DispatchSemaphore? = nil, release: DispatchSemaphore? = nil, application: String = LocalStack.version) {
+        self.application = application
         self.entered = entered
         self.release = release
     }
@@ -4558,7 +4560,7 @@ private final class RedmineQuitCaptureProbe: @unchecked Sendable {
             ($0, try RedminePayload(contents.appending(path: $0)))
         })
         let versions = RedmineBackupManifest.Versions(redmine: RedmineRelease.version, ruby: "4.0.0", mariaDB: "11.8.0",
-                                                      bundler: "4.0.0", application: LocalStack.version)
+                                                      bundler: "4.0.0", application: application)
         let counts = Dictionary(uniqueKeysWithValues: RedmineBackupManifest.tables.map { ($0, UInt64(1)) })
         var manifest = RedmineBackupManifest(generation: generation, versions: versions, charset: "utf8mb4",
                                              collation: "utf8mb4_unicode_ci", plugins: [:], locale: "ja",
@@ -5448,3 +5450,496 @@ extension RedmineTests {
     }
 }
 #endif
+
+extension RedmineTests {
+    func testIncidentTarSignalIsInterruption() throws {
+        try withQuitSaveFixture { stack, context, _ in
+            let signal = command(URL(fileURLWithPath: "/bin/sh"), ["-c", "trap - TERM; kill -TERM $$"])
+            XCTAssertEqual(signal.code, SIGTERM)
+            XCTAssertEqual(signal.signal, SIGTERM)
+            try ExecutionProbe.$tar.withValue({ signal }) {
+                XCTAssertThrowsError(try stack.saveRedmine(id: context.site.id)) { error in
+                    XCTAssertEqual((error as? LocalWebError)?.message, StoredMessage("redmine.backup-interrupted"))
+                }
+            }
+            XCTAssertEqual(try RedmineRunHistory.read(context).runs.first?.result, .interrupted)
+        }
+    }
+
+    func testIncidentSupervisorGoneBeforePauseAcknowledgement() throws {
+        try withFixture(markProduct: true) { fixture, _ in
+            let stack = LocalStack(home: fixture.home, redmineOnly: true)
+            let (context, journal) = try workspace(stack, installed: true)
+            try prepareQuitSaveFixture(context, journal: journal)
+            let supervisor = try runFixtureSupervisor(context)
+            defer { stopFixtureSupervisor(supervisor) }
+            try recordRunningQuitSaveFixture(supervisor, context: context)
+            let request = context.backupRequest
+            let stopped = expectation(description: "Supervisor stopped after the request")
+            DispatchQueue.global().async {
+                defer { stopped.fulfill() }
+                guard eventually(seconds: 5, { !entryIsMissing(request) }) else { return XCTFail("No pause request") }
+                supervisor.terminate()
+            }
+            let start = ContinuousClock.now
+            let run = RedmineRunRecorder(context, trigger: .quit)
+            XCTAssertThrowsError(try stack.withRedmineBackupWindow(.init(context: context, journal: journal),
+                termination: .init(handleSignals: false), scope: .full, run: run) {
+                XCTFail("Cannot capture after supervisor exit")
+            }) {
+                XCTAssertEqual(($0 as? LocalWebError)?.message, StoredMessage("redmine.backup-supervisor-gone"))
+                XCTAssertEqual(RedmineBackupCause.classify($0).rawValue, "redmine.backup-supervisor-gone")
+            }
+            wait(for: [stopped], timeout: 6)
+            XCTAssertLessThan(start.duration(to: .now), .seconds(10))
+            XCTAssertTrue(entryIsMissing(request))
+            XCTAssertFalse(try databaseOperationIsActive(context.backupLock))
+        }
+    }
+
+    func testIncidentGenerationChangesBeforePauseAcknowledgement() throws {
+        for trigger in [RedmineRun.Trigger.manual, .periodic, .handoff] {
+            try withQuitSaveFixture(running: true) { stack, context, _ in
+                let ack = try XCTUnwrap(context.scopeRecord(RedmineScopeAcknowledgement.self, at: context.scopeAck))
+                let next = RedmineScopeAcknowledgement(site: ack.site, creationId: ack.creationId, generation: UUID(),
+                                                        scope: .full, supervisor: ack.supervisor, database: ack.database)
+                let changed = expectation(description: "Replaced generation while waiting")
+                DispatchQueue.global().async {
+                    defer { changed.fulfill() }
+                    guard eventually(seconds: 5, { !entryIsMissing(context.backupRequest) }) else { return XCTFail("No request") }
+                    do { try context.publishScope(next) }
+                    catch { XCTFail("Could not publish the next generation: \(error)") }
+                }
+                let start = ContinuousClock.now
+                let config = RedmineConfiguration(context: context, journal: try context.journal())
+                let run = trigger == .handoff ? nil : RedmineRunRecorder(context, trigger: trigger)
+                try RedmineBackupProbe.$response.withValue({ XCTFail("Must not wait for a different generation"); return true }) {
+                    XCTAssertThrowsError(try stack.withRedmineBackupWindow(config, termination: .init(handleSignals: false),
+                        requireRunning: trigger != .manual, scope: trigger == .handoff ? nil : .full,
+                        periodic: trigger == .periodic ? (ack.generation, run) : nil, run: run) {
+                        XCTFail("Cannot capture a replacement generation")
+                    }) {
+                        XCTAssertEqual(($0 as? LocalWebError)?.message, StoredMessage("redmine.backup-maintenance-unavailable"))
+                        XCTAssertEqual(RedmineBackupCause.classify($0).rawValue, "redmine.backup-maintenance-unavailable")
+                    }
+                }
+                wait(for: [changed], timeout: 6)
+                XCTAssertLessThan(start.duration(to: .now), .seconds(10))
+                XCTAssertTrue(entryIsMissing(context.backupRequest))
+                XCTAssertFalse(try databaseOperationIsActive(context.backupLock))
+            }
+        }
+    }
+
+    func testIncidentCancellationKeepsLeaseUntilPauseAcknowledgement() throws {
+        try withQuitSaveFixture(running: true) { stack, context, _ in
+            let token = RedmineSaveCancellation()
+            let config = RedmineConfiguration(context: context, journal: try context.journal())
+            let acknowledged = expectation(description: "Live supervisor acknowledged the cancelled request")
+            DispatchQueue.global().async {
+                defer { acknowledged.fulfill() }
+                guard eventually(seconds: 5, { !entryIsMissing(context.backupRequest) }) else { return XCTFail("No request") }
+                token.cancel()
+                Thread.sleep(forTimeInterval: 0.3)
+                do {
+                    let active = try databaseOperationIsActive(context.backupLock)
+                    XCTAssertTrue(active)
+                    try writeRedminePrivate(Data(contentsOf: context.backupRequest), to: context.backupReady)
+                } catch { XCTFail("Could not acknowledge the request: \(error)") }
+            }
+            try RedmineBackupProbe.$response.withValue({ true }) {
+                XCTAssertThrowsError(try stack.withRedmineBackupWindow(config,
+                    termination: .init(handleSignals: false, cancellation: token), scope: .full) {
+                    XCTFail("Must not capture after cancellation")
+                }) { XCTAssertEqual(RedmineBackupCause.classify($0), .cancelled) }
+            }
+            wait(for: [acknowledged], timeout: 6)
+            XCTAssertTrue(entryIsMissing(context.backupRequest))
+        }
+    }
+
+    func testIncidentSupervisorGoneAfterCapture() throws {
+        try withFixture(markProduct: true) { fixture, _ in
+            let stack = LocalStack(home: fixture.home, redmineOnly: true)
+            let (context, journal) = try workspace(stack, installed: true)
+            try prepareQuitSaveFixture(context, journal: journal)
+            let supervisor = try runFixtureSupervisor(context)
+            defer { stopFixtureSupervisor(supervisor) }
+            try recordRunningQuitSaveFixture(supervisor, context: context)
+            let request = context.backupRequest, ready = context.backupReady
+            DispatchQueue.global().async {
+                _ = eventually(seconds: 5) {
+                    guard let data = try? Data(contentsOf: request) else { return false }
+                    return (try? writeRedminePrivate(data, to: ready)) != nil
+                }
+            }
+            let config = RedmineConfiguration(context: context, journal: journal)
+            let run = RedmineRunRecorder(context, trigger: .quit)
+            let value = try stack.withRedmineBackupWindow(config, termination: .init(handleSignals: false), scope: .full, run: run) {
+                self.stopFixtureSupervisor(supervisor)
+                return 42
+            }
+            XCTAssertEqual(value, 42)
+            XCTAssertEqual(run.recoveryCause, .supervisorGone)
+        }
+    }
+}
+
+extension RedmineTests {
+    func testIncidentArchiveLimitsAndCommandCauses() throws {
+        try withQuitSaveFixture { _, context, _ in
+            let input = context.attachments.appending(path: "example.bin")
+            let file = context.files.root.appending(path: "files.tar.gz")
+            XCTAssertEqual(try RedmineArchive.regularSize(input, limit: 3), 3)
+            XCTAssertThrowsError(try RedmineArchive.regularSize(input, limit: 2)) {
+                XCTAssertEqual(($0 as? LocalWebError)?.message, StoredMessage("redmine.archive-size-limit", "3 B", "2 B"))
+                XCTAssertEqual(RestoreCause($0), .archive)
+            }
+            XCTAssertThrowsError(try RedmineArchive.regularSize(file)) {
+                XCTAssertEqual(RedmineBackupCause.classify($0), .missing)
+            }
+            try Data([4]).write(to: context.attachments.appending(path: "other"))
+            try RedmineArchive.pack(["example.bin", "other"], in: context.attachments, to: file)
+            XCTAssertEqual(try RedmineArchive.scan(file, entryLimit: 2).entries, 2)
+            XCTAssertThrowsError(try RedmineArchive.scan(file, entryLimit: 1)) {
+                XCTAssertEqual(($0 as? LocalWebError)?.message, StoredMessage("redmine.archive-count-limit", "2", "1"))
+                XCTAssertEqual(RedmineRun.Cause($0), .archive)
+            }
+            let bytes = try RedmineArchive.expandedSize(file, cancelled: { false })
+            XCTAssertEqual(try RedmineArchive.scan(file, limit: bytes).entries, 2)
+            XCTAssertThrowsError(try RedmineArchive.scan(file, limit: bytes - 1)) {
+                XCTAssertEqual(RedmineBackupCause.classify($0), .size)
+            }
+            XCTAssertEqual(try RedmineArchive.attachmentFiles(in: context.attachments, entryLimit: 3).count, 2)
+            XCTAssertThrowsError(try RedmineArchive.attachmentFiles(in: context.attachments, entryLimit: 2))
+            let cases: [(CommandResult, RedmineBackupCause)] = [
+                (.init(code: 15, text: ""), .creation), (.init(code: -1, text: "", timedOut: true), .timeout),
+                (.init(code: 15, text: "", signal: SIGTERM), .interrupted), (.init(code: -1, text: "", cancelled: true), .cancelled),
+                (.init(code: -1, text: "", ioError: ENOSPC), .space), (.init(code: 1, text: "No space left on device"), .space),
+                (.init(code: -1, text: "", ioError: EACCES), .unreadable)]
+            for (result, cause) in cases {
+                XCTAssertThrowsError(try result.checkBackupCommand(.creation)) {
+                    XCTAssertEqual(RedmineBackupCause.classify($0), cause)
+                    if cause.interruptedSave { XCTAssertEqual(RestoreCause($0), .interrupted) }
+                }
+            }
+            for language in ["en", "ja"] {
+                let bundle = try XCTUnwrap(Localization.resourceBundle(in: Localization.bundle, language: language))
+                for cause in RedmineBackupCause.allCases {
+                    XCTAssertNotEqual(bundle.localizedString(forKey: cause.rawValue, value: nil, table: nil), cause.rawValue)
+                }
+            }
+        }
+    }
+
+    func testIncidentEntryLimitsWithArchiveRoot() throws {
+        try withQuitSaveFixture { _, context, _ in
+            let root = context.attachments
+            let limit = 3
+            // The writer enumerates descendants only. One file and one empty
+            // directory fill its strict < 3 limit. Packing "." adds a root header.
+            try directory(root.appending(path: "empty"))
+            XCTAssertEqual(try RedmineArchive.attachmentFiles(in: root, entryLimit: limit), ["example.bin"])
+            let archive = context.files.root.appending(path: "root.tar.gz")
+            try RedmineArchive.pack(["."], in: root, to: archive)
+            XCTAssertEqual(try RedmineArchive.scan(archive, entryLimit: limit).entries, 2)
+            // The leading "./" is checked but never inserted into entries.
+            // The reader accepts up to 3 descendants, even with that header.
+            try Data([4]).write(to: root.appending(path: "third"))
+            XCTAssertThrowsError(try RedmineArchive.attachmentFiles(in: root, entryLimit: limit)) {
+                XCTAssertEqual(($0 as? LocalWebError)?.message, StoredMessage("redmine.archive-count-limit", "3", "2"))
+            }
+            let atLimit = context.files.root.appending(path: "reader-limit.tar.gz")
+            try RedmineArchive.pack(["."], in: root, to: atLimit)
+            XCTAssertEqual(try RedmineArchive.scan(atLimit, entryLimit: limit).entries, 3)
+            try Data([5]).write(to: root.appending(path: "fourth"))
+            let overLimit = context.files.root.appending(path: "over-limit.tar.gz")
+            try RedmineArchive.pack(["."], in: root, to: overLimit)
+            XCTAssertThrowsError(try RedmineArchive.scan(overLimit, entryLimit: limit)) {
+                XCTAssertEqual(($0 as? LocalWebError)?.message, StoredMessage("redmine.archive-count-limit", "4", "3"))
+            }
+        }
+    }
+
+    func testIncidentUnsafeAttachmentSourceAndCloneAreRejected() throws {
+        try withQuitSaveFixture { _, context, _ in
+            let work = try redmineWorkDirectory(context)
+            let archive = work.appending(path: "files.tar.gz")
+            let termination = RedmineTermination(handleSignals: false)
+            let copy = try RedmineAttachmentSnapshot.capture(context.attachments, work: work,
+                                                             archive: archive, termination: termination)
+            guard !copy.packed else { throw XCTSkip("Clone validation needs a cloning volume") }
+            try fs.linkItem(at: copy.root.appending(path: "example.bin"), to: work.appending(path: "other"))
+            XCTAssertThrowsError(try copy.prepare(archive: archive, termination: termination))
+            try fs.createSymbolicLink(at: context.attachments.appending(path: "link"), withDestinationURL: work)
+            XCTAssertThrowsError(try RedmineAttachmentSnapshot.capture(context.attachments, work: work,
+                archive: archive, termination: termination, clone: { _, _ in XCTFail("unsafe source"); return false }))
+            XCTAssertTrue(entryIsMissing(archive))
+        }
+    }
+
+    func testIncidentHistoryAndStatusWithoutOptionalFields() throws {
+        try withQuitSaveFixture { _, context, _ in
+            let now = Date()
+            var history = RedmineRunHistory(schema: 1, creationID: context.creationId)
+            history.record(.init(id: UUID(), trigger: .manual, slot: nil, retry: 0, startedAt: now, endedAt: now, result: .success))
+            try writeRedminePrivate(history.encoded(), to: RedmineRunHistory.url(context))
+            try writeRedminePrivate(JSONSerialization.data(withJSONObject: ["creationID": context.creationId.uuidString]),
+                                    to: context.files.state.appending(path: "save-status.json"))
+            let row = try XCTUnwrap(RedmineRunHistory.read(context).runs.first)
+            XCTAssertNil(row.causeCode)
+            XCTAssertNil(row.recovery)
+            XCTAssertNil(try RedmineSaveStatus.read(context).recovery)
+        }
+    }
+
+    func testIncidentOperationLogIsPrivateBoundedAndTyped() throws {
+        try withQuitSaveFixture { stack, context, _ in
+            let log = context.files.logs.appending(path: "operations.log")
+            let old = log.appendingPathExtension("1")
+            let run = RedmineRunRecorder(context, trigger: .quit)
+            run.failed(LocalWebError("SELECT private_cookie FROM /Users" + "/example/secret"))
+            run.event(.begin)
+            try requireRedminePrivate(log, mode: 0o600, type: S_IFREG)
+            let entry = try Data(contentsOf: log)
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: entry) as? [String: Any])
+            XCTAssertEqual(object["id"] as? String, run.id.uuidString)
+            XCTAssertEqual(object["causeCode"] as? String, RedmineBackupCause.unknown.rawValue)
+            XCTAssertFalse(String(decoding: entry, as: UTF8.self).contains("private_cookie"))
+            XCTAssertFalse(String(decoding: entry, as: UTF8.self).contains("/Users"))
+            for _ in 0..<2 {
+                let data = Data(repeating: 32, count: RedmineOperationLog.limit)
+                try writeRedminePrivate(data, to: log)
+                run.event(.end)
+                XCTAssertEqual(try Data(contentsOf: old), data)
+                try requireRedminePrivate(old, mode: 0o600, type: S_IFREG)
+                XCTAssertLessThan(try Data(contentsOf: log).count, RedmineOperationLog.limit)
+                XCTAssertTrue(entryIsMissing(log.appendingPathExtension("2")))
+            }
+            try fs.removeItem(at: log)
+            try fs.createSymbolicLink(at: log, withDestinationURL: old)
+            let before = try Data(contentsOf: old)
+            XCTAssertTrue(try stack.saveRedmine(id: context.site.id).published)
+            XCTAssertEqual(try Data(contentsOf: old), before)
+        }
+    }
+
+    func testIncidentReconciliationPreservesRecordedCause() throws {
+        try withQuitSaveFixture { _, context, _ in
+            let run = RedmineRunRecorder(context, trigger: .manual)
+            run.failed(RedmineBackupCause.dump.error)
+            run.checkpoint()
+            try RedmineRunHistory.reconcile(context, state: nil, now: Date())
+            let row = try XCTUnwrap(RedmineRunHistory.read(context).runs.first)
+            XCTAssertEqual(row.result, .interrupted)
+            XCTAssertEqual(row.causeCode, .dump)
+            XCTAssertEqual(row.inProgress, false)
+        }
+    }
+
+    func testIncidentCrashBetweenCalendarWriteAndHistory() throws {
+        try withQuitSaveFixture(running: true) { stack, context, _ in
+            let due = try Date("2026-12-14T02:00:00Z", strategy: .iso8601)
+            let schedule = try stack.updateRedmineBackupSchedule(now: { due - 60 }) {
+                $0.calendar = try RedmineCalendarRule(time: "02:00", weekdays: RedmineCalendarRule.daily)
+            }
+            var state = RedmineCalendarState(creationID: context.creationId, revision: try XCTUnwrap(schedule.revision), lowerBound: due - 1)
+            let decision = state.evaluate(schedule, now: due, zone: .gmt, elapsed: 60, full: true, successStarted: nil)
+            let id = UUID()
+            state.begin(try XCTUnwrap(decision.ticket), now: due, runID: id)
+            try state.write(context)
+            func poll(_ date: Date) throws -> RedminePeriodicSnapshot {
+                let clock = RedmineScheduleClock(now: { date }, zone: { .gmt }, elapsed: { 90 })
+                return try LocalStack(home: stack.home, redmineOnly: true).redminePeriodicSnapshot(clock: clock, started: 0)
+            }
+            try stack.withLocalLock(at: context.files.run.appending(path: ".save.lock")) {
+                XCTAssertTrue(try poll(due).waitingForLock(context.creationId))
+                XCTAssertTrue(try RedmineRunHistory.read(context).runs.isEmpty)
+                XCTAssertEqual(try RedmineCalendarState.read(context), state)
+            }
+            XCTAssertFalse(try poll(due + 3).waitingForLock(context.creationId))
+            XCTAssertNil(try poll(due + 299).decisions[context.site.id]?.ticket)
+            XCTAssertEqual(try poll(due + 300).decisions[context.site.id]?.ticket?.attempt, 2)
+            let history = try RedmineRunHistory.read(context)
+            XCTAssertEqual(history.runs.map(\.id), [id])
+            XCTAssertTrue(history.previousSaveInterrupted)
+            XCTAssertEqual(history.runs.first?.result, .interrupted)
+            XCTAssertNil(history.runs.first?.causeCode)
+            XCTAssertEqual(history.runs.first?.retry, 0)
+            XCTAssertEqual(try RedmineCalendarState.read(context)?.phase,
+                           .attempt(day: "2026-12-14", count: 1, retryAt: due + 300, inProgress: false))
+        }
+    }
+
+    func testIncidentDaemonGenerationRejectsPreviousPause() throws {
+        try withQuitSaveFixture(running: true) { stack, context, _ in
+            let ack = try XCTUnwrap(context.scopeRecord(RedmineScopeAcknowledgement.self, at: context.scopeAck))
+            let next = RedmineScopeAcknowledgement(site: ack.site, creationId: ack.creationId, generation: UUID(),
+                                                    scope: .full, supervisor: ack.supervisor, database: ack.database)
+            try stack.withLocalLock(at: context.backupLock) {
+                let request = UUID().uuidString
+                try writeRedminePrivate(Data(request.utf8), to: context.backupRequest)
+                XCTAssertEqual(try stack.publishRedmineServiceGeneration(context, mode: .daemon, ack: next), request)
+                XCTAssertEqual(stack.redmineBackupFullGeneration(context), next.generation)
+                XCTAssertFalse(stack.redmineBackupPaused(id: ack.site, creationID: ack.creationId))
+                try writeRedminePrivate(Data(request.utf8), to: context.backupReady)
+                XCTAssertTrue(stack.redmineBackupPaused(id: ack.site, creationID: ack.creationId))
+            }
+            XCTAssertFalse(stack.redmineBackupPaused(id: ack.site, creationID: ack.creationId))
+        }
+    }
+}
+
+extension RedmineTests {
+    private enum IncidentScenario: CaseIterable {
+        case clone, fallback, captureCancel, archiveCancel, publishCancel, dump, space, restart, timeout, shared, dumpAndRestart
+    }
+
+    func testIncidentSaveWindowRecoveryAndGenerationPreservation() throws {
+        for scenario in IncidentScenario.allCases {
+            let previousVersion = scenario == .fallback ? "1.1.0" : LocalStack.version
+            try withQuitSaveFixture(probe: .init(application: previousVersion), running: true) { fixture, context, _ in
+                let previous = try fixture.saveRedmine(id: context.site.id)
+                let store = RedmineGenerationStore(context: context)
+                let old = store.archive(store.shared, previous.generation.id)
+                let original = try RedminePayload(old)
+                let lastSuccess = try RedmineSaveStatus.read(context).lastSuccessAt
+                let generation = try XCTUnwrap(fixture.redmineBackupFullGeneration(context))
+                let token = RedmineSaveCancellation()
+                var stack = fixture
+                stack.redmineSaveCapture = nil
+                let request = context.backupRequest, ready = context.backupReady
+                DispatchQueue.global().async {
+                    _ = eventually(seconds: 5) {
+                        guard let data = try? Data(contentsOf: request) else { return false }
+                        return (try? writeRedminePrivate(data, to: ready)) != nil
+                    }
+                }
+                let shared = store.shared
+                if scenario == .shared { XCTAssertEqual(chmod(shared.path, 0o500), 0) }
+                defer { if scenario == .shared { _ = chmod(shared.path, 0o700) } }
+                let failure = context.backupResumeFailure
+                let live = context.attachments.appending(path: "example.bin")
+                let response: @Sendable () -> Bool = {
+                    XCTAssertTrue(entryIsMissing(request))
+                    XCTAssertFalse((try? databaseOperationIsActive(context.backupLock)) ?? true)
+                    // A new Web write must not change the captured bytes.
+                    do { try Data([9]).write(to: live) } catch { XCTFail("fixture write") }
+                    return scenario != .timeout
+                }
+                let capture: @Sendable (RedmineConfiguration, URL, URL, RedmineTermination) throws -> RedmineCapture = {
+                    config, contents, work, termination in
+                    let pending = try Data(contentsOf: request)
+                    XCTAssertEqual(try Data(contentsOf: ready), pending)
+                    if scenario == .restart || scenario == .dumpAndRestart {
+                        try writeRedminePrivate(pending, to: failure)
+                    }
+                    if scenario == .dump || scenario == .dumpAndRestart {
+                        try CommandResult(code: 2, text: "").checkBackupCommand(.dump)
+                    }
+                    if scenario == .space { throw POSIXError(.ENOSPC) }
+                    if scenario == .captureCancel {
+                        // Another periodic trigger cannot acquire either lease.
+                        XCTAssertNil(try fixture.saveRedminePeriodically(id: context.site.id, creationID: context.creationId,
+                            lastSuccess: lastSuccess, fullGeneration: generation))
+                        DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { token.cancel() }
+                        let result = command(URL(fileURLWithPath: "/bin/sleep"), ["10"], timeout: 4,
+                                             cancelled: { termination.requested })
+                        XCTAssertTrue(result.cancelled)
+                        try result.checkBackupCommand(.dump)
+                    }
+                    let sql = work.appending(path: "dump.sql"), rows = work.appending(path: "attachment-index")
+                    let row = scenario == .clone || scenario == .fallback ? "fixture" : "changed"
+                    try Data("INSERT INTO issues VALUES (1, '\(row)');\n-- Dump completed on 2026-12-15 10:00:00\n".utf8).write(to: sql)
+                    let hash = try RedminePayload(live).sha256
+                    try Data("6578616D706C652E62696E\t3\t\(hash)\n".utf8).write(to: rows)
+                    let archive = contents.appending(path: "files.tar.gz")
+                    let snapshot: RedmineAttachmentSnapshot
+                    if scenario == .fallback {
+                        snapshot = try .capture(context.attachments, work: work, archive: archive,
+                                                termination: termination, clone: { _, _ in false })
+                    } else {
+                        snapshot = try .capture(context.attachments, work: work, archive: archive, termination: termination)
+                    }
+                    if scenario == .clone { XCTAssertFalse(snapshot.packed) }
+                    if scenario == .fallback { XCTAssertTrue(snapshot.packed) }
+                    XCTAssertEqual(entryIsMissing(archive), !snapshot.packed)
+                    XCTAssertTrue(entryIsMissing(contents.appending(path: "db.sql.gz")))
+                    let release = try XCTUnwrap(config.journal.distribution)
+                    return RedmineCapture(sql: sql, rows: rows,
+                        counts: Dictionary(uniqueKeysWithValues: RedmineBackupManifest.tables.map { ($0, UInt64(1)) }),
+                        runtime: .init(options: .init(production: ["sudo_mode": false]), plugins: [:], requiresKey: false),
+                        attachments: snapshot,
+                        versions: .init(redmine: release.version, ruby: "4.0.0", mariaDB: "11.8.0", bundler: "4.0.0", application: LocalStack.version),
+                        charset: "utf8mb4", collation: "utf8mb4_unicode_ci", distributionSHA256: release.sha256)
+                }
+                let tar: (@Sendable () -> CommandResult)?
+                if scenario == .archiveCancel {
+                    tar = {
+                        XCTAssertTrue(entryIsMissing(request))
+                        token.cancel()
+                        return .init(code: -1, text: "", cancelled: true)
+                    }
+                } else { tar = nil }
+                let result = Result {
+                    try RedmineBackupProbe.$response.withValue(response) {
+                        try RedmineBackupProbe.$capture.withValue(capture) {
+                            try ExecutionProbe.$tar.withValue(tar) {
+                                if scenario == .captureCancel {
+                                    guard let saved = try stack.saveRedminePeriodically(id: context.site.id,
+                                        creationID: context.creationId, lastSuccess: lastSuccess,
+                                        fullGeneration: generation, cancellation: token) else { throw CreationMismatch() }
+                                    return saved
+                                }
+                                return try stack.saveRedmine(id: context.site.id, quitting: true, cancellation: token) { phase in
+                                    if case .publishing = phase, scenario == .publishCancel { token.cancel() }
+                                }
+                            }
+                        }
+                    }
+                }
+                let run = try XCTUnwrap(RedmineRunHistory.read(context).runs.first)
+                let status = try RedmineSaveStatus.read(context)
+                let expected: RedmineRecoveryCause? = scenario == .restart || scenario == .dumpAndRestart ? .restartFailed
+                    : scenario == .timeout ? .responseTimeout : nil
+                XCTAssertEqual(status.recovery, expected == nil ? .confirmed : .failed, "\(scenario)")
+                XCTAssertEqual(run.trigger, scenario == .captureCancel ? .periodic : .quit)
+                XCTAssertEqual(run.recovery, status.recovery)
+                XCTAssertEqual(run.recoveryCause, expected)
+                XCTAssertEqual(status.recoveryCause, expected)
+                XCTAssertEqual(run.causeCode, status.causeCode)
+                XCTAssertEqual(try RedminePayload(old), original)
+                XCTAssertTrue(entryIsMissing(request))
+                XCTAssertFalse(try fs.contentsOfDirectory(atPath: context.files.root.path).contains { $0.hasPrefix(".work-") })
+                switch scenario {
+                case .captureCancel, .archiveCancel, .publishCancel:
+                    XCTAssertEqual(run.result, .interrupted)
+                    XCTAssertEqual(run.causeCode, .cancelled)
+                    if scenario == .publishCancel { XCTAssertFalse(try result.get().published) }
+                    else { XCTAssertThrowsError(try result.get()) }
+                case .dump, .dumpAndRestart, .space:
+                    XCTAssertThrowsError(try result.get())
+                    XCTAssertEqual(run.result, .failed)
+                    XCTAssertEqual(run.causeCode, scenario == .space ? .space : .dump)
+                case .shared:
+                    XCTAssertEqual(run.result, .savedNotPublished)
+                    XCTAssertFalse(try result.get().published)
+                case .clone, .fallback, .restart, .timeout:
+                    let saved = try result.get()
+                    XCTAssertTrue(saved.published)
+                    XCTAssertEqual(run.result, .success)
+                    XCTAssertEqual(saved.recoveryCause, expected)
+                    if scenario == .clone || scenario == .fallback {
+                        XCTAssertTrue(saved.reused)
+                        XCTAssertEqual(saved.generation.id, previous.generation.id)
+                        let work = try redmineWorkDirectory(context)
+                        let receipt = try store.read(store.shared, saved.generation.id)
+                        let verified = try RedmineBackupManifest.decodeVerified(receipt, context: context, archive: old, work: work) { false }
+                        // Recorded with the original 5181105 implementation and the same synthetic input.
+                        XCTAssertEqual(verified.manifest.contentDigest, "f13ffe9f061fed5839193ffdf18decd1df12b2279bbe5bd8bb4bff045f794ea0")
+                    }
+                }
+            }
+        }
+    }
+}

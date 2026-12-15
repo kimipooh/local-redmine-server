@@ -5,8 +5,10 @@ struct RedminePayload: Codable, Equatable {
     let size: UInt64
     let sha256: String
 
-    init(_ file: URL) throws {
-        try self.init(file, trace: nil)
+    init(_ file: URL) throws { try self.init(file, trace: nil) }
+
+    init(_ file: URL, cancelled: () -> Bool) throws {
+        try self.init(file, trace: nil, cancelled: cancelled)
     }
 
     private init(_ file: URL, trace: RestoreTrace?, cancelled: () -> Bool = { false }) throws {
@@ -133,7 +135,7 @@ struct RedmineBackupManifest: Codable {
     static func decodeVerifiedContents(_ receipt: RedmineGenerationReceipt, archive: URL, work: URL,
                                        trace: RestoreTrace? = nil, inspection: GenerationInspection? = nil,
                                        cancelled: @escaping () -> Bool) throws -> RedmineBackupContents {
-        try receipt.archive.verify(archive, trace: trace) { inspection != nil && cancelled() }
+        try receipt.archive.verify(archive, trace: trace, cancelled: cancelled)
         inspection?.complete(.archive, next: .structure)
         trace?.begin(.unpackBackup)
         let unpacked = work.appending(path: "archive")
@@ -160,7 +162,7 @@ struct RedmineBackupManifest: Codable {
         for (name, digest) in manifest.files {
             let file = unpacked.appending(path: name)
             if inspection != nil { try GenerationInspection.checkSize(digest, file: file) }
-            try digest.verify(file) { inspection != nil && cancelled() }
+            try digest.verify(file, cancelled: cancelled)
         }
         let options = try redmineBackupJSON(RedmineBackupOptions.self, from: unpacked.appending(path: Self.configuration))
         try options.verify()
@@ -175,7 +177,7 @@ struct RedmineBackupManifest: Codable {
         inspection?.complete(.expansion, next: .contentDigest)
         if let digest = manifest.contentDigest {
             guard try manifest.digest(sql: sql, attachments: attachments, paths: files, options: options,
-                                      inspecting: inspection != nil, cancelled: cancelled) == digest else {
+                                      cancelled: cancelled) == digest else {
                 throw LocalWebError(StoredMessage("redmine.backup-integrity-mismatch"))
             }
             inspection?.complete(.contentDigest, next: .sql)
@@ -233,6 +235,10 @@ public struct RedmineSaveResult: Codable, Sendable {
     public let publicationError: String?
     public var reused = false
     public var databaseRunning: Bool? = nil
+    package var recovery: RedmineRecovery?
+    package var recoveryCause: RedmineRecoveryCause?
+    package var causeCode: RedmineBackupCause?
+    package var cleanupCause: RedmineBackupCause?
 }
 
 public struct RedmineSharedHistory: Sendable {
@@ -481,9 +487,9 @@ struct RedmineGenerationStore {
         let folderIdentity = try FolderIdentity(shared)
         if entryIsMissing(final) {
             try RedmineArchive.copy(archive(localFolder, id), to: upload, cancelled: cancelled)
-            try record.archive.verify(upload)
+            try record.archive.verify(upload, cancelled: cancelled)
         } else {
-            try record.archive.verify(archive(localFolder, id))
+            try record.archive.verify(archive(localFolder, id), cancelled: cancelled)
         }
         try encode(record, to: metadataUpload)
         let fd = open(shared.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)

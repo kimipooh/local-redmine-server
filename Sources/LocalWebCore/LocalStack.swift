@@ -900,7 +900,11 @@ public struct LocalStack: Sendable {
     }
 
     public func redacted(_ message: String) -> String {
-        guard !redmineOnly || (try? validateProductHome()) != nil else { return message }
+        func abbreviate(_ value: String) -> String {
+            let home = fs.homeDirectoryForCurrentUser.path
+            return value == home ? "~" : value.replacingOccurrences(of: home + "/", with: "~/")
+        }
+        guard !redmineOnly || (try? validateProductHome()) != nil else { return abbreviate(message) }
         var text = message
         var secrets: [String] = []
         if let nonce = try? String(contentsOf: layout.nonce, encoding: .utf8) { secrets.append(nonce) }
@@ -910,7 +914,7 @@ public struct LocalStack: Sendable {
         for secret in secrets where !secret.isEmpty {
             text = text.replacingOccurrences(of: secret, with: coreText("stack.redacted"))
         }
-        return text
+        return abbreviate(text)
     }
 }
 
@@ -1087,20 +1091,20 @@ public extension LocalStack {
 
     @discardableResult
     func shutDown(saveChanges: Bool, retrying failedSites: Set<String> = [], quitting: Bool = true,
-                  progress: (ShutdownProgress) -> Void = { _ in }) throws -> DatabaseSaveReport {
-        try shutDown(saveChanges: saveChanges, retrying: failedSites, quitting: quitting, afterDump: { _ in }, progress: progress)
+                  cancellation: RedmineSaveCancellation? = nil, progress: (ShutdownProgress) -> Void = { _ in }) throws -> DatabaseSaveReport {
+        try shutDown(saveChanges: saveChanges, retrying: failedSites, quitting: quitting, afterDump: { _ in }, cancellation: cancellation, progress: progress)
     }
 
     @discardableResult
     internal func shutDown(saveChanges: Bool, retrying failedSites: Set<String> = [], quitting: Bool = true,
                   afterDump: (MariaDBReadLock?) -> Void,
-                  progress: (ShutdownProgress) -> Void = { _ in }) throws -> DatabaseSaveReport {
+                  cancellation: RedmineSaveCancellation? = nil, progress: (ShutdownProgress) -> Void = { _ in }) throws -> DatabaseSaveReport {
         try validateProductHome(allowingEmpty: true)
         guard fs.fileExists(atPath: layout.settings.path) else { return DatabaseSaveReport() }
         if redmineOnly {
             guard quitting else { return DatabaseSaveReport() }
             return try withDatabaseAdminLock {
-                let saved = saveChanges ? try saveRedmineForQuit(progress: progress) : []
+                let saved = saveChanges ? try saveRedmineForQuit(cancellation: cancellation, progress: progress) : []
                 return try locked {
                     _ = try readLocalSettings()
                     progress(.stopping)

@@ -385,6 +385,9 @@ final class GenerationInspection {
         if result.stage == .sql { return .invalidSQL }
         if let failure = error as? LocalWebError, case .localized(let key, _) = failure.message {
             switch key {
+            case "redmine.archive-missing": return .missingArchive
+            case "redmine.archive-unreadable": return .unreadable
+            case "redmine.backup-no-space": return .insufficientSpace
             case "redmine.backup-integrity-mismatch": return .sha256Mismatch
             case "redmine.backup-identity-mismatch": return .identityMismatch
             case "generations.dump-missing-its-completion-line": return .invalidSQL
