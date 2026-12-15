@@ -1680,10 +1680,11 @@ func retireStoppedRedmineChildrenLocked(_ context: RedmineContext, owner: Redmin
                 waiting = nil
             }
             // Only supervisor references can name the verified job awaiting bootout.
+            // Independently, this process may have launched a stopped temporary DB.
             func stoppedSupervisor(_ process: ProcessIdentity?, launchParent: Bool = false) throws {
-                guard let process else { return }
-                let allowed = waiting ?? (launchParent ? identity(getpid()) : nil)
-                if process != allowed { try stopped(process) }
+                guard let process, process != waiting else { return }
+                if launchParent, process == identity(getpid()) { return }
+                try stopped(process)
             }
             var dbOnly = false
             for file in requests {

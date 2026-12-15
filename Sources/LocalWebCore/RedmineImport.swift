@@ -472,7 +472,7 @@ extension LocalStack {
             let journal = try context.journal()
             guard record.workspace == journal.workspace, record.shared == journal.sharedIdentity,
                   record.progress.completed < .probed else { throw CreationMismatch() }
-            try withLocalLock(at: context.supervisorLock, wait: false) {
+            _ = try withLocalLock(at: context.supervisorLock, wait: false) {
                 try retireStoppedRedmineChildrenLocked(context, owner: .workspace(journal))
             }
         }

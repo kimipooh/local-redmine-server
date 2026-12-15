@@ -7274,6 +7274,33 @@ extension RedmineTests {
         }
     }
 
+    // A failed manual backup leaves a stopped child whose parent is this app.
+    func testEntryWaitingAgentWithChildOfCaller() throws {
+        let caller = try XCTUnwrap(identity(getpid()))
+        try withQuitSaveFixture { stack, site, _ in
+            try withWaitingAgent(stack, site) { agent, job in
+                let apache = ProcessIdentity(pid: Int32.max - 1, start: 1, executable: canonical(site.settings.httpd).path)
+                let child = site.files.record("apache")
+                try encode(ServiceRecord(process: apache, launchParent: caller), to: child)
+
+                // The exception covers launch parents, not supervisor receipts.
+                let supervisor = site.files.record(RedmineSupervisorMode.direct.record)
+                try encode(ServiceRecord(process: caller), to: supervisor)
+                let paths = [site.failedSupervisorFile, child, supervisor]
+                let bytes = try paths.map { try Data(contentsOf: $0) }
+                XCTAssertThrowsError(try stack.stopRedmine(id: site.site.id))
+                XCTAssertTrue(job.isRunning)
+                XCTAssertEqual(try paths.map { try Data(contentsOf: $0) }, bytes)
+                try removeIfPresent(supervisor)
+
+                try checkEntry("stop/child of caller", site: site, paths: [site.failedSupervisorFile, child]) {
+                    _ = try stack.stopRedmine(id: site.site.id)
+                }
+                XCTAssertEqual(serviceProcessState(agent), .stopped)
+            }
+        }
+    }
+
     func testEntryWaitingAgentDuringRestore() throws {
         for phase in [RedmineRestoreRecord.Phase.preparing, .rolledBack, .committed] {
             for stop in [false, true] {
