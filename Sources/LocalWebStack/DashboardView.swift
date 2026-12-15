@@ -540,8 +540,8 @@ struct DashboardView: View {
                             } else if model.saveProgress(site)?.needsAttention == true {
                                 Label(appText("progress.warning"), systemImage: "exclamationmark.triangle.fill")
                                     .font(.callout).foregroundStyle(.orange)
-                            } else if let stage = model.periodicFailure(site) {
-                                let warning = appText("redmine.run.warning") + " " + RedmineRunPresentation.guidance(stage)
+                            } else if let failure = model.periodicFailure(site) {
+                                let warning = appText("redmine.run.warning") + " " + RedmineRunPresentation.guidance(failure)
                                 Label(appText("redmine.periodic-kind.periodic"), systemImage: "exclamationmark.triangle.fill")
                                     .font(.callout).foregroundStyle(.orange)
                                     .help(warning).accessibilityLabel(warning)

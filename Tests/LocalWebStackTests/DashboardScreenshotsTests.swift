@@ -161,16 +161,24 @@ final class DashboardScreenshotsTests: XCTestCase {
                         let file = output.appending(path: "\(name)-\(language)-\(dark ? "dark" : "light")-min.png")
                         if importing {
                             let view = DashboardPanel(title: appText("redmine.add-site"), close: {}, closeDisabled: progress.end == nil) {
-                                HyperVProgressPanel(progress: progress, home: URL(fileURLWithPath: "/Users/demo/Local"),
+                                HyperVProgressPanel(progress: progress, home: URL(fileURLWithPath: "/synthetic/Local"),
                                     cancel: {}, retry: {}, discard: {})
                             }
                             try render(view, width: 660, height: 435, to: file, dark: dark)
+                            if !dark && name == "hyperv-running" {
+                                try Data(contentsOf: file).write(to: output.appending(path: "hyperv-progress-\(language).png"))
+                            }
                         } else {
                             model.setBackupScreenshotState(status, times: .init(creationID: creation, retrying: name == "retry",
                                 deferred: false, success: nil, next: Date() + 300, failureDate: nil, failure: nil,
                                 retryNumber: name == "retry" ? 2 : 0))
                             model.setOperationScreenshotState(progress, quit: name == "quit")
                             try render(DashboardView(model: model), width: 800, height: 520, to: file, dark: dark)
+                            if !dark, let topic = ["saving": "progress", "failed": "failure", "quit": "quit"][name] {
+                                let guide = output.appending(path: "backup-\(topic)-\(language).png")
+                                let height = name == "failed" ? 780 : 706
+                                try render(DashboardView(model: model), width: 960, height: height, to: guide)
+                            }
                         }
                     }
                 }
@@ -498,7 +506,7 @@ final class DashboardScreenshotsTests: XCTestCase {
             failureStage: nil, generationID: saved.id, reused: false, bytes: 12_400_000))
         history.record(RedmineRun(id: UUID(), trigger: .manual, slot: nil, retry: 0, startedAt: date + 3600,
             localAt: date + 3610, endedAt: date + 3611, duration: 11, result: .savedNotPublished,
-            failureStage: .publication, generationID: pending.id, reused: false, bytes: 12_600_000))
+            failureStage: .publication, causeCode: .space, generationID: pending.id, reused: false, bytes: 12_600_000))
         try writeRedminePrivate(history.encoded(), to: RedmineRunHistory.url(context))
         try RedmineSaveStatus(lastSuccessAt: history.lastPublishedAt, creationID: context.creationId).write(context)
         try writeRedminePrivate(JSONEncoder().encode(receipt), to: store.metadata(store.receipts, saved.id))

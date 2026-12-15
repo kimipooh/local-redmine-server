@@ -35,6 +35,54 @@ final class RedminePresentationTests: XCTestCase {
         }
     }
 
+    func testBackupGuidanceInProgressHistoryAndPeriodicWarnings() throws {
+        for language in ["ja", "en"] {
+            try Localization.$languageOverride.withValue(language) {
+                var history = RedmineRunHistory(schema: 1, creationID: UUID())
+                var run = RedmineRun(id: UUID(), trigger: .periodic, slot: nil, retry: 0, startedAt: Date(),
+                                     endedAt: Date(), result: .failed, failureStage: .capture)
+                var actions = Set<String>()
+                for code in RedmineBackupCause.allCases where code != .unknown {
+                    run.causeCode = code
+                    run.recovery = .failed
+                    let key = "progress.next." + code.rawValue
+                    let action = appText(key)
+                    XCTAssertNotEqual(action, key)
+                    XCTAssertTrue(actions.insert(action).inserted)
+                    let expected = appText("progress.restart") + "\n" + action
+                    var progress = RestoreProgress(site: "tracker", importing: false, operation: .save(.periodic))
+                    progress.receive(.init(progress.id, .saveDatabase, .failed(.unknown, .other), run: run))
+                    XCTAssertEqual(progress.nextAction, expected)
+                    XCTAssertEqual(RedmineRunPresentation.guidance(for: run), expected)
+                    history.record(run)
+                    history.record(RedmineRun(id: UUID(), trigger: .periodic, slot: nil, retry: 0,
+                                              startedAt: Date(), endedAt: Date(), result: .skippedEquivalent))
+                    XCTAssertEqual(RedmineRunPresentation.guidance(try XCTUnwrap(history.periodicFailureInfo)), expected)
+                }
+                run.recovery = .confirmed
+                for code in [nil, RedmineBackupCause.unknown] {
+                    run.causeCode = code
+                    XCTAssertEqual(RedmineRunPresentation.guidance(for: run), appText("redmine.run.stage.capture"))
+                }
+                var progress = RestoreProgress(site: "tracker", importing: false, operation: .save(.manual))
+                progress.recordFailure(RedmineBackupCause.dump.error, redacted: nil)
+                XCTAssertEqual(progress.nextAction, appText("progress.next.redmine.database-dump-failed"))
+                run.failureStage = nil
+                run.causeCode = .size
+                XCTAssertEqual(RedmineRunPresentation.guidance(for: run), appText("progress.next.redmine.archive-size-limit"))
+                run.causeCode = nil
+                XCTAssertEqual(RedmineRunPresentation.guidance(for: run), appText("progress.retrySave"))
+                run.result = .success
+                XCTAssertNil(RedmineRunPresentation.guidance(for: run))
+                run.recovery = .failed
+                XCTAssertEqual(RedmineRunPresentation.guidance(for: run), appText("progress.restart"))
+                run.cleanupCause = .space
+                XCTAssertEqual(RedmineRunPresentation.guidance(for: run),
+                               appText("progress.restart") + "\n" + appText("progress.next.redmine.backup-no-space"))
+            }
+        }
+    }
+
     func testOperationLimitLabels() {
         for language in ["ja", "en"] {
             Localization.$languageOverride.withValue(language) {
@@ -78,7 +126,7 @@ final class RedminePresentationTests: XCTestCase {
         XCTAssertEqual(value.state(.resumeRedmine), .failed)
         XCTAssertEqual(value.causeLabel, Localization.text(RedmineBackupCause.space.rawValue, arguments: []))
         XCTAssertEqual(value.recoveryLabel, Localization.text(RedmineRecoveryCause.supervisorGone.rawValue, arguments: []))
-        XCTAssertEqual(value.nextAction, appText("progress.restart") + "\n" + RedmineRunPresentation.guidance(.capture))
+        XCTAssertEqual(value.nextAction, appText("progress.restart") + "\n" + appText("progress.next.redmine.backup-no-space"))
         XCTAssertTrue(value.needsAttention)
         value.succeed()
         XCTAssertLessThan(value.fraction, 1)

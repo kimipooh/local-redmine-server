@@ -323,7 +323,7 @@ final class DashboardModel: ObservableObject {
     @Published private(set) var redmineSchedule = RedmineBackupSchedule()
     @Published private(set) var redmineScheduleWarning: String?
     @Published private(set) var redmineBackupTimes: [String: RedmineBackupTimes] = [:]
-    @Published private var periodicFailures: [UUID: RedmineRun.Stage] = [:]
+    @Published private var periodicFailures: [UUID: RedmineRunHistory.PeriodicFailure] = [:]
     @Published private var backupMonitor = BackupMonitor()
     #if DEBUG
     private var screenshotStatus: RedmineStatus?
@@ -354,7 +354,7 @@ final class DashboardModel: ObservableObject {
         var lockBusy = false
     }
 
-    func periodicFailure(_ site: DashboardSite) -> RedmineRun.Stage? {
+    func periodicFailure(_ site: DashboardSite) -> RedmineRunHistory.PeriodicFailure? {
         guard backupMonitor.home == stack.home, let creation = site.redmineCreationID else { return nil }
         return periodicFailures[creation]
     }

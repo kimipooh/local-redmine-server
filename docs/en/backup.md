@@ -8,9 +8,29 @@ A generation is a saved point in the site’s history. It includes a database ex
 
 ## Manual, periodic, and quit backups
 
-- **Manual**. In **Save and restore**, click **Back Up Now** before a change you may want to undo. A stopped site can use a temporary database process. A running site may briefly stop responding. Unchanged data may reuse a verified generation.
+- **Manual**. In **Save and restore**, click **Back Up Now** before a change you may want to undo. A stopped site can use a temporary database process. Unchanged data may reuse a verified generation.
 - **Periodic**. Choose a schedule in Settings → Periodic Backups and click Apply Schedule. Check the last result and next backup for each site in Save and restore.
 - **On quit**. Closing the window or choosing **Quit Local Redmine Server** triggers a separate backup even with periodic backups off. Both automatic modes cover running regular sites only. They skip stopped sites, database-only operation and test sites. If saving fails on quit, retry or cancel quitting to investigate before leaving without a backup.
+
+### Backup progress and web access
+
+Select the site to follow a manual or periodic backup. On quit, the app saves one site at a time. Look for the step marked **In progress** and check the elapsed time. The overall bar counts completed steps. Steps vary in duration, so the bar cannot predict the time remaining. The bar for the current step shows how much work is done when the total is known.
+
+- **Manual, periodic and quit backups**. Checking before saving → Pausing Redmine → Saving the database → Collecting attachments → Resuming Redmine → Creating backup files → Verifying the backup → Saving to the shared folder → Cleaning up. Stopped sites skip the pause and resume steps. Reusing a generation also skips any unnecessary steps.
+- **Publish**. Checking before saving → Saving to the shared folder.
+- **Check Integrity**. Checking registration and receipt → Checking the backup file → Unpacking the backup → Checking the data → Cleaning up. Review the report for checks performed and checks still outstanding.
+
+![Step 7 of a manual backup. Redmine has resumed and the app has verified 28 MB of 90 MB.](../screenshots/backup-progress-en.png)
+
+**If you cannot sign in, wait for Redmine to resume.** On a running site, Puma pauses only while the app dumps the database and collects attachments. During **Paused for backup**, Redmine cannot handle requests, including sign-ins, on this Mac or over the LAN. You may see HTTP 503. Once **Resuming after backup** ends and the site is running, you can use it again.
+
+Normally the app clones the attachments, then compresses, verifies and publishes the backup after Redmine resumes. On a volume that cannot clone the files, the app creates the attachment archive during capture. This can extend the pause. Its duration depends on the data and the environment.
+
+### While waiting to quit
+
+With a large site, a quit backup can take more than a minute. **Do not force quit during a backup**, even if the app seems unresponsive. Watch the site name, current step and measured progress, or click **Cancel Backup**. You can also cancel a periodic backup that is holding up quit. Wait for the recovery attempt and cleanup, then choose **Retry**, **Cancel Quit** or **Quit Without Saving…** when prompted.
+
+![Quit backup creating backup files, with the step list and Cancel Backup button visible](../screenshots/backup-quit-en.png)
 
 ### Schedule periodic backups
 
@@ -20,11 +40,13 @@ Time of day uses one local time (HH:mm) on this Mac, every day or on one or more
 
 Both schedules require the GUI to be open and a regular site to be fully running. Closing the window or quitting the app stops periodic backups. The supervisor or a LaunchAgent can keep the site running. Sites managed by a LaunchAgent stop at logout.
 
-After the app detects full operation, it waits 60 seconds before starting any periodic backup, including one already due. Stopped sites, database-only operation and test sites are excluded. During capture, even a manual backup can briefly interrupt web access and cause HTTP 503. Choose a quiet time for backups.
+After the app detects full operation, it waits 60 seconds before starting any periodic backup, including one already due. Stopped sites, database-only operation and test sites are excluded. Choose a quiet time for backups.
 
 After sleep or a restart, a time-of-day schedule catches up at most once, for the latest missed time. It skips times before activation, while disabled, before the app first saw the site in this mode or before a restore. A successful backup that began capturing data at or after the scheduled time counts, including a manual or quit backup. Publication must also succeed when configured. If the Mac’s clock moves back, the app warns you and ignores future backup timestamps when checking for an equivalent save. When a scheduled backup starts after the clock is corrected, the app discards attempts recorded for a date still in the future, allowing up to four fresh attempts when that date arrives.
 
-Each scheduled time allows four attempts, including the first. A failed preflight check counts as an attempt. If another operation holds the lock, the app waits without using an attempt. After a failure, the app waits five minutes before retrying. The count and retry time survive a restart. A new scheduled time takes priority immediately.
+For time-of-day backups, each scheduled time allows four attempts, including the first. A failed preflight check counts as an attempt. If another operation holds the lock, the app waits without using an attempt. After a failure, the app waits five minutes before retrying. The count and retry time survive a restart. A new scheduled time takes priority immediately.
+
+Interval backups also retry up to three times at five-minute intervals, then return to the configured interval. While a retry is pending, site details show the retry number and next time.
 
 For weekday backups at 02:00, choose **Time of day**, enter `02:00`, choose **Selected days**, check Monday through Friday and click **Apply Schedule**.
 
@@ -43,6 +65,12 @@ To return to a 24-hour interval, run `localredmine backup schedule set --interva
 
 ### Check backup results
 
+**Check the local save, service recovery and publication separately.** Once capture succeeds, saving and publication continue even if the app cannot confirm that Redmine has resumed. A successful backup can leave the site unavailable. A failed publication can still leave a valid local save.
+
+On failure, read **Cause**, **Service recovery** and **Next step**. If recovery also failed, check the service logs and site status first. Start Redmine if stopped, then address the backup problem. Use **Show Details** for the operation ID, step times and any error or cleanup information. Click **Open Log** and look for the same ID.
+
+![Periodic backup with insufficient space and failed recovery. The next step lists service checks before freeing disk space.](../screenshots/backup-failure-en.png)
+
 In **Save and restore**, check the last attempt, last successful local save and last successful publication separately. Reusing a verified generation counts as a local save. Publication confirms that the shared folder contains a verified copy. Cloud sync to another Mac may still be in progress. A failed step leaves its previous success time intact. Earlier versions have no attempt time.
 
 The app shows the date, weekday and time of the next backup or explains why the site is excluded or waiting. A warning in the site list flags a failed or interrupted periodic backup, even after a restart. Select the site and check the failed step in **Save and restore**. If generations are unpublished, check shared folder access and free space, then click **Publish** or run `localredmine redmine publish --site <id>` on the original Mac. Publishing alone leaves the backup interval unchanged.
@@ -50,6 +78,8 @@ The app shows the date, weekday and time of the next backup or explains why the 
 Expand **Recent runs on this Mac** for the trigger, start time, duration, result, short generation ID, source Mac, compressed size and whether the generation was new or reused. A missing source name appears as Unknown. Each site keeps up to 50 entries (128 KiB) locally. Removing old entries leaves saved generations, last success times and scheduling state intact. The app preserves a damaged history file before starting a new one.
 
 ![Save and restore showing the last attempt, save and publication times, an unpublished generation and expanded recent runs](../screenshots/backup-en.png)
+
+If you see **The previous backup was interrupted**, follow the [recovery checks](troubleshooting.md#if-the-app-seems-unresponsive-during-backup). See [what the site records](architecture.md) in `logs/operations.log`.
 
 ## Keep generations and open the destination
 

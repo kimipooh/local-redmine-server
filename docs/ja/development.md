@@ -20,11 +20,12 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s Tests/ReleaseScriptsTe
 
 Swift のサービス試験はローカルソケットを使うため、短い一時パスを選びます。Python 試験は Release 実行ファイルを検査するため、Release ビルドと同じルートで実行します。`LOCALREDMINE_SCREENSHOTS_DIR` に書き込み可能な出力先を指定すると、Swift の描画試験で英日 GUI とヘルプを描画し、ヘルプはダーク外観も確認します。
 
-英日のバックアップ画面だけを再生成するには、次を実行します。合成データで時刻指定、未発行を含む履歴、合格した検査結果、ダッシュボードと模擬版 7.0.999 の試行結果を描画します。画像を確認してから、対象の PNG だけを `docs/screenshots/` にコピーします。
+英日の画面写真を再生成するには、次を実行します。最初の撮影試験は合成データで時刻指定、未発行を含む履歴、整合性確認の結果、ダッシュボード、模擬版 7.0.999 の試行結果を描画します。次の試験は保存中、保存失敗、終了時保存、Hyper-V 取り込みの進捗などを描画します。画像を確認し、ガイド用の PNG だけを `docs/screenshots/` にコピーします。
 
 ```sh
 export LOCALREDMINE_SCREENSHOTS_DIR="$(mktemp -d /tmp/lrs-shots.XXXXXXXX)"
 scripts/swiftpm.sh test --no-parallel --filter DashboardScreenshotsTests.testRenderBackupScreenshots
+scripts/swiftpm.sh test --no-parallel --filter DashboardScreenshotsTests.testRenderOperationScreenshots
 ```
 
 GUI の統合試験では、試験用アプリ、空のデータ保存フォルダ、パスの短いローカル環境フォルダを用意します。`open -n --env LOCALREDMINE_HOME=<環境> --env LOCALREDMINE_PREFERENCES_FILE=<設定> <アプリ>` で起動し、空いているポートを使います。Redmine の統合試験は [CLI とフォルダ](setup.md#cli) と `scripts/verify-redmine.sh` を参照してください。公式の Redmine アーカイブと gem を使い、対応する操作では `--archive` と `--gem-cache` で互換性のある手元の入力も指定できます。

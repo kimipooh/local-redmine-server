@@ -20,11 +20,12 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s Tests/ReleaseScriptsTe
 
 Swift service tests use local sockets and need a short temporary path. The Python suite inspects release binaries and must use the release build’s root. With a writable output directory in `LOCALREDMINE_SCREENSHOTS_DIR`, the Swift screenshot tests render both GUI languages and help, including the dark appearance of help.
 
-To regenerate the English and Japanese backup screenshots, run the following test. It renders the schedule, run history with an unpublished generation, a passing integrity report, the dashboard and a mock 7.0.999 trial result using synthetic data. Review the images and copy only the intended PNGs into `docs/screenshots/`.
+Run these tests to regenerate English and Japanese screenshots with synthetic data. The first renders the schedule, run history with an unpublished generation, integrity report, dashboard and mock 7.0.999 trial result. The second includes a backup in progress, a failed backup, a quit backup and a Hyper-V import in progress. Review the images and copy only the guide PNGs into `docs/screenshots/`.
 
 ```sh
 export LOCALREDMINE_SCREENSHOTS_DIR="$(mktemp -d /tmp/lrs-shots.XXXXXXXX)"
 scripts/swiftpm.sh test --no-parallel --filter DashboardScreenshotsTests.testRenderBackupScreenshots
+scripts/swiftpm.sh test --no-parallel --filter DashboardScreenshotsTests.testRenderOperationScreenshots
 ```
 
 For GUI integration tests, use a disposable app, an empty Data Folder, and a short path for the Local Environment Folder. Launch with `open -n --env LOCALREDMINE_HOME=<runtime> --env LOCALREDMINE_PREFERENCES_FILE=<preferences> <app>`. Use unused ports. See [CLI and folders](setup.md#cli) and `scripts/verify-redmine.sh` for Redmine integration tests. Use the official Redmine archive and gems, or pass `--archive` and `--gem-cache` with compatible local inputs where supported.

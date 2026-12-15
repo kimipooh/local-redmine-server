@@ -9,10 +9,20 @@ Start with the failed step and the site’s current status. **Service logs** sho
 - **Missing software**. Run **Check Required Software…**. If a package or module is missing, install the required Homebrew formula and check again. Confirm Ruby and Bundler versions.
 - **Port in use**. Another process may already be listening. Compare the reported port with other running sites. Stop the conflicting service if you control it, or choose a free manual LAN port and restart if the conflict is on the LAN.
 - **Redmine or MariaDB fails to start**. Find the first failing service in the logs. If MariaDB fails, check the 11.8 installation and disk space. If Puma fails after a Ruby change, check compatibility with the installed Redmine and gems. Starting alone does not reinstall gems.
-- **HTTP 503 just after startup**. In testing, an overdue periodic backup started just after startup and briefly interrupted web access. The app now waits one minute after it detects a fully running site before starting a periodic backup. During capture, even for a manual backup, Puma pauses and Apache may return HTTP 503. Check that the backup has finished in **Save and restore**, then reload the page. If no backup is running or the error persists, check Puma and Apache in **Service logs**.
+- **Sign-in fails or Apache returns HTTP 503**. Periodic backups wait one minute after the app detects a fully running site. If a manual, periodic or quit backup shows **Paused for backup**, wait for Redmine to resume, then reload the page. If no backup is running or the error persists after resumption, check Puma and Apache in **Service logs**.
 - **Out of space**. A compressed backup can expand considerably. Check free space on both the local and backup volumes. Free space outside the site and recovery folders before retrying.
 
 ## Backup and restore
+
+### If the app seems unresponsive during backup
+
+- **Waiting to quit**. Check each site’s current step, measured progress and elapsed time. A large backup can take more than a minute. Wait or click **Cancel Backup** and allow time for recovery and cleanup. Do not force quit during a backup.
+- **Backup failed**. Read **Cause**, **Service recovery** and **Next step**. If recovery failed, check service logs and site status first, even if the backup succeeded. Start the site if stopped. For a size or entry limit, compare the measurement with the limit and review what you are saving. For insufficient space, check free space on the Mac and destination.
+- **The previous backup was interrupted**. The last save did not finish. After an unexpected exit, the app confirms that no save still holds the lock before marking an unfinished run as interrupted. Earlier good generations remain available. Check service status, start the site if needed and use **Back Up Now** to save again.
+
+In **Show Details**, find the operation ID and time. Click **Open Log** to open the site’s `logs/operations.log`. Follow the same ID through the steps and any interruption, timeout, recovery or cleanup events. Check the onscreen details for the original error, which the log omits.
+
+### Schedule, generation and restore problems
 
 - **Missed backup**. In **Settings → Periodic Backups**, check that backups are enabled and confirm the schedule. A 24-hour interval counts from the last success. Check the next backup or reason for waiting in **Save and restore**. With the GUI and a regular site running, a time-of-day schedule catches up at most once, for the latest missed time.
 - **Saved but unpublished**. Check the failed step in **Recent runs on this Mac**, then check shared folder permissions and free space. On the original Mac, click **Publish** or run `localredmine redmine publish --site <id>`. After publication, wait for sync to finish before using the backup on another Mac.

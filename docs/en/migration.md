@@ -29,6 +29,22 @@ For 1.0.0, import was verified on a real system with a synthetic export of Redmi
 
 The check accepts compatible MariaDB 11.x dumps, GNU tar, and Redmine 7.0.x data with core migrations matching 7.0.4 and no plugin migrations. Hyper-V exports with values requiring a database cipher key are unsupported. The importer validates and removes the expected matching `CREATE DATABASE` and `USE` source-schema header. See [SQL accepted for import and restore](backup.md#sql-accepted-for-import-and-restore).
 
+### Hyper-V import progress
+
+**Check** inspects the source folder. Reading the files can take time in a cloud folder. Review the report and click **Import**. The app follows these steps and may skip completed steps on retry.
+
+- Inspecting the source folder → Copying and checking the files → Unpacking and checking the SQL dump → Unpacking attachments
+- Preparing Redmine → Loading the SQL dump → Verifying imported data
+- Disabling external integrations → Checking outbound settings and starting Puma for a test → Registering the site and cleaning up
+
+The overall bar counts finished steps. Within a step, the app measures copying, unpacking and SQL inspection in bytes and attachment reference checks in items. Loading SQL and other tasks with no known total show no percentage. Check the current step and elapsed time. **Close** is disabled during import. Use **Cancel import** to stop.
+
+![Step 3 of a Hyper-V import showing bytes processed and elapsed time while unpacking and checking SQL](../screenshots/hyperv-progress-en.png)
+
+**On completion**, check the source folder, verification of migrations, row counts and attachments, outbound settings and startup checks, and the site status. Close the window, select the new site and start it.
+
+**On failure**, review the failed step, cause, destination site status and **Next step**. Open **Show Details** for the error and times. Note the record location if shown. If a retry record remains, correct the problem and retry. If no record remains, check the source folder again.
+
 ## After import
 
 Hyper-V import checks the local login page. A saved-generation import shows [restore progress](backup.md#read-the-progress-display) and skips the HTTP check. Both register a stopped site with its own ports, DB credentials and Rails secret. LAN access and automatic startup are off. Choose **Start**, then **Open Site** and sign in with a migrated account. Review email, webhooks and repository auto-fetch before enabling them.

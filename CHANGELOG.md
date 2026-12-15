@@ -8,7 +8,10 @@ English · [日本語](CHANGELOG.ja.md)
 - While the GUI app and a regular site are running, time-of-day backups catch up only the latest missed time. Failed backups, including preflight failures, retry up to three times at five-minute intervals. The retry count and deadline survive a restart. A newer scheduled time takes priority.
 - **Save and restore** shows recent runs on this Mac, the last attempt, the last successful local save and publication, unpublished generations and the date, weekday and time of the next backup or the reason for waiting. The site list flags failed or interrupted periodic backups.
 - Check one generation at a specific location with **Check Integrity** in **Save and restore** or `redmine verify-generation` in the CLI. You can check copies missing from the restore list without changing the site. If temporary files cannot be removed, the check fails and the CLI exits with code 1.
-- To reduce HTTP 503 errors at startup, both periodic schedules now wait 60 seconds after the app detects a fully running site. Capturing data can still briefly interrupt web access, including during a manual backup.
+- Both periodic schedules wait 60 seconds after the app detects a fully running site. Web access, including sign-in, now pauses only for the database dump and attachment capture. Compression, verification and publication normally follow resumption. Capture can take longer if the volume cannot clone attachments.
+- Manual, periodic and quit backups, publication, integrity checks and Hyper-V imports show steps, elapsed time, measured progress where available and results. **Cancel Backup** is available while quitting, including while waiting for a periodic backup.
+- Check local save, service recovery and shared folder publication separately. Failure messages and recent runs give cause-specific instructions, with recovery first if it also failed. Match the operation ID in **Show Details** to the site’s `logs/operations.log`.
+- After an unexpected exit, the app marks unfinished backups as interrupted once it confirms that no save holds the lock. Earlier good generations remain available.
 - Site ID suggestions for saved generations and Hyper-V folders now load in the background. Changing the selection discards earlier suggestions and errors, and typing an ID preserves it.
 
 ## 1.1.0 - 2026-12-13

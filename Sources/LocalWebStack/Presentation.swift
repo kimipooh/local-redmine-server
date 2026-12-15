@@ -332,8 +332,30 @@ enum RedmineRunPresentation {
             ?? appText("redmine.none-yet")
     }
 
-    static func guidance(_ stage: RedmineRun.Stage) -> String {
-        appText("redmine.run.stage." + stage.rawValue)
+    static func guidance(_ stage: RedmineRun.Stage?, cause: RedmineBackupCause? = nil,
+                         recoveryFailed: Bool = false) -> String {
+        let action: String
+        if let cause, cause != .unknown {
+            action = appText("progress.next." + cause.rawValue)
+        } else if let stage {
+            action = appText("redmine.run.stage." + stage.rawValue)
+        } else {
+            action = appText("progress.retrySave")
+        }
+        return recoveryFailed ? appText("progress.restart") + "\n" + action : action
+    }
+
+    static func guidance(_ failure: RedmineRunHistory.PeriodicFailure) -> String {
+        guidance(failure.stage, cause: failure.cause, recoveryFailed: failure.recoveryFailed)
+    }
+
+    static func guidance(for run: RedmineRun) -> String? {
+        let failed = run.result != .success && run.result != .skippedEquivalent
+        guard failed || run.cleanupCause != nil else {
+            return run.recovery == .failed ? appText("progress.restart") : nil
+        }
+        return guidance(run.failureStage, cause: failed ? run.causeCode : run.cleanupCause,
+                        recoveryFailed: run.recovery == .failed)
     }
 
     static func heading(_ run: RedmineRun) -> String {
@@ -599,10 +621,9 @@ struct RestoreProgress {
     }
 
     var nextAction: String {
-        let save = run?.failureStage.map(RedmineRunPresentation.guidance) ?? appText("progress.retrySave")
-        guard run?.recovery == .failed else { return save }
-        let restart = appText("progress.restart")
-        return failure == nil && run?.cleanupCause == nil ? restart : restart + "\n" + save
+        if failure == nil, run?.recovery == .failed, run?.cleanupCause == nil { return appText("progress.restart") }
+        let code = failure == nil ? run?.cleanupCause : failureCode ?? run?.causeCode
+        return RedmineRunPresentation.guidance(run?.failureStage, cause: code, recoveryFailed: run?.recovery == .failed)
     }
 
     // The trace can have ended before the worker returns its redacted diagnostic.

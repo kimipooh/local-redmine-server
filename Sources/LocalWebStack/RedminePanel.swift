@@ -181,7 +181,7 @@ struct RedminePanel: View {
                           run.causeCode != .cancelled {
                     Label(appText("progress.interrupted"), systemImage: "exclamationmark.triangle.fill")
                         .font(.headline).foregroundStyle(.orange)
-                    Text(appText("progress.retrySave"))
+                    Text(RedmineRunPresentation.guidance(nil, cause: run.causeCode, recoveryFailed: run.recovery == .failed))
                 }
                 if model.stack.redmineOnly && model.saveProgress(site) == nil {
                     RedmineStateLine(site: site, model: model)
@@ -690,10 +690,10 @@ struct RedminePanel: View {
         if activity.pendingCount > 0 {
             Text(appText("redmine.run.pending", site.id)).font(.callout).textSelection(.enabled)
         }
-        if let stage = history?.periodicFailure ?? model.periodicFailure(site) {
+        if let failure = history?.periodicFailureInfo ?? model.periodicFailure(site) {
             Label(appText(history?.periodicExhausted == true ? "redmine.run.exhausted" : "redmine.run.warning"),
                   systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            Text(RedmineRunPresentation.guidance(stage)).font(.callout)
+            Text(RedmineRunPresentation.guidance(failure)).font(.callout)
         }
         if let history {
             DisclosureGroup(appText("redmine.run.history")) {
@@ -703,12 +703,12 @@ struct RedminePanel: View {
                         Text(RedmineRunPresentation.heading(run)).bold()
                         let mac = run.generationID.flatMap { status.backupSourceMacs?[$0] }
                         Text(RedmineRunPresentation.detail(run, mac: mac)).foregroundStyle(.secondary)
-                        if let code = run.causeCode, code == .size || code == .count {
+                        if let code = run.causeCode, code != .unknown {
                             Text(RedmineRunPresentation.cause(code, measurement: run.measurement))
                         } else if let cause = run.cause, cause != .other {
                             Text(appText("redmine.run.cause." + cause.rawValue))
                         }
-                        if let stage = run.failureStage { Text(RedmineRunPresentation.guidance(stage)) }
+                        if let action = RedmineRunPresentation.guidance(for: run) { Text(action) }
                     }
                     .font(.callout).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)

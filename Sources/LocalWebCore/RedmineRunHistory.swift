@@ -124,6 +124,19 @@ package struct RedmineRunHistory: Codable, Sendable {
     package var periodicExhausted = false
     package var runs: [RedmineRun] = []
 
+    package struct PeriodicFailure: Equatable, Sendable {
+        package let stage: RedmineRun.Stage
+        package let cause: RedmineBackupCause?
+        package let recoveryFailed: Bool
+    }
+
+    package var periodicFailureInfo: PeriodicFailure? {
+        guard let stage = periodicFailure else { return nil }
+        // Skipped runs do not replace the warning. Its original run may have aged out.
+        let run = runs.first { $0.trigger == .periodic && $0.result != .skippedEquivalent }
+        return PeriodicFailure(stage: stage, cause: run?.causeCode, recoveryFailed: run?.recovery == .failed)
+    }
+
     package var previousSaveInterrupted: Bool {
         guard let latest = runs.first(where: { $0.result != .skippedEquivalent && $0.trigger != .publish }) else { return false }
         return latest.inProgress != true && latest.result == .interrupted
@@ -347,14 +360,14 @@ final class RedmineRunRecorder {
 
 extension LocalStack {
     // Include stopped sites and keep this independent of the schedule's readability.
-    package func redminePeriodicFailures(_ sites: [String]) -> [UUID: RedmineRun.Stage]? {
+    package func redminePeriodicFailures(_ sites: [String]) -> [UUID: RedmineRunHistory.PeriodicFailure]? {
         guard !sites.isEmpty, !entryIsMissing(layout.settings) else { return [:] }
         return try? locked(deadline: .now) {
-            var failures: [UUID: RedmineRun.Stage] = [:]
+            var failures: [UUID: RedmineRunHistory.PeriodicFailure] = [:]
             for id in sites {
                 guard let context = try? redmineShutdownContext(id),
                       let history = try? RedmineRunHistory.read(context) else { continue }
-                failures[context.creationId] = history.periodicFailure
+                failures[context.creationId] = history.periodicFailureInfo
             }
             return failures
         }

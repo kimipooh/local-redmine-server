@@ -66,6 +66,8 @@ To try an upgrade across series, such as 7.0 to 7.1 or 8.0, make a copy of the s
 
 Closing the window or quitting the GUI triggers a separate backup of running regular sites and stops periodic backups. The supervisor can keep serving the site. For [periodic backups](backup.md#schedule-periodic-backups), keep both the GUI and the regular site running.
 
+A quit backup can take more than a minute. Watch [progress for each site](backup.md#while-waiting-to-quit) or choose **Cancel Backup**. Do not force quit during a backup.
+
 While stopped, a site can register a LaunchAgent for your login session. It can keep running after quitting the GUI and stops at logout. For operation after logout, export a LaunchDaemon plist and follow the administrator commands shown by the app.
 
 ### Logs and troubleshooting

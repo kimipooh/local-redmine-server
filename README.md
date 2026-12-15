@@ -31,6 +31,11 @@ Use **Save and restore → Back Up Now** to save a point in time called a genera
 - In **Settings → Periodic Backups**, [choose a local time](docs/en/backup.md#schedule-periodic-backups) every day or on selected days, or keep an interval from the last success. Periodic backups require the GUI to stay open and wait one minute after the app detects a fully running regular site. Quitting separately backs up running regular sites.
 - In **Save and restore**, [review recent runs on this Mac](docs/en/backup.md#check-backup-results), compare local saves with publication to the shared folder and check the next backup.
 - Use [Check Integrity](docs/en/backup.md#check-a-copy-before-restoring) to check one generation at a specific location. [Restoring a generation](docs/en/backup.md#restore-on-the-same-mac) automatically selects an available copy by generation ID and replaces local site data.
+- Follow [backup, publication and integrity check progress](docs/en/backup.md#backup-progress-and-web-access) or track a [Hyper-V import](docs/en/migration.md#hyper-v-import-progress) from inspection through registration.
+
+Web access, including sign-in, pauses during the database dump and attachment capture. Compression, verification and publication normally follow after Redmine resumes. The pause can last longer if the volume cannot clone attachments.
+
+A quit backup can take more than a minute. Wait or choose **Cancel Backup**. Do not force quit. [After a failure or interruption](docs/en/troubleshooting.md#if-the-app-seems-unresponsive-during-backup), check service recovery as well as the save and publication results. Follow **Next step** and use **Open Log** to inspect the site’s `logs/operations.log`.
 
 To [move to another Mac](docs/en/another-mac.md), stop the source site and end database administration. Once Apache and Puma have stopped, choose **Save to the Shared Folder**. Wait for the whole Data Folder to finish copying or syncing before restoring. After handoff, use the site only on the destination Mac. Never sync the Local Environment Folder containing the live database.
 

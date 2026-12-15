@@ -28,6 +28,8 @@ When you open an issue, your browser asks this Mac for a page. When you click **
 
 The Local Environment Folder holds the schedule in `config/redmine-backup-schedule.json`. Under `redmine/<site ID>/state/`, each site keeps its run history in `backup-runs.json` and tracks processed dates and retries for time-of-day backups in `backup-calendar.json`. These files stay on this Mac and are excluded from saved generations.
 
+Each site keeps a local backup and publication log in `logs/operations.log`. Each entry identifies the operation, site and generation when known. It records the time, trigger, step, elapsed time, pause, recovery and cleanup results, and cause codes. If a size or count limit is exceeded, it also records the measurement and limit. It excludes command output, raw error messages, SQL, attachment names, issue text, cookies, passwords, tokens and absolute paths.
+
 A generation contains a database dump (an export of the records), attachments, selected settings (`sudo_mode` and `common_mark_enable_hardbreaks`) and metadata such as the Redmine version, checksums and record counts. Protect it like the site itself. Anyone with the files may be able to read all issues and attachments.
 
 The generation excludes the Redmine program, added plugin code, gems, live database directory, logs and service secret files. Restore builds a new MariaDB data directory and generates new service secrets. It prepares the recorded Redmine release and its gems, reusing local copies when possible. Keep any original database cipher key separately.
