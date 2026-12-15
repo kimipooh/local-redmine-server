@@ -62,6 +62,13 @@ enum RedmineBackupProbe {
 }
 #endif
 
+// Constructed only inside withRedmineSaveLock, after the run directory
+// has been revalidated under the root lock.
+struct RedmineSaveLease {
+    let run: FolderIdentity
+    fileprivate init(_ run: FolderIdentity) { self.run = run }
+}
+
 extension LocalStack {
     func redmineLocalOrRegisteredContext(_ id: String) throws -> (context: RedmineContext, registered: Bool) {
         let settings = try readLocalSettings()
@@ -129,7 +136,7 @@ extension LocalStack {
     // the stack lock waits for this lease, including quit and explicit publication.
     private func withRedmineSaveLock<T>(_ id: String, deadline: ContinuousClock.Instant? = nil,
                                         cancellation: RedmineSaveCancellation?, trace: RestoreTrace?,
-                                        body: () throws -> T) throws -> T {
+                                        body: (RedmineSaveLease) throws -> T) throws -> T {
         try validateProductHome()
         guard matches(id, #"^[a-z][a-z0-9_-]{0,31}\z"#) else {
             throw LocalWebError(StoredMessage("redmine.invalid-site-id"))
@@ -150,7 +157,7 @@ extension LocalStack {
             try locked(deadline: deadline, cancellation: cancellation, waiting: { waiting(.waitRoot) }) {
                 if waited { trace?.update(nil) }
                 guard try FolderIdentity(run) == identity else { throw CreationMismatch() }
-                return try body()
+                return try body(RedmineSaveLease(identity))
             }
         }
     }
@@ -182,12 +189,12 @@ extension LocalStack {
         let deadline: ContinuousClock.Instant? = scheduled == nil ? nil : .now
         let waiting = clock.elapsed()
         return try RestoreTrace.saving(reporter) { trace in
-            try withRedmineSaveLock(id, deadline: deadline, cancellation: cancellation, trace: trace) {
-                try saveLocked(trace)
+            try withRedmineSaveLock(id, deadline: deadline, cancellation: cancellation, trace: trace) { lease in
+                try saveLocked(trace, lease: lease)
             }
         }
 
-        func saveLocked(_ trace: RestoreTrace?) throws -> RedmineSaveResult {
+        func saveLocked(_ trace: RestoreTrace?, lease: RedmineSaveLease) throws -> RedmineSaveResult {
             let termination = RedmineTermination(cancellation: cancellation)
             let waited = max(0, clock.elapsed() - waiting)
             // Validate calendar tickets against the same local identity as the monitor.
@@ -207,6 +214,23 @@ extension LocalStack {
             let kind: RedmineBackupKind = scheduled != nil ? .periodic : quitting ? .quit : expectedCreationID != nil ? .handoff : .manual
             let run = RedmineRunRecorder(context, trigger: .init(kind), clock: clock,
                                          ticket: scheduled?.ticket, retry: retry)
+            if let expectedCreationID, expectedCreationID != context.creationId { throw CreationMismatch() }
+            if scheduled == nil || scheduled?.creationID == context.creationId {
+                try termination.checkSave()
+                try context.requireRedmineRegistered()
+                try requireNoRedmineRestore(context)
+                if quitting {
+                    // Quit handles stale records in the release pass, after saving
+                    // all running sites. A waiting agent has not started children.
+                    let parents = try supervisorProcesses(context)
+                    if parents.allSatisfy({ $0 == context.waitingAgent }),
+                       RedmineService.allCases.allSatisfy({ redmineChildIsStopped($0, context: context) }) {
+                        throw RedmineAutomaticSaveSkipped()
+                    }
+                } else {
+                    try recoverStoppedRedmineForMaintenance(context, lease: lease)
+                }
+            }
             var attempt: RedmineCalendarState?
             if let scheduled {
                 let schedule = try redmineBackupSchedule()
@@ -328,7 +352,7 @@ extension LocalStack {
                     captureStarted = clock.now()
                     let (manifest, attachmentFiles) = try captureRedmineSave(config, generation: generation, contents: contents,
                                                                            work: work, scope: scope, requireRunning: automatic,
-                                                                           periodic: periodic, run: run, termination: termination)
+                                                                           periodic: periodic, run: run, termination: termination, lease: lease)
                     try termination.checkSave()
                     if let previous, previous.digest == manifest.contentDigest {
                         record = previous.record
@@ -446,7 +470,7 @@ extension LocalStack {
     private func captureRedmineSave(_ config: RedmineConfiguration, generation: RedmineGeneration, contents: URL,
                                     work: URL, scope: RedmineScope?, requireRunning: Bool,
                                     periodic: (fullGeneration: UUID, intervalRun: RedmineRunRecorder?)?,
-                                    run: RedmineRunRecorder, termination: RedmineTermination) throws
+                                    run: RedmineRunRecorder, termination: RedmineTermination, lease: RedmineSaveLease) throws
         -> (RedmineBackupManifest, Set<String>) {
         #if DEBUG
         if let redmineSaveCapture {
@@ -455,7 +479,7 @@ extension LocalStack {
         }
         #endif
         let snapshot: RedmineCapture = try withRedmineBackupWindow(config, termination: termination, requireRunning: requireRunning,
-                                                    scope: scope, periodic: periodic, run: run) {
+                                                    scope: scope, periodic: periodic, run: run, lease: lease) {
             #if DEBUG
             if let capture = RedmineBackupProbe.capture { return try capture(config, contents, work, termination) }
             #endif
@@ -520,7 +544,7 @@ extension LocalStack {
     public func publishRedmine(id: String, generation: UUID? = nil,
                                cancellation: RedmineSaveCancellation? = nil, reporter: RedmineRestoreReporter? = nil) throws -> [RedmineSaveResult] {
         return try RestoreTrace.saving(reporter, publishing: true) { trace in
-            try withRedmineSaveLock(id, cancellation: cancellation, trace: trace) { try publishLocked(trace) }
+            try withRedmineSaveLock(id, cancellation: cancellation, trace: trace) { _ in try publishLocked(trace) }
         }
 
         func publishLocked(_ trace: RestoreTrace?) throws -> [RedmineSaveResult] {
@@ -583,7 +607,7 @@ extension LocalStack {
 
     func withRedmineBackupWindow<T>(_ config: RedmineConfiguration, termination: RedmineTermination, requireRunning: Bool = false,
                                     scope: RedmineScope? = nil, periodic: (fullGeneration: UUID, intervalRun: RedmineRunRecorder?)? = nil,
-                                    run: RedmineRunRecorder? = nil, body: () throws -> T) throws -> T {
+                                    run: RedmineRunRecorder? = nil, lease: RedmineSaveLease? = nil, body: () throws -> T) throws -> T {
         let context = config.context
         // DB-only supervisors have no Puma to pause. Their verified MariaDB
         // instance is locked and dumped in place, then released by quit.
@@ -681,7 +705,7 @@ extension LocalStack {
         guard !requireRunning else { throw LocalWebError(StoredMessage("redmine.backup-maintenance-unavailable")) }
         return try withLocalLock(at: context.supervisorLock, wait: false) {
             try context.prepareRuntime()
-            try cleanRedmineChildren(context)
+            try cleanRedmineChildren(context, lease: lease)
             // The service record is written before MariaDB is released by the spawn
             // gate. Leave an intent that status or the next service operation can recover.
             try writeRedminePrivate(Data(), to: context.temporaryBackupDB)
@@ -689,7 +713,7 @@ extension LocalStack {
                 try startRedmineDB(config, termination: termination)
                 return try body()
             }
-            do { try cleanRedmineChildren(context) }
+            do { try cleanRedmineChildren(context, lease: lease) }
             catch {
                 run?.cleanupFailed(error)
                 if case .failure(let primary) = result, run != nil { throw primary }

@@ -394,14 +394,21 @@ extension LocalStack {
         let termination = RedmineTermination()
         let trace = RestoreTrace(reporter)
         return try trace.run(self) {
-            try requireRedmineMaintenanceAccess(id)
             let (initial, registered) = try redmineLocalOrRegisteredContext(id)
             var context = initial
             try context.requireRegularRedmineSite()
             if !registered, (try? RedmineContext.readLocalJournal(context.files).testSite) == true {
                 throw LocalWebError(StoredMessage("redmine.trial.unavailable"))
             }
+            try requireNoBackupRestore(id)
             let unregistration = try context.unregistrationStatus()
+            if !entryIsMissing(context.restoreJournal) {
+                context = try recoverRedmineRestoreLocked(context, executable: executable, trace: trace)
+            }
+            if !entryIsMissing(context.journalFile), try RedmineContext.readLocalJournal(context.files).stage == .complete {
+                try recoverStoppedRedmineForMaintenance(context)
+            }
+            try requireRedmineMaintenanceAccess(id)
             if !registered {
                 // Offline restoration only replaces data in an already installed,
                 // stopped workspace. It cannot register or start a site.
@@ -409,7 +416,6 @@ extension LocalStack {
                       try confirmedRedmineMaintenanceScope(context) == nil else { throw CreationMismatch() }
             }
             if let unregistration, unregistration.stage != .unregistered { try context.requireRedmineRegistered() }
-            context = try recoverRedmineRestoreLocked(context, executable: executable, trace: trace)
             if try context.unregistrationStatus()?.stage == .unregistered {
                 try context.requireRedmineRestoreWorkspace()
                 guard try !RedmineLaunchd.live.daemonPresent(context), entryIsMissing(context.agentFile),
@@ -722,7 +728,6 @@ extension LocalStack {
 
     public func recoverRedmineRestore(id: String, executable: URL) throws {
         try locked {
-            try requireRedmineMaintenanceAccess(id)
             let (context, _) = try redmineLocalOrRegisteredContext(id)
             try recoverRedmineRestoreLocked(context, executable: executable)
         }
@@ -738,7 +743,6 @@ extension LocalStack {
         let resuming = trace?.step == .prepare
         trace?.outcome = .recoveryNeeded
         if !committed { trace?.update(.recover) }
-        try requireRedmineMaintenanceAccess(context.site.id)
         var tx = try readRedmineRestore(context)
         let registered = tx.registered ?? !entryIsMissing(context.settings.sites)
         if tx.phase == .publishing || (tx.incoming != nil && registered) {
@@ -746,6 +750,10 @@ extension LocalStack {
             try tx.verify(refreshed)
             context = refreshed
         }
+        try verifyRedmineRestoreWork(tx)
+        let local = try redmineRestoreShutdownContext(context, original: tx.original, incoming: tx.incoming ?? tx.previousRegistration)
+        try recoverStoppedRedmineForMaintenance(local)
+        try requireRedmineMaintenanceAccess(context.site.id)
         if tx.phase == .publishing {
             trace?.update(.finishPlacement)
             let placed = try finishFirstRedmineRestore(tx, context: context)
@@ -782,7 +790,7 @@ extension LocalStack {
             if !entryIsMissing(candidate.files.run) {
                 try requireRedminePrivate(candidate.files.root, mode: 0o700, type: S_IFDIR)
                 try candidate.prepareRuntime()
-                try cleanRedmineWorkspace(candidate)
+                try cleanRedmineWorkspace(candidate, restoring: tx.incoming == nil ? tx.original : nil)
                 try candidate.removeShortSocketDirectory()
             }
             if reversing {
@@ -814,6 +822,17 @@ extension LocalStack {
         try removeIfPresent(context.restoreJournal)
         trace?.outcome = resuming ? .unknown : (reversing ? .rolledBack : (previous ?? .unknown))
         return active
+    }
+
+    func verifyRedmineRestoreWork(_ tx: RedmineRestoreRecord) throws {
+        // Publishing uses the already placed, verified original workspace.
+        if tx.phase != .publishing {
+            let work = try redmineRestoreFolder(tx.id, createParent: false)
+            if tx.phase != .rolledBack || !entryIsMissing(work) {
+                try requireRedminePrivate(work, mode: 0o700, type: S_IFDIR)
+                guard try FolderIdentity(work) == tx.folder else { throw CreationMismatch() }
+            }
+        }
     }
 
     func redmineRestoreFolder(_ id: UUID, createParent: Bool) throws -> URL {
@@ -868,7 +887,7 @@ extension LocalStack {
         // The original may still be serving requests. Give the temporary DB
         // its own verifiable workspace and ports before releasing the spawn gate.
         let reserved = try reservedRedminePorts(except: "", settings: candidate.settings)
-        var staging = try RedmineJournal(candidate, ports: allocateRedminePorts(excluding: reserved), locale: journal.locale)
+        var staging = try RedmineJournal(candidate, ports: allocateRedminePorts(excluding: reserved), locale: journal.locale, restoring: journal)
         staging.token = journal.token
         staging.stage = .dataDirectory
         staging.dataIdentity = try FolderIdentity(candidate.files.data)
@@ -876,6 +895,12 @@ extension LocalStack {
         config = RedmineConfiguration(context: candidate, journal: staging)
         let result = Result {
             trace.update(.startDB)
+            #if DEBUG
+            if let fixture = RestoreTrace.installFixture {
+                try fixture(candidate)
+                return [String]()
+            }
+            #endif
             try startRedmineDB(config, termination: termination) {
                 try writeRedminePrivate(Data(), to: candidate.temporaryBackupDB)
             }
@@ -890,7 +915,7 @@ extension LocalStack {
             trace.begin(.stopServices)
             return warnings
         }
-        try cleanRedmineWorkspace(candidate)
+        try cleanRedmineWorkspace(candidate, restoring: journal)
         return try result.get()
     }
 }

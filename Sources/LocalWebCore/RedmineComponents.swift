@@ -129,6 +129,12 @@ func redmineComponents(_ context: RedmineContext, journal: RedmineJournal?,
     )
 }
 
+// The journal is needed only to identify a running database. Unknown and
+// starting children must never count as stopped during quit.
+func redmineChildIsStopped(_ service: RedmineService, context: RedmineContext) -> Bool {
+    observeRedmineChild(service, context: context, journal: nil).state == .stopped
+}
+
 private func observeRedmineChild(_ service: RedmineService, context: RedmineContext,
                                  journal: RedmineJournal?) -> RedmineChildObservation {
     let files = context.files

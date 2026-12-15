@@ -155,13 +155,20 @@ struct RedmineJournal: Codable, Equatable {
     var requiresDatabaseCipherKey: Bool?
     var testSite: Bool?
 
-    init(_ context: RedmineContext, ports: RedminePorts, locale: String) throws {
+    init(_ context: RedmineContext, ports: RedminePorts, locale: String, restoring original: RedmineJournal? = nil) throws {
         format = 1
         site = context.site.id
         creationId = context.creationId
         database = context.database
         sharedRoot = context.settings.sharedRoot
-        sharedIdentity = try FolderIdentity(sharedRoot)
+        if let original {
+            guard original.sharedRoot == sharedRoot, original.creationId == creationId, original.site == site,
+                  original.database == database, original.stage == .complete else { throw CreationMismatch() }
+            sharedIdentity = original.sharedIdentity
+            if !entryIsMissing(sharedRoot), try FolderIdentity(sharedRoot) != sharedIdentity { throw CreationMismatch() }
+        } else {
+            sharedIdentity = try FolderIdentity(sharedRoot)
+        }
         workspace = try FolderIdentity(context.files.root)
         guard let release = context.site.redmine?.distribution else { throw CreationMismatch() }
         version = release.version
@@ -173,10 +180,17 @@ struct RedmineJournal: Codable, Equatable {
         stage = .started
     }
 
-    func verify(_ context: RedmineContext, locale: String? = nil) throws {
+    func verify(_ context: RedmineContext, locale: String? = nil, restoring original: RedmineJournal? = nil) throws {
         try verifyLocalWorkspace(context)
-        guard sharedRoot == context.settings.sharedRoot, sharedIdentity == (try FolderIdentity(sharedRoot)),
-              locale == nil || locale == self.locale else { throw CreationMismatch() }
+        guard sharedRoot == context.settings.sharedRoot, locale == nil || locale == self.locale else { throw CreationMismatch() }
+        if let original {
+            guard original.sharedRoot == sharedRoot, original.sharedIdentity == sharedIdentity,
+                  original.creationId == creationId, original.site == site, original.database == database,
+                  original.token == token, original.stage == .complete, original.workspace != workspace else { throw CreationMismatch() }
+        }
+        if original == nil || !entryIsMissing(sharedRoot) {
+            guard try FolderIdentity(sharedRoot) == sharedIdentity else { throw CreationMismatch() }
+        }
         try savedLAN.validate(ports: ports)
         try validateRedminePorts(ports.all, excluding: [context.settings.sitePort, context.settings.healthPort])
         if let dataIdentity, dataIdentity != (try FolderIdentity(context.files.data)) { throw CreationMismatch() }

@@ -776,6 +776,12 @@ extension LocalStack {
                 guard let binary = executable ?? Bundle.main.executableURL else {
                     throw LocalWebError(StoredMessage("redmine.cli-executable-missing"))
                 }
+                #if DEBUG
+                if let launch = Self.startHeldDatabase {
+                    try launch(context, hold.intent)
+                    return hold.intent
+                }
+                #endif
                 try launchRedmineDatabase(context, executable: binary, generation: hold.intent)
             }
             let verified = try databaseAdminContext(target.id, expectedIdentity: .init(id: target.id, creationID: target.creationID))
@@ -809,10 +815,16 @@ extension LocalStack {
         }
     }
 
+    #if DEBUG
+    @TaskLocal static var quitLaunchd: (@Sendable (RedmineContext) -> RedmineLaunchd)?
+    @TaskLocal static var quitDatabaseRelease: (@Sendable (RedmineContext) throws -> Void)?
+    #endif
+
     func releaseRedmineDatabasesForQuit(release: ((RedmineContext) throws -> Void)? = nil) throws {
         let parent = layout.root.appending(path: "redmine")
         guard !entryIsMissing(parent) else { return }
         try requireRedminePrivate(parent, mode: 0o700, type: S_IFDIR)
+        let log = Logger(subsystem: "org.localredmineserver.app", category: "quit")
         var failures: [String] = []
         let folders = try fs.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil)
         for folder in folders.sorted(by: { $0.path < $1.path }) where !folder.lastPathComponent.hasPrefix(".") {
@@ -820,22 +832,82 @@ extension LocalStack {
             // Leave unverified entries and directories to the existing checks.
             var info = stat()
             if lstat(folder.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG { continue }
+            let files = Layout(root: folder)
+            let managed = !entryIsMissing(files.run.appending(path: "db-admin-hold.json")) ||
+                !entryIsMissing(files.run.appending(path: "scope-ack.json"))
             do {
-                let files = Layout(root: folder)
-                guard !entryIsMissing(files.run.appending(path: "db-admin-hold.json")) ||
-                        !entryIsMissing(files.run.appending(path: "scope-ack.json")) else { continue }
+                guard managed || (!entryIsMissing(files.run) && !entryIsMissing(files.state.appending(path: "install.json"))
+                    && (try? RedmineContext.readLocalJournal(files).stage) == .complete) else { continue }
                 guard let context = try redmineShutdownContext(folder.lastPathComponent) else { throw CreationMismatch() }
-                if entryIsMissing(context.holdFile) {
-                    guard let process = try supervisorProcesses(context).first,
-                          try context.acknowledgement(for: process)?.scope == .db else { continue }
+                do {
+                    if release == nil, entryIsMissing(context.restoreJournal), try context.unregistrationStatus() == nil {
+                        var launchd = RedmineLaunchd.live
+                        #if DEBUG
+                        if let fixture = Self.quitLaunchd { launchd = fixture(context) }
+                        #endif
+                        try recoverStoppedRedmineForMaintenance(context, launchd: launchd)
+                    }
+                    guard managed else { continue }
+                    if entryIsMissing(context.holdFile) {
+                        if entryIsMissing(context.scopeAck) { continue }
+                        guard let process = try supervisorProcesses(context).first,
+                              let ack = try context.acknowledgement(for: process) else {
+                            throw LocalWebError(StoredMessage("dbAdmin.identity"))
+                        }
+                        if ack.scope == .full { continue }
+                    } else if release == nil, (try? managedRedmineDatabaseStopped(context)) == true {
+                        // Recovery may have deferred to an active supervisor or transaction.
+                        continue
+                    }
+                } catch {
+                    guard !managed || (try? managedRedmineDatabaseStopped(context)) == true else { throw error }
+                    log.notice("Skipped stale Redmine records on quit after cleanup verification failed")
+                    continue
                 }
                 try (release ?? releaseRedmineDatabaseForQuit)(context)
-            } catch { failures.append(folder.lastPathComponent + " — " + error.localizedDescription) }
+            } catch {
+                if managed { failures.append(folder.lastPathComponent + " — " + error.localizedDescription) }
+                else { log.notice("Skipped an unverified unmanaged Redmine workspace on quit") }
+            }
         }
         if !failures.isEmpty { throw LocalWebError(failures.joined(separator: "\n")) }
     }
 
+    // This narrower check can excuse a refused cleanup only. It never grants
+    // permission to remove a record, unlink a socket or signal a process.
+    private func managedRedmineDatabaseStopped(_ context: RedmineContext) throws -> Bool {
+        let files = context.files
+        return try withDatabaseStartReservation(files.data) {
+            let hold = try context.scopeRecord(RedmineDatabaseHold.self, at: context.holdFile)
+            let ack = try context.scopeRecord(RedmineScopeAcknowledgement.self, at: context.scopeAck)
+            guard hold != nil || ack != nil, redmineChildIsStopped(.mariadb, context: context) else { return false }
+            if !entryIsMissing(files.record("mariadb")) {
+                guard let child = readRecord("mariadb", files)?.process,
+                      serviceProcessState(child) == .stopped else { return false }
+            }
+            if let hold {
+                guard hold.creationId == context.creationId, hold.data == (try FolderIdentity(files.data)) else { return false }
+                if let db = hold.database, serviceProcessState(db) != .stopped { return false }
+            }
+            if let ack {
+                guard ack.version == 1, ack.site == context.site.id, ack.creationId == context.creationId,
+                      serviceProcessState(ack.database) == .stopped else { return false }
+            }
+            if let hold, hold.database == nil {
+                // A start may have been interrupted before recording the PID.
+                try requireUnusedDatabaseFiles(files, socket: context.databaseSocket)
+            } else {
+                try Endpoint.unix(context.databaseSocket.path).checkUnused(removeStaleSocket: false)
+                try requireNoDatabaseLauncher(files, data: files.data, socket: context.databaseSocket)
+            }
+            return true
+        }
+    }
+
     private func releaseRedmineDatabaseForQuit(_ context: RedmineContext) throws {
+        #if DEBUG
+        if let fixture = Self.quitDatabaseRelease { return try fixture(context) }
+        #endif
         let current = try databaseAdminContext("redmine:" + context.site.id, expectedIdentity: nil)
         if current.permissions.scope == .full {
             guard current.permissions.canStart else { throw LocalWebError(current.permissions.startBlock ?? coreText("dbAdmin.identity")) }
@@ -904,7 +976,14 @@ extension LocalStack {
                         }
                     }
                     if try releaseFailedRedmineAgent(local) { return }
-                    if !registered {
+                    if registered {
+                        try local.requireRedmineRegistered()
+                        try requireNoRedmineRestore(local)
+                        _ = try requireInstalledRedmine(local)
+                        // Successfully retiring this stopped generation completes
+                        // the requested stop. A plain idle DB still has no stop action.
+                        if try recoverStoppedRedmineForMaintenance(local) { return }
+                    } else {
                         let journal = try RedmineContext.readLocalJournal(local.files)
                         let db = RedmineDatabase(configuration: .init(context: local, journal: journal))
                         let observed = observeDatabase(files: local.files, settings: local.settings, socket: local.databaseSocket,
@@ -1132,6 +1211,12 @@ extension LocalStack {
             throw LocalWebError(StoredMessage("dbAdmin.invalid-target"))
         }
         let context = try RedmineContext(settings: settings, site: site, home: layout.root)
+        if preparingStart {
+            try context.requireRedmineRegistered()
+            try requireNoRedmineRestore(context)
+            _ = try requireInstalledRedmine(context)
+            try recoverStoppedRedmineForMaintenance(context)
+        }
         var users: [String] = []
         var scope: RedmineScope?
         var controlBlock: String?

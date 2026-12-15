@@ -148,7 +148,6 @@ extension LocalStack {
     func unregisterRedmine(id: String, confirming plan: RedmineUnregistrationPlan? = nil,
                            launchd: RedmineLaunchd) throws -> RedmineUnregistrationStatus {
         try locked {
-            try requireRedmineMaintenanceAccess(id)
             let context = try redmineContext(id)
             try context.requireRegularRedmineSite()
             try plan?.registration.verify(context, requireSharedRoot: true)
@@ -156,6 +155,8 @@ extension LocalStack {
             var record = try context.unregistrationRecord(requireSharedRoot: true) ?? RedmineUnregistrationRecord(context)
             if record.stage == .unregistered { return record.status(launchd) }
             try verifyRedmineUnregistrationWorkspace(context)
+            try recoverStoppedRedmineForMaintenance(context, launchd: launchd)
+            try requireRedmineMaintenanceAccess(id)
             try context.writeUnregistration(record)
 
             // launchd can respawn a daemon until the user removes its job.

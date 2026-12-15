@@ -168,6 +168,7 @@ extension LocalStack {
         let commands = RedmineTrialCommands.current
         let releases = RedmineReleaseSource.current
         let installed = try requireInstalledRedmine(source)
+        try recoverStoppedRedmineForMaintenance(source)
         guard let current = installed.distribution else { throw CreationMismatch() }
         let selected: RedmineDistribution
         do {
@@ -342,7 +343,6 @@ extension LocalStack {
             guard let trial = context.site.redmineTrial else { return false }
             guard trial.owner == (try FolderIdentity(layout.root)),
                   expectedCreationID == nil || context.creationId == expectedCreationID else { throw CreationMismatch() }
-            try requireDatabaseAdminReleased("redmine:" + id)
             guard entryIsMissing(launchd.agentFile(context)), try !agentLoaded(context, launchd: launchd),
                   try !launchd.daemonPresent(context) else {
                 throw LocalWebError(StoredMessage("redmine.trial.unavailable"))
@@ -350,6 +350,10 @@ extension LocalStack {
             if !entryIsMissing(context.files.root) {
                 let journal = try context.journal()
                 guard journal.testSite == true else { throw CreationMismatch() }
+                try recoverStoppedRedmineForMaintenance(context, launchd: launchd)
+            }
+            try requireDatabaseAdminReleased("redmine:" + id)
+            if !entryIsMissing(context.files.root) {
                 try stopRedmine(context, launchd: launchd)
                 try requireUnusedDatabaseFiles(context.files, socket: context.databaseSocket)
                 try context.removeShortSocketDirectory()

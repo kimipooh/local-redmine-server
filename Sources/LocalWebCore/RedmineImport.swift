@@ -352,7 +352,7 @@ extension LocalStack {
         }
 
         func performImport() throws -> RedmineImportReport {
-            try requireRedmineMaintenanceAccess(id)
+            if !retry { try requireRedmineMaintenanceAccess(id) }
             var saved: RedmineImportRecord
             let settings = try redmineSettings()
             let file = importDirectory(id)
@@ -365,6 +365,7 @@ extension LocalStack {
                 context = try RedmineContext(settings: settings, site: saved.site, home: layout.root)
                 guard saved.shared == (try FolderIdentity(settings.sharedRoot)) else { throw CreationMismatch() }
                 if saved.progress.completed == .complete { return saved.report }
+                try prepareInterruptedImport(context, record: saved)
                 if saved.progress.completed == .probed,
                    try SiteRegistry(settings).sites.contains(saved.site) {
                     trace?.begin(.registerImport, plan: [.inspectFolder, .registerImport])
@@ -457,11 +458,25 @@ extension LocalStack {
 
     public func discardRedmineImport(id: String) throws {
         try locked(wait: false) {
-            try requireRedmineMaintenanceAccess(id)
             guard let record = try readImport(id) else { throw LocalWebError(StoredMessage("redmine.import.no-attempt")) }
             let context = try RedmineContext(settings: redmineSettings(), site: record.site, home: layout.root)
+            try prepareInterruptedImport(context, record: record)
             try discardRedmineImport(record, context: context)
         }
+    }
+
+    // Refuse before the retry error handler can rewrite the progress record
+    // or dispose of a workspace that is still in use.
+    private func prepareInterruptedImport(_ context: RedmineContext, record: RedmineImportRecord) throws {
+        if !entryIsMissing(context.temporaryBackupDB) {
+            let journal = try context.journal()
+            guard record.workspace == journal.workspace, record.shared == journal.sharedIdentity,
+                  record.progress.completed < .probed else { throw CreationMismatch() }
+            try withLocalLock(at: context.supervisorLock, wait: false) {
+                try retireStoppedRedmineChildrenLocked(context, owner: .workspace(journal))
+            }
+        }
+        try requireRedmineMaintenanceAccess(context.site.id)
     }
 
     private func importContext(id: String, name: String?) throws -> RedmineContext {
@@ -634,6 +649,9 @@ extension LocalStack {
                 try publish(&saved, first, done: false)
                 let attempt = Result {
                     try writeRedminePrivate(Data(), to: context.temporaryBackupDB)
+                    #if DEBUG
+                    if let probe = RestoreTrace.probeFixture { return try probe() }
+                    #endif
                     try startRedmineDB(config, termination: termination)
                     let db = RedmineDatabase(configuration: config)
                     guard db.ownsSchema() else { throw CreationMismatch() }

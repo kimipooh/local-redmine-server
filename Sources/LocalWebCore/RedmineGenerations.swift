@@ -551,7 +551,9 @@ struct RedmineGenerationStore {
             }
             guard renamex_np(metadataUpload.path, receipt.path, UInt32(RENAME_EXCL)) == 0 else { throw CreationMismatch() }
         }
-        guard !cancelled() else { throw CreationMismatch() }
+        // Keep the publication boundary observable, but the metadata
+        // rename has committed the upload. Only verification can fail it now.
+        _ = cancelled()
         let sharedRecord = try read(shared, id)
         // Older publishers can omit the optional display name.
         guard sharedRecord.generation == record.generation, sharedRecord.archive == record.archive,

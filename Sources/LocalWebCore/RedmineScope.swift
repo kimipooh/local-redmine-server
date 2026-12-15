@@ -105,6 +105,19 @@ extension RedmineContext {
     var scopeAck: URL { files.run.appending(path: "scope-ack.json") }
     var scopeLock: URL { files.run.appending(path: ".scope.lock") }
     var agentIntent: URL { files.run.appending(path: "agent-stop.json") }
+    var waitingAgentFile: URL { files.run.appending(path: "waiting-agent.json") }
+
+    // A refused automatic start cannot overwrite evidence from another attempt.
+    var waitingAgent: ProcessIdentity? {
+        for file in [waitingAgentFile, failedSupervisorFile] {
+            if let process = try? scopeRecord(ProcessIdentity.self, at: file),
+               checkRecordedSupervisor(process, home: home, site: site.id, mode: "agent") == .running {
+                return process
+            }
+        }
+        return nil
+    }
+
     var failedSupervisorFile: URL { files.run.appending(path: "failed-agent.json") }
     // Preserve a DB-only request across interrupted cleanup, even for legacy
     // registrations. An explicit full start supersedes it.

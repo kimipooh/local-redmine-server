@@ -39,7 +39,9 @@ If you quit during a Hyper-V inspection or import, wait for it to finish or choo
 
 A quit backup can take more than a minute. Wait or choose **Cancel Backup**. Do not force quit. After **Quit Without Saving…**, you can still choose **Cancel Quit** while waiting for a lock, up to the start of service shutdown. [After a failure or interruption](docs/en/troubleshooting.md#if-the-app-seems-unresponsive-during-backup), check service recovery as well as the save and publication results. Follow **Next step** and use **Open Log** to inspect the site’s `logs/operations.log`.
 
-After a power loss, try **Start** first. If only the supervisor exited, choose **Stop**, then **Start**. The next backup removes verified temporary folders from interrupted saves on this site.
+You can back up a stopped site once the app verifies that the previous operation has ended. If the Data Folder is missing, you can restore a local generation of the same version to that stopped site.
+
+After a power loss, automatic startup retries recovery for about a minute before waiting for intervention. For manual recovery, try **Start** first. If only the supervisor exited, choose **Stop**, then **Start**. The next backup removes verified temporary folders from interrupted saves on this site.
 
 To [move to another Mac](docs/en/another-mac.md), stop the source site and end database administration. Once Apache and Puma have stopped, choose **Save to the Shared Folder**. Wait for the whole Data Folder to finish copying or syncing before restoring. After handoff, use the site only on the destination Mac. Never sync the Local Environment Folder containing the live database.
 

@@ -429,7 +429,7 @@ extension LocalStack {
         try writeRedminePrivate(JSONEncoder().encode(current), to: databaseRegistrationFile)
     }
 
-    private func requireNoDatabaseLauncher(_ files: Layout, data: URL, socket: URL) throws {
+    func requireNoDatabaseLauncher(_ files: Layout, data: URL, socket: URL) throws {
         let paths = [data, files.maria, files.config.appending(path: "my-save.cnf"), files.pid("mariadb"), socket]
         let arguments = paths.map { NSRegularExpression.escapedPattern(for: $0.path) }.joined(separator: "|")
         // Restrict output to PIDs whose DB command line names this private instance. A

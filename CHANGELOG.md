@@ -5,6 +5,8 @@ English · [日本語](CHANGELOG.ja.md)
 ## 1.2.0 - Unreleased
 
 - Start and automatic startup check that the previous services have exited before clearing stale records, including records from earlier versions. Interrupted imports can recover their own temporary database on retry or discard.
+- Stale records on a stopped site no longer block quitting. Quit still reports a failure if it cannot confirm that a managed database has stopped.
+- LaunchAgent and LaunchDaemon retry recovery for about a minute before recording the error and waiting. For LaunchAgent, resolve the cause, then choose **Stop** and **Start**. Fixed manual backup and restore recovery after interruption and local restore when the Data Folder is missing. Cancellation after the shared receipt is in place now lets verification finish.
 - You can cancel waits for publication and cleanup in the shared folder. After choosing **Quit Without Saving…**, you can cancel quitting until service shutdown starts.
 - Recent runs and periodic backup warnings follow execution order even if the clock moves back. Only missing runs recovered after an interruption are inserted by time.
 

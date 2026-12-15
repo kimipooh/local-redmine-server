@@ -120,6 +120,8 @@ Exit codes are 0 for a pass, 1 for a failed, unavailable or cancelled check, and
 
 Restore uses the Redmine version and distribution SHA-256 checksum recorded at backup time. For older 7.0.4 generations without a recorded checksum the app uses its known value. Other versions require internet access for official verification. Even 7.0.4 may need downloads for the distribution and gems.
 
+If the Data Folder is missing, you can restore a local generation of the same version to an installed, stopped site. When the folder is present, the app checks that it matches the original. After an interruption, choose **Recover interrupted restore** or run `localredmine redmine recover --site <id>`. Once the Data Folder is available again, choose **Start** and sign in to check the data.
+
 ### Before you confirm
 
 1. Finish editing and back up any changes you want to keep. Restore replaces the selected site’s local database and attachments with the saved versions. Later edits will be absent. The app retains the previous data locally for recovery and disables LAN access on the restored site.
