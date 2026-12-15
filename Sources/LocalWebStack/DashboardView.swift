@@ -142,7 +142,7 @@ struct DashboardView: View {
             header
             Divider()
             quitProgress
-            if model.stack.redmineOnly, model.quitState != .idle, model.quitWaitingFor != nil || !model.redmineQuitSites.isEmpty {
+            if model.stack.redmineOnly, model.quitState != .idle, model.quitWaitingFor != nil || model.hyperVProgress != nil || !model.redmineQuitSites.isEmpty {
                 ScrollView { redmineQuitRows.padding(16) }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let progress = model.restoreProgress, !progress.importing || model.panel != .createSite {
@@ -267,7 +267,8 @@ struct DashboardView: View {
                         Text(progress)
                         Spacer()
                         if model.canCancelQuitSave {
-                            Button(appText(model.cancellingSave ? "progress.cancelling" : "progress.cancelSave"),
+                            let cancel = model.hyperVProgress == nil ? "progress.cancelSave" : "progress.cancelImport"
+                            Button(appText(model.cancellingSave ? "progress.cancelling" : cancel),
                                    action: model.cancelQuitSave)
                                 .disabled(model.cancellingSave).fixedSize()
                         }
@@ -294,6 +295,7 @@ struct DashboardView: View {
 
     private var redmineQuitRows: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let progress = model.hyperVProgress { quitSteps(progress) }
             if let id = model.quitWaitingFor, let progress = model.saves[id] {
                 quitSteps(progress)
             }

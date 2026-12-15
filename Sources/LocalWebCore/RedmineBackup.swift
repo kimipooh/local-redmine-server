@@ -127,7 +127,9 @@ extension LocalStack {
 
     // Acquire the site lease before the stack or supervisor locks. No caller holding
     // the stack lock waits for this lease, including quit and explicit publication.
-    private func withRedmineSaveLock<T>(_ id: String, deadline: ContinuousClock.Instant? = nil, body: () throws -> T) throws -> T {
+    private func withRedmineSaveLock<T>(_ id: String, deadline: ContinuousClock.Instant? = nil,
+                                        cancellation: RedmineSaveCancellation?, trace: RestoreTrace?,
+                                        body: () throws -> T) throws -> T {
         try validateProductHome()
         guard matches(id, #"^[a-z][a-z0-9_-]{0,31}\z"#) else {
             throw LocalWebError(StoredMessage("redmine.invalid-site-id"))
@@ -138,8 +140,15 @@ extension LocalStack {
         if entryIsMissing(root) { throw LocalWebError(StoredMessage("redmine.installation-required")) }
         for folder in [parent, root, run] { try requireRedminePrivate(folder, mode: 0o700, type: S_IFDIR) }
         let identity = try FolderIdentity(run)
-        return try withLocalLock(at: run.appending(path: ".save.lock"), deadline: deadline) {
-            try locked(deadline: deadline) {
+        var waited = false
+        func waiting(_ detail: RestoreDetail) {
+            waited = true
+            trace?.update(detail)
+        }
+        return try withLocalLock(at: run.appending(path: ".save.lock"), deadline: deadline,
+                                 cancellation: cancellation, waiting: { waiting(.waitSave) }) {
+            try locked(deadline: deadline, cancellation: cancellation, waiting: { waiting(.waitRoot) }) {
+                if waited { trace?.update(nil) }
                 guard try FolderIdentity(run) == identity else { throw CreationMismatch() }
                 return try body()
             }
@@ -173,7 +182,7 @@ extension LocalStack {
         let deadline: ContinuousClock.Instant? = scheduled == nil ? nil : .now
         let waiting = clock.elapsed()
         return try RestoreTrace.saving(reporter) { trace in
-            try withRedmineSaveLock(id, deadline: deadline) {
+            try withRedmineSaveLock(id, deadline: deadline, cancellation: cancellation, trace: trace) {
                 try saveLocked(trace)
             }
         }
@@ -511,7 +520,7 @@ extension LocalStack {
     public func publishRedmine(id: String, generation: UUID? = nil,
                                cancellation: RedmineSaveCancellation? = nil, reporter: RedmineRestoreReporter? = nil) throws -> [RedmineSaveResult] {
         return try RestoreTrace.saving(reporter, publishing: true) { trace in
-            try withRedmineSaveLock(id) { try publishLocked(trace) }
+            try withRedmineSaveLock(id, cancellation: cancellation, trace: trace) { try publishLocked(trace) }
         }
 
         func publishLocked(_ trace: RestoreTrace?) throws -> [RedmineSaveResult] {
@@ -550,11 +559,10 @@ extension LocalStack {
                     try publishRedmineSave(local.record, store: store, sharedIdentity: journal.sharedIdentity, termination: termination, run: run)
                     return [RedmineSaveResult(generation: local.record.generation, published: true, publicationError: nil)]
                 }
-                if try store.localRecords(in: store.receipts, pending: false).contains(where: { $0.generation.id == generation }) {
-                    try store.requireUnprunedSharedArchive(generation)
-                    let record = try store.read(store.shared, generation)
+                if let record = try store.localRecords(in: store.receipts, pending: false).first(where: { $0.generation.id == generation }) {
                     run.select(record, reused: true)
-                    try record.archive.verify(store.archive(store.shared, generation), trace: trace) { cancellation?.requested == true }
+                    try store.recheckPublication(record, sharedIdentity: journal.sharedIdentity, trace: trace) { termination.requested }
+                    try termination.checkSave()
                     run.confirmed(generation, rechecked: true)
                     return [RedmineSaveResult(generation: record.generation, published: true, publicationError: nil)]
                 }
@@ -637,13 +645,17 @@ extension LocalStack {
                         run?.event(.pauseFailed)
                         throw pauseFailure.error
                     }
-                    confirmResume = true
                     periodic?.intervalRun?.checkpoint()
-                    try termination.checkSave()
                     guard ready else {
+                        // A late supervisor may still be stopping the old Puma.
+                        // Its HTTP response cannot prove that this request resumed.
                         run?.event(.pauseFailed)
+                        run?.recovered(RedmineBackupCause.timeout.error)
+                        try termination.checkSave()
                         throw RedmineBackupCause.timeout.error
                     }
+                    confirmResume = true
+                    try termination.checkSave()
                     run?.event(.paused)
                     run?.trace?.saving(.saveDatabase)
                     run?.trace?.update(.paused)

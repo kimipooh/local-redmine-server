@@ -1098,3 +1098,6 @@
 "verify.check.rowCounts" = "row counts";
 "verify.check.cipherKey" = "cipher key validity";
 "verify.check.restore" = "database replay and restore";
+"redmine.receipt-size-mismatch" = "The shared receipt has a different archive size from the local receipt.";
+"redmine.receipt-hash-mismatch" = "The shared receipt has a different SHA-256 from the local receipt.";
+"redmine.stale-db-recovery" = "Close the database administration window, stop the site and retry. If verification still fails, restart the Mac and check the Data Folder.";

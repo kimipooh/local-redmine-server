@@ -4,6 +4,9 @@ English · [日本語](CHANGELOG.ja.md)
 
 ## 1.2.0 - Unreleased
 
+- When only a local receipt remains, republication checks the registered destination, generation, size, SHA-256 and archive format. Recovery now checks stale supervisor and database records and places interrupted backups in chronological order.
+- Quit shows what a backup is waiting for and lets you cancel the wait or a Hyper-V inspection or import. Recovery warnings no longer imply early backup success. Quit errors after skipping a backup show the current failure.
+
 - Schedule periodic backups at a fixed local time every day or on selected days. A 24-hour interval still counts from the last success. Version 1.1.0 treats a time-of-day schedule as a 24-hour interval.
 - While the GUI app and a regular site are running, time-of-day backups catch up only the latest missed time. Failed backups, including preflight failures, retry up to three times at five-minute intervals. The retry count and deadline survive a restart. A newer scheduled time takes priority.
 - **Save and restore** shows recent runs on this Mac, the last attempt, the last successful local save and publication, unpublished generations and the date, weekday and time of the next backup or the reason for waiting. The site list flags failed or interrupted periodic backups.

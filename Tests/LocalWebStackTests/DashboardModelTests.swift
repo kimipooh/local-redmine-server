@@ -2348,3 +2348,108 @@ func startDashboardTestDatabase(_ stack: LocalStack) throws -> ProcessIdentity {
         throw error
     }
 }
+
+extension DashboardModelTests {
+    @MainActor
+    func testReviewDiscardDoesNotMaskShutdownError() async throws {
+        let root = fs.temporaryDirectory.appending(path: UUID().uuidString)
+        try ProductRoot.initialize(root)
+        defer { try? removeIfPresent(root) }
+        let stack = LocalStack(home: root, redmineOnly: true)
+        let model = DashboardModel(stack: stack)
+        var messages: [String] = []
+        let allowed: Bool = await withCheckedContinuation { continuation in
+            model.requestQuit(completion: { continuation.resume(returning: $0) }, waitForPreparationFrame: {
+                model.cancelQuitSave()
+            }, choose: { reason in
+                messages.append(reason)
+                if messages.count == 1 {
+                    do {
+                        try directory(stack.layout.settings.deletingLastPathComponent(), privateAccess: true)
+                        try Data("broken".utf8).write(to: stack.layout.settings)
+                    } catch { XCTFail(error.localizedDescription) }
+                    return .discard
+                }
+                return .cancel
+            })
+        }
+        XCTAssertFalse(allowed)
+        XCTAssertEqual(messages.count, 2)
+        XCTAssertEqual(messages.first, coreText("redmine.backup-cancelled"))
+        XCTAssertNotEqual(messages.first, messages.last)
+    }
+}
+
+extension DashboardModelTests {
+    @MainActor
+    func testReviewQuitCancellationDoesNotReacquireRootLock() async throws {
+        let root = fs.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? removeIfPresent(root) }
+        let stack = LocalStack(home: root.appending(path: "local"), redmineOnly: true)
+        try stack.initialize(sharedRoot: root.appending(path: "shared"))
+        let model = DashboardModel(stack: stack)
+        let release = DispatchSemaphore(value: 0)
+        let held = expectation(description: "Held root")
+        let released = expectation(description: "Released root")
+        DispatchQueue.global().async {
+            defer { released.fulfill() }
+            do {
+                try stack.locked {
+                    held.fulfill()
+                    XCTAssertEqual(release.wait(timeout: .now() + 6), .success)
+                }
+            } catch { XCTFail(error.localizedDescription) }
+        }
+        await fulfillment(of: [held], timeout: 3)
+        let allowed: Bool = await withCheckedContinuation { continuation in
+            model.requestQuit(completion: { continuation.resume(returning: $0) }, choose: { reason in
+                XCTAssertEqual(reason, coreText("redmine.backup-cancelled"))
+                return .cancel
+            })
+            Task {
+                await self.waitUntil { model.canCancelQuitSave }
+                XCTAssertEqual(model.quitProgressLabel, appText("restore.detail.waitRoot"))
+                model.cancelQuitSave()
+            }
+        }
+        release.signal()
+        await fulfillment(of: [released], timeout: 3)
+        XCTAssertFalse(allowed)
+    }
+
+    @MainActor
+    func testReviewHyperVQuitWaitsForCheckAndImport() async throws {
+        for check in [true, false] {
+            let root = fs.temporaryDirectory.appending(path: UUID().uuidString)
+            try ProductRoot.initialize(root)
+            defer { try? removeIfPresent(root) }
+            let model = DashboardModel(stack: LocalStack(home: root, redmineOnly: true))
+            let token = RedmineImportCancellation()
+            let started = expectation(description: "Import worker")
+            let finished = DispatchSemaphore(value: 0)
+            let job = Task {
+                try await model.importRedmine(nil, id: "tracker", name: nil, retry: false, cancellation: token,
+                    checkOnly: check, perform: { _, _ in
+                        started.fulfill()
+                        guard eventually(seconds: 3, { token.requested }) else { throw CreationMismatch() }
+                        Thread.sleep(forTimeInterval: 0.1)
+                        finished.signal()
+                        throw CancellationError()
+                    }, progress: { _ in })
+            }
+            await fulfillment(of: [started], timeout: 3)
+            XCTAssertTrue(model.busy)
+            let allowed: Bool = await withCheckedContinuation { continuation in
+                model.requestQuit(completion: { continuation.resume(returning: $0) }, waitForPreparationFrame: {
+                    XCTAssertTrue(model.canCancelQuitSave)
+                    XCTAssertEqual(model.hyperVProgress?.operation, .hyperV(checkOnly: check))
+                    model.cancelQuitSave()
+                }, choose: { _ in XCTFail("Import cancellation must continue to quit backup"); return .cancel })
+            }
+            XCTAssertTrue(allowed)
+            XCTAssertEqual(finished.wait(timeout: .now()), .success)
+            token.cancel()
+            _ = await job.result
+        }
+    }
+}

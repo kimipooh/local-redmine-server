@@ -1098,3 +1098,6 @@
 "verify.check.rowCounts" = "件数の突合";
 "verify.check.cipherKey" = "鍵の有効性";
 "verify.check.restore" = "DB 投入と復元";
+"redmine.receipt-size-mismatch" = "共有側の受領記録とローカルの受領記録でアーカイブのサイズが一致しません。";
+"redmine.receipt-hash-mismatch" = "共有側の受領記録とローカルの受領記録で SHA-256 が一致しません。";
+"redmine.stale-db-recovery" = "データベース管理画面を閉じ、サイトを停止してから再試行してください。確認できない場合は Mac を再起動し、データフォルダを確認してください。";

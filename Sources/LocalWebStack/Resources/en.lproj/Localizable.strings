@@ -897,3 +897,8 @@
 "progress.importNext.registered" = "Retry to finish registration. Do not discard the registered site.";
 "progress.importNext.unknown" = "Retry availability is unknown. Check the site list and the pending imports before continuing.";
 "progress.back" = "Back to Setup";
+"restore.detail.waitSave" = "Waiting for another backup or publication for this site";
+"restore.detail.waitRoot" = "Waiting for another operation in this local environment";
+"restore.detail.waitAdmin" = "Waiting for database administration to finish";
+"progress.savingRecoveryFailed" = "Could not confirm that Redmine is running again. The backup is continuing.";
+"progress.cancelImport" = "Cancel inspection or import";

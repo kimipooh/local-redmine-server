@@ -262,9 +262,11 @@ extension LocalStack {
     private var adminPreferencesFile: URL { layout.config.appending(path: "db-admin.json") }
     private var adminInstanceFile: URL { adminConfiguration.files.run.appending(path: "instance.json") }
 
-    func withDatabaseAdminLock<T>(_ body: () throws -> T) throws -> T {
+    func withDatabaseAdminLock<T>(cancellation: RedmineSaveCancellation? = nil, waiting: () -> Void = {},
+                                  _ body: () throws -> T) throws -> T {
         try validateProductHome(allowingEmpty: true)
-        return try withLocalLock(at: layout.root.appending(path: ".db-admin.lock"), body)
+        return try withLocalLock(at: layout.root.appending(path: ".db-admin.lock"),
+                                 cancellation: cancellation, waiting: waiting, body)
     }
 
     var hasAdminWebRecords: Bool {

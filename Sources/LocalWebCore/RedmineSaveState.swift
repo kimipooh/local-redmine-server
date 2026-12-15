@@ -201,7 +201,9 @@ extension LocalStack {
     @discardableResult
     func saveRedmineForQuit(cancellation: RedmineSaveCancellation? = nil,
                             reporter: RedmineShutdownReporter? = nil, progress: (ShutdownProgress) -> Void) throws -> [(id: String, name: String, result: RedmineSaveResult)] {
-        let sites = try locked { try redmineQuitCandidates() }
+        let sites = try locked(cancellation: cancellation, waiting: { reporter?.waiting(.waitRoot) }) {
+            try redmineQuitCandidates()
+        }
         var failures: [String] = []
         var completed: [(String, String, RedmineSaveResult)] = []
         for site in sites { progress(.redmine(site.id, site.name, .checking)) }

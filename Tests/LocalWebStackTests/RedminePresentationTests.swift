@@ -754,3 +754,23 @@ final class RedminePresentationTests: XCTestCase {
         XCTAssertThrowsError(try input.configuration())
     }
 }
+
+extension RedminePresentationTests {
+    func testReviewRecoveryWarningWaitsForSuccess() {
+        for language in ["ja", "en"] {
+            Localization.$languageOverride.withValue(language) {
+                var value = RestoreProgress(site: "tracker", importing: false, operation: .save(.manual))
+                var run = RedmineRun(id: UUID(), trigger: .manual, slot: nil, retry: 0, startedAt: Date(), endedAt: Date(),
+                                     recovery: .failed, inProgress: true)
+                value.receive(.init(value.id, .resumeRedmine, .started, run: run))
+                XCTAssertEqual(value.causeLabel, appText("progress.savingRecoveryFailed"))
+                run.result = .success
+                run.inProgress = false
+                value.receive(.init(value.id, .cleanUp, .started, run: run))
+                XCTAssertEqual(value.causeLabel, appText("progress.savingRecoveryFailed"))
+                value.succeed()
+                XCTAssertEqual(value.causeLabel, appText("progress.savedRecoveryFailed"))
+            }
+        }
+    }
+}

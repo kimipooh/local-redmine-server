@@ -897,3 +897,8 @@
 "progress.importNext.registered" = "再試行して登録を完了してください。登録済みのサイトは破棄しないでください。";
 "progress.importNext.unknown" = "再試行できるか不明です。サイト一覧と未完了の取り込みを確認してください。";
 "progress.back" = "入力に戻る";
+"restore.detail.waitSave" = "このサイトの先行する保存・発行が終わるのを待っています。";
+"restore.detail.waitRoot" = "このローカル環境で別の操作が終わるのを待っています。";
+"restore.detail.waitAdmin" = "データベース管理の操作が終わるのを待っています。";
+"progress.savingRecoveryFailed" = "Redmine の復帰を確認できませんでした。保存は続けています。";
+"progress.cancelImport" = "検査・取り込みを中止";

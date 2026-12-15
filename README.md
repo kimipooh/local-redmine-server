@@ -35,6 +35,8 @@ Use **Save and restore → Back Up Now** to save a point in time called a genera
 
 Web access, including sign-in, pauses during the database dump and attachment capture. Compression, verification and publication normally follow after Redmine resumes. The pause can last longer if the volume cannot clone attachments.
 
+If you quit during a Hyper-V inspection or import, wait for it to finish or choose **Cancel inspection or import**. The quit backup follows.
+
 A quit backup can take more than a minute. Wait or choose **Cancel Backup**. Do not force quit. [After a failure or interruption](docs/en/troubleshooting.md#if-the-app-seems-unresponsive-during-backup), check service recovery as well as the save and publication results. Follow **Next step** and use **Open Log** to inspect the site’s `logs/operations.log`.
 
 After a power loss, try **Start** first. If only the supervisor exited, choose **Stop**, then **Start**. The next backup removes verified temporary folders from interrupted saves on this site.

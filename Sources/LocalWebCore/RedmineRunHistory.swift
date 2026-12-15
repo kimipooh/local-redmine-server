@@ -57,7 +57,7 @@ package struct RedmineRun: Codable, Identifiable, Sendable {
                 case "redmine.backup-no-space": self = .space
                 case "redmine.archive-missing", "redmine.archive-size-limit", "redmine.archive-count-limit",
                      "redmine.archive-creation-failed", "redmine.invalid-archive", "redmine.backup-integrity-mismatch",
-                     "redmine.invalid-backup-receipt", "redmine.invalid-backup-manifest": self = .archive
+                     "redmine.receipt-size-mismatch", "redmine.receipt-hash-mismatch", "redmine.invalid-backup-receipt", "redmine.invalid-backup-manifest": self = .archive
                 case "redmine.attachment-content-mismatch", "redmine.attachment-count-changed",
                      "redmine.attachment-list-mismatch", "redmine.invalid-attachment-reference": self = .attachments
                 case "redmine.database-dump-failed", "redmine.database-dump-detail", "redmine.database-compression-failed": self = .database
@@ -194,17 +194,20 @@ package struct RedmineRunHistory: Codable, Sendable {
     }
 
     mutating func record(_ run: RedmineRun) {
+        runs.removeAll { $0.id == run.id }
         if run.result != .skippedEquivalent {
-            lastAttemptAt = run.startedAt
-            if run.trigger == .periodic {
+            lastAttemptAt = max(lastAttemptAt ?? run.startedAt, run.startedAt)
+            if run.trigger == .periodic, !runs.contains(where: {
+                $0.trigger == .periodic && $0.result != .skippedEquivalent && $0.startedAt > run.startedAt
+            }) {
                 periodicFailure = run.result == .success ? nil : run.failureStage
                 periodicExhausted = periodicFailure != nil && run.retry == 3
             }
         }
         if let local = run.localAt { lastLocalAt = local }
         if let confirmed = run.publishedAt ?? run.confirmations.last?.at { lastPublishedAt = confirmed }
-        runs.removeAll { $0.id == run.id }
-        runs.insert(run, at: 0)
+        let index = runs.firstIndex { $0.startedAt <= run.startedAt } ?? runs.endIndex
+        runs.insert(run, at: index)
         runs = Array(runs.prefix(50))
     }
 

@@ -23,6 +23,7 @@ package enum RestoreStep: String, CaseIterable, Sendable {
 }
 
 package enum RestoreDetail: String, CaseIterable, Sendable {
+    case waitSave, waitRoot, waitAdmin
     case paused, readSource, copyDump, copyFiles, inspectFiles, inspectConfig, unpackSave, checkReferences
     case recover, finishPlacement, undoSwitch, restartOriginal, copy, hash, contents, distribution, scan, cipher
     case environment, download, checksum, extract, copyApp, settings, bundle, initialize, startDB, createDB
@@ -45,7 +46,7 @@ package enum RestoreCause: String, CaseIterable, Sendable {
         switch key {
         case "redmine.archive-missing", "redmine.archive-unreadable", "redmine.archive-size-limit",
              "redmine.archive-count-limit", "redmine.archive-creation-failed", "redmine.invalid-archive", "redmine.backup-integrity-mismatch", "redmine.unexpected-backup-members",
-             "redmine.invalid-backup-receipt", "redmine.invalid-backup-manifest": self = .archive
+             "redmine.receipt-size-mismatch", "redmine.receipt-hash-mismatch", "redmine.invalid-backup-receipt", "redmine.invalid-backup-manifest": self = .archive
         case "redmine.import.sql-line", "redmine.import.encoding", "redmine.import.server": self = .sql
         case "redmine.sql-import-failed": self = .database
         case "redmine.bundler-failed", "redmine.download-failed", "redmine.download-checksum-mismatch",
@@ -105,7 +106,10 @@ package struct RestoreEvent: Sendable {
 public struct RedmineShutdownReporter: Sendable {
     let quitRequestedAt: Date?
     let site: @Sendable (String) -> RedmineRestoreReporter
-    package init(quitRequestedAt: Date? = nil, _ site: @escaping @Sendable (String) -> RedmineRestoreReporter) {
+    let waiting: @Sendable (RestoreDetail) -> Void
+    package init(quitRequestedAt: Date? = nil, waiting: @escaping @Sendable (RestoreDetail) -> Void = { _ in },
+                 _ site: @escaping @Sendable (String) -> RedmineRestoreReporter) {
+        self.waiting = waiting
         self.quitRequestedAt = quitRequestedAt
         self.site = site
     }

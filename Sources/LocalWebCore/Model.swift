@@ -306,6 +306,8 @@ struct ServiceRecord: Codable, Sendable {
     var dataDirectory: FolderIdentity?
     var databaseAdminIntent: UUID?
     var scopeProtocol: Int?
+    // The spawn intent is consumed on acceptance. Keep its ID for crash recovery only.
+    var acceptedGeneration: UUID?
     var launchRoot: FolderIdentity?
     var launchParent: ProcessIdentity?
     var errorMessage: StoredMessage?

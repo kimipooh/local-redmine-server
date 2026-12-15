@@ -600,6 +600,9 @@ struct RestoreProgress {
 
     var causeLabel: String {
         if failure == nil, let cleanupLabel { return cleanupLabel }
+        if failure == nil, run?.recovery == .failed {
+            return appText(succeeded ? "progress.savedRecoveryFailed" : "progress.savingRecoveryFailed")
+        }
         if let code = failureCode ?? run?.causeCode, code != .unknown {
             return RedmineRunPresentation.cause(code, measurement: measurement ?? run?.measurement)
         }
@@ -615,6 +618,7 @@ struct RestoreProgress {
         switch run?.recovery {
         case .confirmed: appText("progress.confirmed")
         case .notNeeded: appText(timings[.pauseRedmine] == nil ? "progress.notNeeded" : "redmine.state-unverified")
+        case .failed where run?.recoveryCause == .unknown: appText("redmine.state-unverified")
         case .failed: Localization.text((run?.recoveryCause ?? .unknown).rawValue, arguments: [])
         case nil: appText("redmine.state-unverified")
         }

@@ -1105,9 +1105,10 @@ public extension LocalStack {
         guard fs.fileExists(atPath: layout.settings.path) else { return DatabaseSaveReport() }
         if redmineOnly {
             guard quitting else { return DatabaseSaveReport() }
-            return try withDatabaseAdminLock {
-                let saved = saveChanges ? try saveRedmineForQuit(cancellation: cancellation, reporter: reporter, progress: progress) : []
-                return try locked {
+            let token = saveChanges ? cancellation : nil
+            return try withDatabaseAdminLock(cancellation: token, waiting: { reporter?.waiting(.waitAdmin) }) {
+                let saved = saveChanges ? try saveRedmineForQuit(cancellation: token, reporter: reporter, progress: progress) : []
+                return try locked(cancellation: token, waiting: { reporter?.waiting(.waitRoot) }) {
                     _ = try readLocalSettings()
                     progress(.stopping)
                     if hasAdminWebRecords { try stopDatabaseAdminLocked() }
@@ -1271,24 +1272,34 @@ extension LocalStack {
             .map { ($0.series, $0) })
     }
 
-    func locked<T>(wait: Bool = true, deadline: ContinuousClock.Instant? = nil, _ body: () throws -> T) throws -> T {
+    func locked<T>(wait: Bool = true, deadline: ContinuousClock.Instant? = nil,
+                   cancellation: RedmineSaveCancellation? = nil, waiting: () -> Void = {},
+                   _ body: () throws -> T) throws -> T {
         try validateProductHome(allowingEmpty: true)
-        return try withLocalLock(at: layout.root.appending(path: ".lock"), wait: wait, deadline: deadline, body)
+        return try withLocalLock(at: layout.root.appending(path: ".lock"), wait: wait, deadline: deadline,
+                                 cancellation: cancellation, waiting: waiting, body)
     }
 
-    func withLocalLock<T>(at file: URL, wait: Bool = true, deadline: ContinuousClock.Instant? = nil, _ body: () throws -> T) throws -> T {
+    func withLocalLock<T>(at file: URL, wait: Bool = true, deadline: ContinuousClock.Instant? = nil,
+                          cancellation: RedmineSaveCancellation? = nil, waiting: () -> Void = {},
+                          _ body: () throws -> T) throws -> T {
         let fd = open(file.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { throw LocalWebError(StoredMessage("stack.cannot-open-local-root-run-init-set")) }
         defer { close(fd) }
-        while flock(fd, LOCK_EX | (wait && deadline == nil ? 0 : LOCK_NB)) != 0 {
-            if let deadline, errno == EWOULDBLOCK {
-                guard ContinuousClock.now < deadline else { throw LocalLockTimeout() }
+        let blocking = wait && deadline == nil && cancellation == nil
+        var notified = false
+        while flock(fd, LOCK_EX | (blocking ? 0 : LOCK_NB)) != 0 {
+            if errno == EWOULDBLOCK, deadline != nil || (wait && cancellation != nil) {
+                if cancellation?.requested == true { throw RedmineBackupCause.cancelled.error }
+                if let deadline, ContinuousClock.now >= deadline { throw LocalLockTimeout() }
+                if !notified { waiting(); notified = true }
                 Thread.sleep(forTimeInterval: 0.01)
                 continue
             }
             if !wait && errno == EWOULDBLOCK { throw LocalWebError(StoredMessage("stack.another-operation-using-local-database")) }
             if errno != EINTR { throw LocalWebError(StoredMessage("stack.cannot-lock-local-root")) }
         }
+        if cancellation?.requested == true { throw RedmineBackupCause.cancelled.error }
         return try body()
     }
 

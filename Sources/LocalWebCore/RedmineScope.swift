@@ -55,7 +55,7 @@ struct RedmineScopeAcknowledgement: Codable, Equatable {
     }
 }
 
-struct RedmineDatabaseHold: Codable {
+struct RedmineDatabaseHold: Codable, Equatable {
     let creationId: UUID
     let data: FolderIdentity
     let intent: UUID
@@ -174,6 +174,55 @@ extension RedmineContext {
         try writeScope(ack, to: scopeAck)
         if !entryIsMissing(uncertainScopeFile), try unresolvedScopeRequest() == nil {
             try removeIfPresent(uncertainScopeFile)
+        }
+    }
+
+    // The controller holds the supervisor lock and has proved child exit.
+    // Keep the checkpoint for recovery, even after retiring the live reply.
+    func retireStoppedScope(database: ProcessIdentity?) throws {
+        guard !entryIsMissing(scopeAccepted) || !entryIsMissing(scopeAck) else { return }
+        let stack = LocalStack(home: home)
+        try stack.withLocalLock(at: scopeLock, deadline: .now + .seconds(6)) {
+            guard try stack.supervisorProcesses(self).isEmpty else { throw CreationMismatch() }
+            let accepted = try scopeRecord(RedmineScopeRequest.self, at: scopeAccepted)
+            let ack = try scopeRecord(RedmineScopeAcknowledgement.self, at: scopeAck)
+            let checkpoint = try scopeRecord(RedmineScopeAcknowledgement.self, at: scopeCheckpoint)
+            let modes: [RedmineSupervisorMode] = [.direct, .agent, .daemon]
+            let records = try modes.compactMap { mode -> ServiceRecord? in
+                let file = files.record(mode.record)
+                return try entryIsMissing(file) ? nil : decode(ServiceRecord.self, from: file)
+            }
+            if let ack {
+                guard ack.version == 1, ack.site == site.id, ack.creationId == creationId, checkpoint == ack,
+                      serviceProcessState(ack.supervisor) == .stopped, serviceProcessState(ack.database) == .stopped,
+                      database == nil || database == ack.database,
+                      records.isEmpty || records.contains(where: { $0.process == ack.supervisor })
+                else { throw CreationMismatch() }
+            }
+            if let accepted {
+                guard accepted.matches(self), let requester = accepted.requester,
+                      (accepted.uptimeDeadline.map { $0 <= ProcessInfo.processInfo.systemUptime } ?? (accepted.expires <= Date()))
+                        || serviceProcessState(requester) == .stopped,
+                      entryIsMissing(scopeRequest) else { throw LocalWebError(StoredMessage("redmine.scope-busy")) }
+                if accepted.previous == nil {
+                    guard accepted.supervisor == nil, accepted.database == nil,
+                          let record = readRecord(RedmineSupervisorMode.direct.record, files),
+                          let old = record.process, serviceProcessState(old) == .stopped,
+                          record.launchRoot == (try FolderIdentity(files.root)),
+                          (record.acceptedGeneration ?? record.databaseAdminIntent) == accepted.generation,
+                          ack == nil || (ack?.supervisor == old && ack?.generation == accepted.generation)
+                    else { throw CreationMismatch() }
+                } else {
+                    guard let ack, accepted.supervisor == ack.supervisor, accepted.database == ack.database,
+                          accepted.follows(ack) || accepted.generation == ack.generation else { throw CreationMismatch() }
+                }
+                if let uncertain = try scopeRecord(RedmineScopeRequest.self, at: uncertainScopeFile) {
+                    guard uncertain == accepted else { throw CreationMismatch() }
+                    try removeIfPresent(uncertainScopeFile)
+                }
+                try removeIfPresent(scopeAccepted)
+            }
+            if ack != nil { try removeIfPresent(scopeAck) }
         }
     }
 

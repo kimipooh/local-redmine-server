@@ -1323,11 +1323,7 @@ struct RestoreProgressView: View {
     }
 
     @ViewBuilder private var saveWarning: some View {
-        if progress.failure != nil || progress.run?.cleanupCause != nil {
-            field("progress.cause", progress.causeLabel)
-        } else {
-            field("progress.cause", appText("progress.savedRecoveryFailed"))
-        }
+        field("progress.cause", progress.causeLabel)
         field("progress.recovery", progress.recoveryLabel)
         field("progress.next", progress.nextAction)
     }

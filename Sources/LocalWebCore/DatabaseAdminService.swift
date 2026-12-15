@@ -659,7 +659,9 @@ extension LocalStack {
         if target.hasPrefix("redmine:"), users.contains(coreText("dbAdmin.hold")),
            try redmineDatabasePermissions(target).state == .stopped,
            let context = try redmineShutdownContext(String(target.dropFirst(8))) {
-            try removeIfPresent(context.holdFile)
+            try withLocalLock(at: context.supervisorLock, wait: false) {
+                try retireStoppedRedmineChildren(context)
+            }
             users.removeAll { $0 == coreText("dbAdmin.hold") }
         }
         return users

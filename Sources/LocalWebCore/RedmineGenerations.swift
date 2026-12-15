@@ -186,9 +186,10 @@ struct RedmineBackupManifest: Codable {
         return RedmineBackupContents(manifest: manifest, options: options, sql: sql, attachments: attachments, attachmentFiles: files)
     }
 
-    static func verifyForListing(_ receipt: RedmineGenerationReceipt, archive: URL) throws {
-        try receipt.archive.verify(archive)
-        let inventory = try RedmineArchive.scan(archive, selecting: "manifest.json")
+    static func verifyForListing(_ receipt: RedmineGenerationReceipt, archive: URL, trace: RestoreTrace? = nil,
+                                 cancelled: @escaping () -> Bool = { false }) throws {
+        try receipt.archive.verify(archive, trace: trace, cancelled: cancelled)
+        let inventory = try RedmineArchive.scan(archive, selecting: "manifest.json", trace: trace, cancelled: cancelled)
         guard inventory.files == members.union(["manifest.json"]), let manifest = inventory.selected else {
             throw LocalWebError(StoredMessage("redmine.unexpected-backup-members"))
         }
@@ -336,6 +337,27 @@ struct RedmineGenerationStore {
         guard local.folder.deletingLastPathComponent().path == pending.path,
               entryIsMissing(metadata(legacy, id)) else { return nil }
         return local
+    }
+
+    // The local publication date is written after upload. Neither that date
+    // nor the optional display label identifies the archived generation.
+    func recheckPublication(_ local: RedmineGenerationReceipt, sharedIdentity: FolderIdentity,
+                            trace: RestoreTrace?, cancelled: @escaping () -> Bool) throws {
+        let id = local.generation.id
+        func checkReceipt() throws {
+            try requireRegistration(sharedIdentity: sharedIdentity)
+            try checkSharedDirectories(create: false)
+            try requireUnprunedSharedArchive(id)
+            let remote = try read(shared, id)
+            guard remote.generation == local.generation else { throw LocalWebError(StoredMessage("redmine.backup-identity-mismatch")) }
+            guard remote.archive.size == local.archive.size else { throw LocalWebError(StoredMessage("redmine.receipt-size-mismatch")) }
+            guard remote.archive.sha256 == local.archive.sha256 else { throw LocalWebError(StoredMessage("redmine.receipt-hash-mismatch")) }
+        }
+        try checkReceipt()
+        let folder = try FolderIdentity(shared)
+        try RedmineBackupManifest.verifyForListing(local, archive: archive(shared, id), trace: trace, cancelled: cancelled)
+        try checkReceipt()
+        guard try FolderIdentity(shared) == folder else { throw CreationMismatch() }
     }
 
     func matchesCurrentPublication(_ record: RedmineGenerationReceipt) -> Bool {
@@ -523,7 +545,11 @@ struct RedmineGenerationStore {
         // Older publishers can omit the optional display name.
         guard sharedRecord.generation == record.generation, sharedRecord.archive == record.archive,
               sharedRecord.publishedAt == record.publishedAt else { throw CreationMismatch() }
-        try record.archive.verify(final, trace: run?.trace)
+        if rechecked {
+            try RedmineBackupManifest.verifyForListing(record, archive: final, trace: run?.trace, cancelled: cancelled)
+        } else {
+            try record.archive.verify(final, trace: run?.trace)
+        }
         run?.confirmed(id, rechecked: rechecked)
         cleanStaleUploads(id)
         if entryIsMissing(metadata(receipts, id)) {

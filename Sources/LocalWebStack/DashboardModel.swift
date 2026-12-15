@@ -267,10 +267,13 @@ final class DashboardModel: ObservableObject {
     @Published var panel: Panel?
     @Published private(set) var saves: [String: RestoreProgress] = [:]
     @Published private(set) var quitWaitingFor: String?
+    @Published private(set) var hyperVProgress: RestoreProgress?
+    private var importCancellation: RedmineImportCancellation?
     @Published private(set) var cancellingSave = false
     @Published private var pausedSites: Set<UUID> = []
     private var activeCancellation: RedmineSaveCancellation?
     private var quitCancellation: RedmineSaveCancellation?
+    @Published private var quitLockWait: RestoreDetail?
 
     var scheduledSaveSite: String? {
         guard backupMonitor.saving else { return nil }
@@ -300,12 +303,16 @@ final class DashboardModel: ObservableObject {
     func cancelQuitSave() {
         guard quitState == .preparing || quitState == .saving, quitCancellation != nil else { return }
         cancellingSave = true
+        if let importCancellation {
+            importCancellation.cancel()
+            return
+        }
         activeCancellation?.cancel()
         quitCancellation?.cancel()
     }
 
     var canCancelQuitSave: Bool {
-        quitCancellation != nil && (quitState == .saving || quitWaitingFor != nil)
+        quitCancellation != nil && (quitState == .saving || quitWaitingFor != nil || quitLockWait != nil || importCancellation != nil)
     }
 
     @Published private(set) var verificationProgress: RestoreProgress?
@@ -1368,6 +1375,10 @@ final class DashboardModel: ObservableObject {
     }
 
     var quitProgressLabel: String? {
+        if let quitLockWait { return appText("restore.detail." + quitLockWait.rawValue) }
+        if quitState == .preparing, let hyperVProgress {
+            return appText(hyperVProgress.operation == .hyperV(checkOnly: true) ? "progress.inspect.running" : "progress.import.running")
+        }
         if stack.redmineOnly {
             if quitState == .stopping { return appText("redmine.quit-finalizing") }
             if quitState == .preparing || quitState == .saving { return appText("redmine.quit-saving") }
@@ -1385,7 +1396,7 @@ final class DashboardModel: ObservableObject {
         guard quitState.request() else { return }
         let requestedAt = Date()
         // Move an import into the inline panel so the sheet cannot obscure quit preparation.
-        if restoreProgress?.importing == true, panel == .createSite { panel = nil }
+        if restoreProgress?.importing == true || hyperVProgress != nil, panel == .createSite { panel = nil }
         redmineQuitSites = []
         quitPreparationDrawn = false
         quitLog.info("DB save preparation state published")
@@ -1444,9 +1455,12 @@ final class DashboardModel: ObservableObject {
                     if let failure = error as? ShutdownSaveFailure { retrying = failure.attemptedSites }
                     quitSaveName = nil
                     quitState.fail()
-                    await refreshConfiguration()
+                    // A cancelled lock wait must not re-enter dashboard() on that same lock.
+                    if quitCancellation?.requested != true { await refreshConfiguration() }
                     let reason: String
-                    if quitCancellation?.requested == true {
+                    if !save {
+                        reason = await safeError(error)
+                    } else if quitCancellation?.requested == true {
                         reason = Localization.text(RedmineBackupCause.cancelled.rawValue, arguments: [])
                     } else {
                         let failures = redmineQuitSites.compactMap { row -> String? in
@@ -1468,6 +1482,9 @@ final class DashboardModel: ObservableObject {
                         } else { quitState.discard() }
                     case .discard:
                         quitState.confirmDiscard()
+                        quitCancellation = nil
+                        cancellingSave = false
+                        redmineQuitSites = []
                         save = false
                         quitState.discard()
                     case .cancel:
@@ -1513,6 +1530,7 @@ final class DashboardModel: ObservableObject {
     }
 
     private enum QuitEvent: Sendable {
+        case waiting(RestoreDetail)
         case phase(LocalStack.ShutdownProgress)
         case step(String, RestoreEvent)
     }
@@ -1522,7 +1540,7 @@ final class DashboardModel: ObservableObject {
         let cancellation = save ? quitCancellation : nil
         let worker = Task.detached(priority: .userInitiated) { [stack] in
             defer { updates.finish() }
-            let reporter = RedmineShutdownReporter(quitRequestedAt: requestedAt) { site in
+            let reporter = RedmineShutdownReporter(quitRequestedAt: requestedAt, waiting: { updates.yield(.waiting($0)) }) { site in
                 RedmineRestoreReporter(id: UUID()) { updates.yield(.step(site, $0)) }
             }
             return try stack.shutDown(saveChanges: save, cancellation: cancellation, reporter: reporter) {
@@ -1531,6 +1549,8 @@ final class DashboardModel: ObservableObject {
         }
         for await event in events {
             switch event {
+            case .waiting(let detail):
+                quitLockWait = detail
             case .step(let id, let value):
                 if saves[id]?.id != value.operationID {
                     let creation = configuration?.sites.first { $0.id == id }?.redmineCreationID
@@ -1539,6 +1559,7 @@ final class DashboardModel: ObservableObject {
                 }
                 saves[id]?.receive(value)
             case .phase(let phase):
+                quitLockWait = nil
                 await showQuitProgress(phase, display: display)
                 if case .redmine(let id, _, let state) = phase {
                     switch state {
@@ -1551,6 +1572,7 @@ final class DashboardModel: ObservableObject {
                 }
             }
         }
+        quitLockWait = nil
         return try await worker.value
     }
 
@@ -1638,7 +1660,7 @@ final class DashboardModel: ObservableObject {
                     messageNeedsAttention = true
                 }
             }
-            await refreshConfiguration(selecting: siteToSelect)
+            if !cancellingSave { await refreshConfiguration(selecting: siteToSelect) }
             operation = nil
             task = nil
             if observeDatabaseAfter && dashboardObservesDatabase { databaseObservationAfterOperation = true }
@@ -1963,9 +1985,36 @@ extension DashboardModel {
 
     func importRedmine(_ folder: URL?, id: String, name: String?, retry: Bool,
                        cancellation: RedmineImportCancellation, checkOnly: Bool = false,
-                       step: (RestoreEvent) -> Void = { _ in }, operationID: UUID = UUID(),
+                       step: @escaping (RestoreEvent) -> Void = { _ in }, operationID: UUID = UUID(),
                        perform: (@Sendable (LocalStack, (RedmineImportProgress) -> Void) throws -> RedmineImportReport)? = nil,
-                       progress: (RedmineImportProgress) -> Void) async throws -> RedmineImportReport {
+                       progress: @escaping (RedmineImportProgress) -> Void) async throws -> RedmineImportReport {
+        // Register before yielding. Closing the sheet must not detach the import
+        // from quit, and cancelling it must not cancel the subsequent backup.
+        guard !busy else { throw CancellationError() }
+        operation = appText(checkOnly ? "progress.inspect.running" : "progress.import.running")
+        hyperVProgress = RestoreProgress(site: id, importing: true, id: operationID, operation: .hyperV(checkOnly: checkOnly))
+        importCancellation = cancellation
+        let job = Task {
+            defer {
+                hyperVProgress = nil
+                importCancellation = nil
+                cancellingSave = false
+                operation = nil
+                task = nil
+            }
+            return try await performHyperVImport(folder, id: id, name: name, retry: retry, cancellation: cancellation,
+                                                checkOnly: checkOnly, step: step, operationID: operationID,
+                                                perform: perform, progress: progress)
+        }
+        task = Task { _ = await job.result }
+        return try await job.value
+    }
+
+    private func performHyperVImport(_ folder: URL?, id: String, name: String?, retry: Bool,
+                                    cancellation: RedmineImportCancellation, checkOnly: Bool,
+                                    step: (RestoreEvent) -> Void, operationID: UUID,
+                                    perform: (@Sendable (LocalStack, (RedmineImportProgress) -> Void) throws -> RedmineImportReport)?,
+                                    progress: (RedmineImportProgress) -> Void) async throws -> RedmineImportReport {
         let (events, updates) = AsyncStream<ImportEvent>.makeStream()
         let worker = Task.detached(priority: .userInitiated) { [stack] in
             defer { updates.finish() }
@@ -1983,7 +2032,9 @@ extension DashboardModel {
             case .status(let value):
                 if value.failure == nil { progress(value) }
                 else { progress(await Task.detached { [stack] in value.forDashboard(stack) }.value) }
-            case .step(let value): step(value)
+            case .step(let value):
+                hyperVProgress?.receive(value)
+                step(value)
             }
         }
         let result = try await worker.value
