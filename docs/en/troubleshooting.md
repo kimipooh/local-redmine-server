@@ -9,6 +9,7 @@ Start with the failed step and the site’s current status. **Service logs** sho
 - **Missing software**. Run **Check Required Software…**. If a package or module is missing, install the required Homebrew formula and check again. Confirm Ruby and Bundler versions.
 - **Port in use**. Another process may already be listening. Compare the reported port with other running sites. Stop the conflicting service if you control it, or choose a free manual LAN port and restart if the conflict is on the LAN.
 - **Redmine or MariaDB fails to start**. Find the first failing service in the logs. If MariaDB fails, check the 11.8 installation and disk space. If Puma fails after a Ruby change, check compatibility with the installed Redmine and gems. Starting alone does not reinstall gems.
+- **After a power loss or forced quit**. Try **Start** first. The app clears stale service records once it verifies that the previous processes exited and the database socket and ports are free. If only the supervisor exited, choose **Stop**, then **Start**. Stop requires the services to match their launch records. If ownership remains uncertain, check **Service logs**, save other work and restart your Mac. Do not delete PID files or kill processes by PID.
 - **Sign-in fails or Apache returns HTTP 503**. Periodic backups wait one minute after the app detects a fully running site. If a manual, periodic or quit backup shows **Paused for backup**, wait for Redmine to resume, then reload the page. If no backup is running or the error persists after resumption, check Puma and Apache in **Service logs**.
 - **Out of space**. A compressed backup can expand considerably. Check free space on both the local and backup volumes. Free space outside the site and recovery folders before retrying.
 
@@ -21,6 +22,8 @@ Start with the failed step and the site’s current status. **Service logs** sho
 - **The previous backup was interrupted**. The last save did not finish. After an unexpected exit, the app confirms that no save still holds the lock before marking an unfinished run as interrupted. Earlier good generations remain available. Check service status, start the site if needed and use **Back Up Now** to save again.
 
 In **Show Details**, find the operation ID and time. Click **Open Log** to open the site’s `logs/operations.log`. Follow the same ID through the steps and any interruption, timeout, recovery or cleanup events. Check the onscreen details for the original error, which the log omits.
+
+The next backup removes only temporary folders it can verify came from a save on this site. Older unmarked `.work-*` folders remain. In the log, `staleCleanup` means removal succeeded and `staleCleanupFailed` means verification or removal failed. For a quit backup, the time of `quitRequested` marks the start of the save. Check `quitRequestedAt` for the time the app received the quit request.
 
 ### Schedule, generation and restore problems
 

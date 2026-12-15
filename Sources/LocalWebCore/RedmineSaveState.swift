@@ -209,7 +209,8 @@ extension LocalStack {
             if cancellation?.requested == true { throw RedmineBackupCause.cancelled.error }
             func update(_ state: RedmineQuitSaveState) { progress(.redmine(site.id, site.name, state)) }
             do {
-                let result = try saveRedmine(id: site.id, quitting: true, cancellation: cancellation, reporter: reporter?.site(site.id)) { phase in
+                let result = try saveRedmine(id: site.id, quitting: true, quitRequestedAt: reporter?.quitRequestedAt,
+                                             cancellation: cancellation, reporter: reporter?.site(site.id)) { phase in
                     switch phase {
                     case .checking: update(.waiting)
                     case .saving: update(.saving)

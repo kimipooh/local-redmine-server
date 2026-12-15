@@ -102,14 +102,14 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        quitLog.info("applicationShouldTerminate received")
+        quitLog.notice("applicationShouldTerminate received")
         let request = model.quitState.terminationRequest
         if request == .terminate { return .terminateNow }
         let reason = QuitResponse.reason(in: NSAppleEventManager.shared().currentAppleEvent)
         let response = quitResponse.request(reason: reason)
         guard request == .begin else { return response }
         model.requestQuit(completion: { [self] allowed in
-            quitLog.info("AppKit termination reply: \(allowed, privacy: .public)")
+            quitLog.notice("AppKit termination reply: \(allowed, privacy: .public)")
             switch quitResponse.complete(allowed) {
             case .terminate: sender.terminate(nil)
             case .reply(let allowed): sender.reply(toApplicationShouldTerminate: allowed)
@@ -139,7 +139,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        quitLog.info("applicationWillTerminate received")
+        quitLog.notice("applicationWillTerminate received")
     }
 
     @objc private func sheetDidBecomeKey(_ notification: Notification) {

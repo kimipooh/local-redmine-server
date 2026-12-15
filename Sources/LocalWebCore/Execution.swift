@@ -199,7 +199,8 @@ func changedSupervisorPath(_ process: ProcessIdentity, home: URL, site: String, 
 @discardableResult
 func spawn(_ service: String, executable: URL, arguments: [String], layout: Layout,
            environment: [String: String], launcher: (URL, [String])? = nil,
-           dataDirectory: FolderIdentity? = nil, databaseAdminIntent: UUID? = nil, reapOnExit: Bool = false) throws -> ProcessIdentity {
+           dataDirectory: FolderIdentity? = nil, databaseAdminIntent: UUID? = nil, reapOnExit: Bool = false,
+           launchParent: ProcessIdentity? = nil) throws -> ProcessIdentity {
     #if DEBUG
     if let reject = ExecutionProbe.reject {
         reject(service)
@@ -235,7 +236,7 @@ func spawn(_ service: String, executable: URL, arguments: [String], layout: Layo
     guard let child = identity(pid) else { throw LocalWebError(StoredMessage("execution.cannot-read-process-start-time")) }
     let expected = ProcessIdentity(pid: pid, start: child.start, executable: executable.path)
     try encode(ServiceRecord(process: expected, transition: .starting, error: nil, dataDirectory: dataDirectory,
-                             databaseAdminIntent: databaseAdminIntent, launchRoot: FolderIdentity(layout.root)),
+                             databaseAdminIntent: databaseAdminIntent, launchRoot: FolderIdentity(layout.root), launchParent: launchParent),
                to: layout.record(service))
     var token: UInt8 = 1
     guard write(gate, &token, 1) == 1 else { throw LocalWebError(StoredMessage("execution.cannot-start-process")) }

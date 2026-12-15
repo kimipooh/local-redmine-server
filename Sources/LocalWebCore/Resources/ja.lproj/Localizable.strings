@@ -636,6 +636,7 @@
 "redmine.backup-lock-lost" = "Redmine 用 MariaDB のバックアップ読み取りロックが解除されました。";
 "redmine.backup-versions-unavailable" = "Redmine のバックアップに記録するバージョン情報を取得できません。";
 "redmine.database-dump-failed" = "Redmine の DB ダンプに失敗しました。";
+"redmine.database-dump-detail" = "Redmine の DB ダンプに失敗しました。%1$@";
 "redmine.database-compression-failed" = "Redmine の DB ダンプを圧縮できませんでした。";
 "redmine.backup-configuration-unavailable" = "Redmine のバックアップ設定または添付の保存先を読み取れません。";
 "redmine.record-counts-unavailable" = "Redmine のレコード件数を確認できません。";
@@ -692,7 +693,7 @@
 "redmine.non-root-required" = "Redmine には root 以外のサービスユーザーが必要です。";
 "redmine.cli-executable-missing" = "localredmine の実行ファイルが見つかりません。";
 "redmine.installation-required" = "先に Redmine のインストールを完了してください。";
-"redmine.process-ownership-unverified" = "プロセス %1$@ の所有者を確認できません。";
+"redmine.process-ownership-unverified" = "プロセス %1$@ の所有者を確認できません。サイトを停止してから起動してください。確認できない場合はサービスログを確認し、Mac を再起動してください。PID ファイルは削除しないでください。";
 "redmine.temporary-db-identity-unverified" = "Redmine の一時 MariaDB プロセスを識別できません。";
 "redmine.signal-failed" = "Redmine の %1$@ に SIGTERM を送信できません。%2$@";
 "redmine.child-shutdown-unverified" = "Redmine の %1$@ の停止を確認できません。";

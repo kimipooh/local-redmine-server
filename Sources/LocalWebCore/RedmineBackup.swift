@@ -4,6 +4,57 @@ import OSLog
 
 struct RedmineAutomaticSaveSkipped: Error {}
 
+// Only saves use this namespace. The site lease and root lock cover the
+// sweep, creation and normal cleanup, including stops during verification.
+private struct RedmineSaveWork: Codable {
+    static let prefix = ".work-save-"
+    static let marker = ".save.json"
+    let id: UUID
+    let creationID: UUID
+    let folder: FolderIdentity
+
+    static func create(_ context: RedmineContext, id: UUID) throws -> (URL, FolderIdentity) {
+        let work = context.files.root.appending(path: prefix + id.uuidString)
+        guard mkdir(work.path, 0o700) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let record = Self(id: id, creationID: context.creationId, folder: try FolderIdentity(work))
+        try writeRedminePrivate(JSONEncoder().encode(record), to: work.appending(path: marker))
+        return (work, record.folder)
+    }
+
+    static func remove(_ work: URL, context: RedmineContext, id: UUID, expected: FolderIdentity? = nil) throws {
+        var info = stat()
+        guard lstat(work.path, &info) == 0, info.st_uid == geteuid(),
+              info.st_mode == (S_IFDIR | 0o700) else { throw CreationMismatch() }
+        let folder = try FolderIdentity(work)
+        if let expected, folder != expected { throw CreationMismatch() }
+        let fd = open(work.appending(path: marker).path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw CreationMismatch() }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        guard fstat(fd, &info) == 0, info.st_uid == geteuid(), info.st_mode == (S_IFREG | 0o600),
+              info.st_nlink == 1, (1...4096).contains(info.st_size),
+              let data = try file.read(upToCount: 4096), data.count == info.st_size else { throw CreationMismatch() }
+        let record = try JSONDecoder().decode(Self.self, from: data)
+        guard record.id == id, record.creationID == context.creationId, record.folder.volumeUUID != nil,
+              record.folder == folder, try FolderIdentity(work) == folder else { throw CreationMismatch() }
+        try fs.removeItem(at: work)
+    }
+
+    static func sweep(_ context: RedmineContext, run: RedmineRunRecorder) {
+        do {
+            let root = context.files.root
+            for name in try fs.contentsOfDirectory(atPath: root.path) where name.hasPrefix(prefix) {
+                guard let id = UUID(uuidString: String(name.dropFirst(prefix.count))),
+                      name == prefix + id.uuidString, id != run.id else { continue }
+                do {
+                    try remove(root.appending(path: name), context: context, id: id)
+                    run.event(.staleCleanup)
+                } catch { run.event(.staleCleanupFailed) }
+            }
+        } catch { run.event(.staleCleanupFailed) }
+    }
+}
+
 #if DEBUG
 enum RedmineBackupProbe {
     @TaskLocal static var capture: (@Sendable (RedmineConfiguration, URL, URL, RedmineTermination) throws -> RedmineCapture)?
@@ -112,6 +163,7 @@ extension LocalStack {
     }
 
     func saveRedmine(id: String, handoffFrom expectedCreationID: UUID? = nil, quitting: Bool,
+                     quitRequestedAt: Date? = nil,
                      scheduled: (creationID: UUID, lastSuccess: Date?, fullGeneration: UUID, ticket: RedmineCalendarTicket?)? = nil,
                      clock: RedmineScheduleClock = .init(), started: TimeInterval = 0, retry: Int = 0,
                      cancellation: RedmineSaveCancellation? = nil, reporter: RedmineRestoreReporter? = nil,
@@ -176,7 +228,7 @@ extension LocalStack {
             }
             run.trace = trace
             run.event(.lockWait, elapsed: waited)
-            if quitting { run.event(.quitRequested) }
+            if quitting { run.event(.quitRequested, quitRequestedAt: quitRequestedAt) }
             run.event(.begin)
             if attempt != nil {
                 run.checkpoint()
@@ -202,6 +254,7 @@ extension LocalStack {
                       try hasRedmineMarker(context.app, journal: journal),
                       try hasRedmineMarker(context.files.data, journal: journal) else { throw CreationMismatch() }
                 if registered { try journal.verify(context) }
+                RedmineSaveWork.sweep(context, run: run)
                 let scope = try requireRedmineMaintenanceAccess(id, forQuitSave: quitting)
                 run.event(scope == .full ? .full : scope == .db ? .db : .stopped)
                 if automatic, scope != .full {
@@ -225,15 +278,13 @@ extension LocalStack {
                 if periodic?.intervalRun == nil { run.checkpoint() }
                 trace?.saving(.saveCheck, running: scope == .full)
                 let history = try store.saveHistory(journal)
-                let work = try redmineWorkDirectory(context)
-                let workIdentity = try FolderIdentity(work)
+                let (work, workIdentity) = try RedmineSaveWork.create(context, id: run.id)
                 var published = false
                 defer {
                     if !published { trace?.preserveFailureLocation() }
                     trace?.saving(.cleanUp)
                     do {
-                        guard try FolderIdentity(work) == workIdentity else { throw CreationMismatch() }
-                        try removeIfPresent(work)
+                        try RedmineSaveWork.remove(work, context: context, id: run.id, expected: workIdentity)
                         run.event(.cleanup)
                     } catch {
                         run.cleanupFailed(error)
@@ -765,8 +816,12 @@ private func captureRedmineBackup(_ config: RedmineConfiguration, into contents:
                        environment: config.environment, timeout: 3600, outputFile: sql,
                        cancelled: { termination.requested })
     try dump.checkBackupCommand(.dump)
-    _ = try RedmineArchive.regularSize(sql)
-    try checkDumpTrailer(sql)
+    do {
+        _ = try RedmineArchive.regularSize(sql)
+        try checkDumpTrailer(sql)
+    } catch where RedmineBackupCause.classify(error) == .unknown {
+        throw LocalWebError(.localized("redmine.database-dump-detail", [StoredMessage(error)]))
+    }
     let counts = try redmineCounts(db)
     run.trace?.saving(.collectFiles)
     run.event(.attachments)

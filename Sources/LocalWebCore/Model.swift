@@ -307,6 +307,7 @@ struct ServiceRecord: Codable, Sendable {
     var databaseAdminIntent: UUID?
     var scopeProtocol: Int?
     var launchRoot: FolderIdentity?
+    var launchParent: ProcessIdentity?
     var errorMessage: StoredMessage?
 }
 

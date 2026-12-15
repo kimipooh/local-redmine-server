@@ -1129,7 +1129,7 @@ public extension LocalStack {
             }
         }
         let quitLog = Logger(subsystem: "org.localredmineserver.app", category: "quit")
-        quitLog.info("Shutdown waiting for stack lock")
+        quitLog.notice("Shutdown waiting for stack lock")
         func perform() throws -> DatabaseSaveReport {
             try locked {
                 if quitting && saveChanges {
@@ -1155,7 +1155,7 @@ public extension LocalStack {
                 if let held, let frozen, frozen.process != held { throw CreationMismatch() }
                 let expectedDatabase = frozen?.process ?? held
 
-                quitLog.info("Shutdown acquired stack lock")
+                quitLog.notice("Shutdown acquired stack lock")
                 cleanComparisonFiles()
                 var report = DatabaseSaveReport()
                 if saveChanges {

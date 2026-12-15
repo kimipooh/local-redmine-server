@@ -1383,6 +1383,7 @@ final class DashboardModel: ObservableObject {
                      waitForPreparationFrame: @escaping () async -> Void = {},
                      choose: @escaping (String) -> QuitChoice) {
         guard quitState.request() else { return }
+        let requestedAt = Date()
         // Move an import into the inline panel so the sheet cannot obscure quit preparation.
         if restoreProgress?.importing == true, panel == .createSite { panel = nil }
         redmineQuitSites = []
@@ -1413,14 +1414,14 @@ final class DashboardModel: ObservableObject {
             await admin?.value
             await waitForPreparationFrame()
             if let periodic {
-                quitLog.info("Waiting for the periodic Redmine save")
+                quitLog.notice("Waiting for the periodic Redmine save")
                 _ = await periodic.value
-                quitLog.info("Periodic Redmine save completed")
+                quitLog.notice("Periodic Redmine save completed")
             }
             if let pending {
-                quitLog.info("Waiting for the dashboard operation")
+                quitLog.notice("Waiting for the dashboard operation")
                 await pending.value
-                quitLog.info("Dashboard operation completed")
+                quitLog.notice("Dashboard operation completed")
             }
             quitWaitingFor = nil
             var save = true
@@ -1428,7 +1429,7 @@ final class DashboardModel: ObservableObject {
             while true {
                 do {
                     if save, quitCancellation?.requested == true { throw CancellationError() }
-                    let report = try await performShutdown(save: save, retrying: retrying, display: displayProgress)
+                    let report = try await performShutdown(save: save, retrying: retrying, requestedAt: requestedAt, display: displayProgress)
                     quitSaveName = nil
                     let result = stack.redmineOnly && save && !redmineQuitSites.isEmpty
                         ? redmineQuitSites.map { $0.name + "\n" + $0.summary }.joined(separator: "\n\n") : report.text
@@ -1491,9 +1492,9 @@ final class DashboardModel: ObservableObject {
         quitLog.info("DB save preparation frame drawn")
     }
 
-    private func performShutdown(save: Bool, retrying: Set<String>, display: () -> Void) async throws -> DatabaseSaveReport {
+    private func performShutdown(save: Bool, retrying: Set<String>, requestedAt: Date, display: () -> Void) async throws -> DatabaseSaveReport {
         if stack.redmineOnly {
-            return try await performRedmineShutdown(save: save, display: display)
+            return try await performRedmineShutdown(save: save, requestedAt: requestedAt, display: display)
         }
         let (events, continuation) = AsyncStream<(LocalStack.ShutdownProgress, DispatchSemaphore)>.makeStream()
         let worker = Task.detached(priority: .userInitiated) { [stack] in
@@ -1516,12 +1517,12 @@ final class DashboardModel: ObservableObject {
         case step(String, RestoreEvent)
     }
 
-    private func performRedmineShutdown(save: Bool, display: () -> Void) async throws -> DatabaseSaveReport {
+    private func performRedmineShutdown(save: Bool, requestedAt: Date, display: () -> Void) async throws -> DatabaseSaveReport {
         let (events, updates) = AsyncStream<QuitEvent>.makeStream()
         let cancellation = save ? quitCancellation : nil
         let worker = Task.detached(priority: .userInitiated) { [stack] in
             defer { updates.finish() }
-            let reporter = RedmineShutdownReporter { site in
+            let reporter = RedmineShutdownReporter(quitRequestedAt: requestedAt) { site in
                 RedmineRestoreReporter(id: UUID()) { updates.yield(.step(site, $0)) }
             }
             return try stack.shutDown(saveChanges: save, cancellation: cancellation, reporter: reporter) {

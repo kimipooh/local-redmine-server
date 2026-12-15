@@ -636,6 +636,7 @@
 "redmine.backup-lock-lost" = "Redmine MariaDB backup read lock was lost.";
 "redmine.backup-versions-unavailable" = "Cannot read Redmine backup version information.";
 "redmine.database-dump-failed" = "Redmine database dump failed.";
+"redmine.database-dump-detail" = "Redmine database dump failed. %1$@";
 "redmine.database-compression-failed" = "Redmine database compression failed.";
 "redmine.backup-configuration-unavailable" = "Cannot read Redmine backup configuration or attachment storage path.";
 "redmine.record-counts-unavailable" = "Cannot verify Redmine record counts.";
@@ -692,7 +693,7 @@
 "redmine.non-root-required" = "Redmine requires a non-root service user.";
 "redmine.cli-executable-missing" = "Cannot find the localredmine executable.";
 "redmine.installation-required" = "Complete the Redmine installation first.";
-"redmine.process-ownership-unverified" = "Cannot verify process ownership: %1$@.";
+"redmine.process-ownership-unverified" = "Cannot verify process ownership: %1$@. Try Stop, then Start. If verification still fails, check the service logs and restart your Mac. Do not delete PID files.";
 "redmine.temporary-db-identity-unverified" = "Cannot confirm the temporary Redmine MariaDB process identity.";
 "redmine.signal-failed" = "Cannot send SIGTERM to Redmine %1$@: %2$@";
 "redmine.child-shutdown-unverified" = "Cannot confirm Redmine %1$@ stopped.";

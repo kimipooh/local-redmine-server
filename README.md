@@ -37,6 +37,8 @@ Web access, including sign-in, pauses during the database dump and attachment ca
 
 A quit backup can take more than a minute. Wait or choose **Cancel Backup**. Do not force quit. [After a failure or interruption](docs/en/troubleshooting.md#if-the-app-seems-unresponsive-during-backup), check service recovery as well as the save and publication results. Follow **Next step** and use **Open Log** to inspect the site’s `logs/operations.log`.
 
+After a power loss, try **Start** first. If only the supervisor exited, choose **Stop**, then **Start**. The next backup removes verified temporary folders from interrupted saves on this site.
+
 To [move to another Mac](docs/en/another-mac.md), stop the source site and end database administration. Once Apache and Puma have stopped, choose **Save to the Shared Folder**. Wait for the whole Data Folder to finish copying or syncing before restoring. After handoff, use the site only on the destination Mac. Never sync the Local Environment Folder containing the live database.
 
 ## Guides

@@ -60,7 +60,7 @@ package struct RedmineRun: Codable, Identifiable, Sendable {
                      "redmine.invalid-backup-receipt", "redmine.invalid-backup-manifest": self = .archive
                 case "redmine.attachment-content-mismatch", "redmine.attachment-count-changed",
                      "redmine.attachment-list-mismatch", "redmine.invalid-attachment-reference": self = .attachments
-                case "redmine.database-dump-failed", "redmine.database-compression-failed": self = .database
+                case "redmine.database-dump-failed", "redmine.database-dump-detail", "redmine.database-compression-failed": self = .database
                 case "redmine.backup-unsupported-objects": self = .unsupported
                 default: self = .other
                 }
@@ -278,9 +278,9 @@ final class RedmineRunRecorder {
     func recovered(_ error: Error? = nil) {
         run.recovery = error == nil ? .confirmed : .failed
         run.recoveryCause = error.map(RedmineRecoveryCause.init)
+        checkpoint()
         if run.recoveryCause == .responseTimeout { event(.timeout) }
         event(error == nil ? .responding : .recoveryFailed)
-        trace?.record(run)
     }
 
     func cleanupFailed(_ error: Error) {
@@ -289,9 +289,10 @@ final class RedmineRunRecorder {
         event(.cleanupFailed)
     }
 
-    func event(_ event: RedmineOperationLog.Event, stage: RedmineRun.Stage? = nil, elapsed: TimeInterval? = nil) {
+    func event(_ event: RedmineOperationLog.Event, stage: RedmineRun.Stage? = nil, elapsed: TimeInterval? = nil,
+               quitRequestedAt: Date? = nil) {
         RedmineOperationLog.write(context, run: run, stage: stage ?? self.stage, event: event, at: clock.now(),
-                                  elapsed: elapsed ?? max(0, clock.elapsed() - start))
+                                  elapsed: elapsed ?? max(0, clock.elapsed() - start), quitRequestedAt: quitRequestedAt)
     }
 
     init(_ context: RedmineContext, trigger: RedmineRun.Trigger, clock: RedmineScheduleClock = .init(),
@@ -381,10 +382,12 @@ enum RedmineOperationLog {
         case begin, end, selected, lockWait, timeout, quitRequested, interruption
         case full, db, stopped, pauseRequested, paused, pauseFailed, resumeRequested, responding, recoveryFailed
         case database, attachments, archive, verification, cleanup, cleanupFailed
+        case staleCleanup, staleCleanupFailed
     }
 
     struct Entry: Codable {
         let at: Date
+        let quitRequestedAt: Date?
         let id: UUID
         let site: String
         let creationID: UUID
@@ -406,9 +409,9 @@ enum RedmineOperationLog {
     static let limit = 512 * 1024
 
     static func write(_ context: RedmineContext, run: RedmineRun, stage: RedmineRun.Stage,
-                      event: Event, at: Date, elapsed: TimeInterval) {
+                      event: Event, at: Date, elapsed: TimeInterval, quitRequestedAt: Date? = nil) {
         guard matches(context.site.id, #"^[a-z][a-z0-9_-]{0,31}\z"#) else { return }
-        let entry = Entry(at: at, id: run.id, site: context.site.id, creationID: context.creationId,
+        let entry = Entry(at: at, quitRequestedAt: quitRequestedAt, id: run.id, site: context.site.id, creationID: context.creationId,
                           generationID: run.generationID, trigger: run.trigger, stage: stage, event: event,
                           elapsed: elapsed, result: run.inProgress == false ? run.result : nil,
                           cause: run.cause, causeCode: run.causeCode, cleanupCause: run.cleanupCause,

@@ -12,6 +12,7 @@ English · [日本語](CHANGELOG.ja.md)
 - Manual, periodic and quit backups, publication, integrity checks and Hyper-V imports show steps, elapsed time, measured progress where available and results. **Cancel Backup** is available while quitting, including while waiting for a periodic backup.
 - Check local save, service recovery and shared folder publication separately. Failure messages and recent runs give cause-specific instructions, with recovery first if it also failed. Match the operation ID in **Show Details** to the site’s `logs/operations.log`.
 - After an unexpected exit, the app marks unfinished backups as interrupted once it confirms that no save holds the lock. Earlier good generations remain available.
+- Start checks for stale service records after a power loss. Stop can shut down verified services that outlived their supervisor. The next backup removes verified temporary folders from interrupted saves. Run history now records recovery immediately, and diagnostics identify database dump failures and the time of the quit request.
 - Site ID suggestions for saved generations and Hyper-V folders now load in the background. Changing the selection discards earlier suggestions and errors, and typing an ID preserves it.
 
 ## 1.1.0 - 2026-12-13

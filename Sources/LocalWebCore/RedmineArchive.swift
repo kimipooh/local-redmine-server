@@ -36,6 +36,7 @@ package enum RedmineBackupCause: String, Codable, Sendable, CaseIterable {
     package static func classify(_ error: Error) -> Self {
         if let ownership = error as? RedmineOwnershipFailure, ownership.timedOut { return .timeout }
         if let failure = error as? LocalWebError, case .localized(let key, _) = failure.message {
+            if key == "redmine.database-dump-detail" { return .dump }
             return Self(rawValue: key) ?? .unknown
         }
         if let posix = error as? POSIXError {
@@ -72,6 +73,10 @@ extension CommandResult {
     }
 
     func checkBackupCommand(_ fallback: RedmineBackupCause = .unknown) throws {
+        if fallback == .dump, !cancelled, !timedOut, signal == nil, let ioError,
+           RedmineBackupCause.classify(POSIXError(POSIXErrorCode(rawValue: ioError) ?? .EIO)) == .unknown {
+            throw LocalWebError(StoredMessage("redmine.database-dump-detail", String(cString: strerror(ioError))))
+        }
         try checkBackupInterruption()
         if !ok {
             // LC_ALL=C. Do not forward stderr (it can contain private names).

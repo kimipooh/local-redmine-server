@@ -5998,3 +5998,143 @@ extension RedmineTests {
         }
     }
 }
+
+extension RedmineTests {
+    func testAfterKillSaveRemovesOnlyVerifiedScratch() throws {
+        try withQuitSaveFixture { stack, context, _ in
+            struct Marker: Encodable {
+                let id, creationID: UUID
+                let folder: FolderIdentity
+            }
+            let root = context.files.root
+            func candidate(_ kind: String) throws -> URL {
+                let id = UUID()
+                let work = root.appending(path: ".work-save-\(id)")
+                try directory(work, privateAccess: true)
+                if kind == "unmarked" { return work }
+                let marker = Marker(id: kind == "operation" ? UUID() : id,
+                                    creationID: kind == "site" ? UUID() : context.creationId,
+                                    folder: try FolderIdentity(kind == "replaced" ? root : work))
+                let file = work.appending(path: ".save.json")
+                try writeRedminePrivate(JSONEncoder().encode(marker), to: file)
+                if kind == "permission" { XCTAssertEqual(chmod(file.path, 0o644), 0) }
+                if kind == "directory" { XCTAssertEqual(chmod(work.path, 0o755), 0) }
+                if kind == "link" {
+                    let target = root.appending(path: "outside-marker")
+                    try fs.moveItem(at: file, to: target)
+                    try fs.createSymbolicLink(at: file, withDestinationURL: target)
+                }
+                return work
+            }
+            let old = try candidate("valid")
+            let other = try redmineWorkDirectory(context)
+            let link = root.appending(path: ".work-save-\(UUID())")
+            try fs.createSymbolicLink(at: link, withDestinationURL: other)
+            let keep = try ["unmarked", "site", "operation", "replaced", "permission", "directory", "link"].map(candidate)
+            _ = try stack.saveRedmine(id: context.site.id)
+            XCTAssertTrue(entryIsMissing(old))
+            for folder in keep + [other, link] { XCTAssertFalse(entryIsMissing(folder)) }
+            let log = try String(contentsOf: context.files.logs.appending(path: "operations.log"), encoding: .utf8)
+            XCTAssertTrue(log.contains("staleCleanup"))
+            XCTAssertTrue(log.contains("staleCleanupFailed"))
+            XCTAssertFalse(log.contains(".work-"))
+        }
+    }
+
+    func testAfterKillStartRequiresDeadGenerationAndFreeEndpoints() throws {
+        try withQuitSaveFixture { stack, context, _ in
+            let files = context.files
+            let live = try XCTUnwrap(identity(getpid()))
+            let reused = ProcessIdentity(pid: live.pid, start: live.start - 1, executable: canonical(context.settings.httpd).path)
+            func record(_ process: ProcessIdentity) throws {
+                try encode(ServiceRecord(process: process, launchRoot: try FolderIdentity(files.root)), to: files.record("apache"))
+                try save(String(process.pid), to: files.pid("apache"))
+            }
+            try record(live)
+            XCTAssertThrowsError(try retireStoppedRedmineChildren(context))
+            try record(reused)
+            XCTAssertThrowsError(try stack.stopRedmine(context, launchd: fixtureLaunchd(context), explicitStop: true))
+            XCTAssertEqual(identity(live.pid), live)
+            let socket = Endpoint.unix(context.databaseSocket.path)
+            let fd = try socket.openSocket()
+            defer { try? Endpoint.unix(context.databaseSocket.path).checkUnused() }
+            XCTAssertEqual(try socket.address { Darwin.bind(fd, $0, $1) }, 0)
+            XCTAssertEqual(listen(fd, 1), 0)
+            XCTAssertThrowsError(try retireStoppedRedmineChildren(context))
+            XCTAssertFalse(entryIsMissing(files.record("apache")))
+            close(fd)
+            let port = Endpoint.tcp(try context.journal().ports.web)
+            let listener = try port.openSocket()
+            XCTAssertEqual(try port.address { Darwin.bind(listener, $0, $1) }, 0)
+            XCTAssertEqual(listen(listener, 1), 0)
+            XCTAssertThrowsError(try retireStoppedRedmineChildren(context))
+            XCTAssertFalse(entryIsMissing(files.pid("apache")))
+            close(listener)
+            try retireStoppedRedmineChildren(context)
+            XCTAssertTrue(entryIsMissing(files.record("apache")))
+            XCTAssertTrue(entryIsMissing(files.pid("apache")))
+            XCTAssertEqual(identity(live.pid), live)
+        }
+    }
+
+    func testAfterKillMissingShortSocketDirectoryWithStaleDatabase() throws {
+        try withFixture(localName: String(repeating: "long-local-root-", count: 7)) { stack, _ in
+            let (site, journal) = try workspace(stack, installed: true)
+            try Self.makeStoppedDatabaseEvidence(site, journal: journal)
+            let files = site.files
+            XCTAssertTrue(entryIsMissing(site.socketDirectory))
+            let database = ProcessIdentity(pid: Int32.max, start: 1,
+                executable: canonical(RedmineSoftware(settings: site.settings).mariaDBServer).path)
+            try encode(ServiceRecord(process: database, dataDirectory: journal.dataIdentity,
+                                     launchRoot: journal.workspace), to: files.record("mariadb"))
+            try save("2", to: files.pid("mariadb"))
+            XCTAssertThrowsError(try retireStoppedRedmineChildren(site))
+            XCTAssertFalse(entryIsMissing(files.record("mariadb")))
+            try save(String(database.pid), to: files.pid("mariadb"))
+            try retireStoppedRedmineChildren(site)
+            try site.prepareMissingDatabaseSocketDirectory(journal)
+            XCTAssertTrue(entryIsMissing(files.record("mariadb")))
+            XCTAssertTrue(entryIsMissing(files.pid("mariadb")))
+            try requireRedminePrivate(site.socketDirectory, mode: 0o700, type: S_IFDIR)
+        }
+    }
+
+    func testQuitRequestTimePrecedesSaveAfterWaiting() throws {
+        try withQuitSaveFixture(running: true) { stack, context, _ in
+            let requestedAt = Date(timeIntervalSince1970: 1_700_000_000)
+            let reporter = RedmineShutdownReporter(quitRequestedAt: requestedAt) { _ in
+                RedmineRestoreReporter(id: UUID()) { _ in }
+            }
+            _ = try stack.saveRedmineForQuit(reporter: reporter) { _ in }
+            let log = try Data(contentsOf: context.files.logs.appending(path: "operations.log"))
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .millisecondsSince1970
+            let entries = try log.split(separator: 10).map { try decoder.decode(RedmineOperationLog.Entry.self, from: Data($0)) }
+            let event = try XCTUnwrap(entries.first { $0.event == .quitRequested })
+            XCTAssertEqual(event.quitRequestedAt, requestedAt)
+            XCTAssertGreaterThan(event.at, requestedAt)
+            XCTAssertTrue(entries.filter { $0.event != .quitRequested }.allSatisfy { $0.quitRequestedAt == nil })
+        }
+    }
+
+    func testAfterKillRecoveryCheckpointAndDumpConflict() throws {
+        try withQuitSaveFixture { _, context, _ in
+            let run = RedmineRunRecorder(context, trigger: .manual)
+            run.stage = .capture
+            run.checkpoint()
+            run.recovered()
+            try RedmineRunHistory.reconcile(context, state: nil, now: Date())
+            let prior = try XCTUnwrap(RedmineRunHistory.read(context).runs.first)
+            XCTAssertEqual(prior.recovery, .confirmed)
+            XCTAssertEqual(prior.result, .interrupted)
+            XCTAssertNil(prior.causeCode)
+            let dump = command(URL(fileURLWithPath: "/usr/bin/true"), [], outputFile: context.files.state)
+            XCTAssertEqual(dump.ioError, EEXIST)
+            XCTAssertThrowsError(try dump.checkBackupCommand(.dump)) {
+                XCTAssertEqual(RedmineBackupCause.classify($0), .dump)
+                XCTAssertEqual(RedmineRun.Cause($0), .database)
+                XCTAssertTrue($0.localizedDescription.contains(String(cString: strerror(EEXIST))))
+            }
+        }
+    }
+}

@@ -103,8 +103,12 @@ package struct RestoreEvent: Sendable {
 // The dashboard supplies non-blocking AsyncStream yields only. Backup metadata travels
 // separately from step telemetry and never becomes part of the CLI result or journal.
 public struct RedmineShutdownReporter: Sendable {
+    let quitRequestedAt: Date?
     let site: @Sendable (String) -> RedmineRestoreReporter
-    package init(_ site: @escaping @Sendable (String) -> RedmineRestoreReporter) { self.site = site }
+    package init(quitRequestedAt: Date? = nil, _ site: @escaping @Sendable (String) -> RedmineRestoreReporter) {
+        self.quitRequestedAt = quitRequestedAt
+        self.site = site
+    }
 }
 
 public struct RedmineRestoreReporter: Sendable {
