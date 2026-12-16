@@ -4,6 +4,9 @@ English · [日本語](CHANGELOG.ja.md)
 
 ## 1.2.0 - Unreleased
 
+- The app quits without a confirmation dialog once all required backups, publication, service recovery and cleanup have succeeded. It reports unverified service states and shows saved generations and next steps if anything needs attention. The quit log records why sites were skipped.
+- After a stop failure, **Retry** backs up running sites again unless you chose **Quit Without Saving**. If checks fail before services pause, you can confirm that you want to skip the backup. If publication and service recovery succeeded and only workspace cleanup failed, you can quit anyway.
+- A verified database-only LaunchDaemon keeps MariaDB running when the app quits. **Stop** is available while a LaunchAgent retries automatic startup. Before sending a signal, the app checks the PID, process start time and executable. macOS can still reuse a PID between the check and the signal.
 - The first periodic backup now uses the first confirmed normal run after creation, import or restore. Interval backups wait one full interval. Time-of-day backups skip earlier slots. You can also choose **Back Up Now** on completion.
 - Running sites now check backup tools and Rails settings before pausing Redmine. If the configuration inputs change, the backup reads the settings again while paused. The app checks for a response more frequently on resume.
 - After an interruption, the app and `redmine recover` remove verified, unused temporary data from restores, integrity checks and backups. Site details and `redmine status` show remaining folders and their sizes by site, including folders from earlier versions. Site details hide folders still in use.

@@ -629,6 +629,14 @@
 "redmine.restore-generation" = "Restore a saved generation";
 "redmine.db-status-short" = "DB";
 
+"redmine.startup-retrying" = "Retrying automatic startup";
+"redmine.quit-skipped-db" = "Skipped because only MariaDB is running.";
+"redmine.quit-skipped-trial" = "Skipped because this is a trial site.";
+"redmine.quit-skipped-unmanaged" = "Skipped because this installation is outside the managed sites.";
+"redmine.quit-anyway" = "Quit Anyway";
+"redmine.quit-next" = "Check the site status and operation log before retrying.";
+"redmine.quit-stop-failed" = "Finishing quit failed. Check the service status and logs before retrying.";
+"redmine.quit-logs" = "Open Logs";
 "redmine.quit-saving" = "Saving Redmine data…";
 "redmine.quit-service-note" = "Redmine stays running after you quit. To stop a site, use its Stop button. Scheduled backups run only while the app is open.";
 "redmine.quit-checking" = "Checking what needs to be saved";

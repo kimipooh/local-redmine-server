@@ -8422,3 +8422,580 @@ extension RedmineTests {
         }
     }
 }
+
+extension RedmineTests {
+    func testQuitUnknownChildWithoutSupervisorOrRestoreIsNotStopped() throws {
+        try withQuitSaveFixture { stack, site, probe in
+            try save("123", to: site.files.pid("apache"))
+            var failed = false
+            XCTAssertThrowsError(try stack.saveRedmineForQuit { phase in
+                if case .redmine(_, _, .failed) = phase { failed = true }
+                if case .redmine(_, _, .skippedStopped) = phase { XCTFail("Unverified Apache") }
+            })
+            XCTAssertTrue(failed)
+            XCTAssertTrue(probe.captures.isEmpty)
+            try stack.shutDown(saveChanges: false)
+            XCTAssertEqual(try String(contentsOf: site.files.pid("apache"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), "123")
+            try writeRedminePrivate(Data("{".utf8), to: site.holdFile)
+            XCTAssertThrowsError(try stack.shutDown(saveChanges: false))
+            XCTAssertFalse(entryIsMissing(site.files.pid("apache")))
+            XCTAssertFalse(entryIsMissing(site.holdFile))
+        }
+    }
+
+    func testQuitReportsDeferredCleanupFailureWithPublishedGeneration() throws {
+        try withQuitSaveFixture(running: true) { stack, site, _ in
+            var failure: RedmineSaveResult?
+            try RedmineWork.$checkpoint.withValue({ point, url in
+                if point == "beforeRename" { try? fs.moveItem(at: url, to: site.home.appending(path: "moved")) }
+            }) {
+                XCTAssertThrowsError(try stack.saveRedmineForQuit { phase in
+                    if case .redmine(_, _, .failed(_, let result)) = phase { failure = result }
+                })
+            }
+            let saved = try XCTUnwrap(failure)
+            XCTAssertTrue(saved.published)
+            XCTAssertNotNil(saved.cleanupCause)
+            XCTAssertTrue(saved.workspaceCleanupOnly)
+            XCTAssertEqual(try RedmineSaveStatus.read(site).lastResult?.cleanupCause, saved.cleanupCause)
+            XCTAssertEqual(try RedmineSaveStatus.read(site).lastResult?.generation.id, saved.generation.id)
+        }
+    }
+
+    func testStartupRetryPublishesPrivateAgentIdentityBeforeWaiting() throws {
+        try withQuitSaveFixture { stack, site, _ in
+            _ = try leave(.failed, at: site)
+            let busy = try FileHandle(forReadingFrom: site.files.data.appending(path: "ibdata1"))
+            defer { try? busy.close() }
+            let termination = RedmineTermination(handleSignals: false)
+            let current = try XCTUnwrap(identity(getpid()))
+            let file = site.files.run.appending(path: "startup-retry.json")
+            try stack.withLocalLock(at: site.supervisorLock, wait: false) {
+                XCTAssertFalse(stack.prepareAutomaticRedmineStart(site, mode: .agent, current: current,
+                    termination: termination, wait: { _ in
+                        do { try requireRedminePrivate(file, mode: 0o600, type: S_IFREG) }
+                        catch { XCTFail("Missing retry record") }
+                        termination.request()
+                    }, waitUntilRequested: { XCTFail("Termination must cancel retry") }))
+            }
+            XCTAssertTrue(entryIsMissing(file))
+        }
+    }
+}
+
+extension RedmineTests {
+    func testQuitDaemonWithoutAckAndNormalFullScope() throws {
+        try withQuitSaveFixture { stack, site, probe in
+            let job = try runFixtureSupervisor(site, mode: .daemon)
+            defer { stopFixtureSupervisor(job) }
+            let parent = try XCTUnwrap(identity(job.processIdentifier))
+            let receipt = site.files.record(RedmineSupervisorMode.daemon.record)
+            for version: Int? in [nil, 2] {
+                try encode(ServiceRecord(process: parent, scopeProtocol: version), to: receipt)
+                let before = try Data(contentsOf: receipt)
+                XCTAssertThrowsError(try stack.shutDown(saveChanges: true)) {
+                    XCTAssertTrue($0.localizedDescription.contains(coreText("redmine.scope-unsupported")))
+                }
+                XCTAssertNoThrow(try stack.shutDown(saveChanges: false))
+                XCTAssertEqual(try Data(contentsOf: receipt), before)
+                XCTAssertTrue(job.isRunning)
+            }
+            XCTAssertTrue(probe.captures.isEmpty)
+            let database = try XCTUnwrap(identity(getpid()))
+            try encode(ServiceRecord(process: database), to: site.files.record("mariadb"))
+            let full = RedmineScopeAcknowledgement(site: site.site.id, creationId: site.creationId,
+                generation: UUID(), scope: .full, supervisor: parent, database: database)
+            try site.publishScope(full)
+            try stack.shutDown(saveChanges: true)
+            try stack.shutDown(saveChanges: false)
+            XCTAssertEqual(probe.captures, [.full])
+            XCTAssertEqual(try site.acknowledgement(for: parent), full)
+            XCTAssertTrue(job.isRunning)
+        }
+    }
+
+    func testQuitDatabaseDaemonRequiresRegistrationScopeAndDatabaseEvidence() throws {
+        try withQuitSaveFixture { stack, site, probe in
+            // A disposable UNIX listener with the real defaults-file argv. No launchd job or DB is installed.
+            let program = try fixtureExecutable(site, source: """
+                #include <sys/socket.h>
+                #include <sys/un.h>
+                #include <stdlib.h>
+                #include <string.h>
+                #include <unistd.h>
+                int main(void) {
+                    struct sockaddr_un a = { .sun_family = AF_UNIX };
+                    strlcpy(a.sun_path, getenv("SOCKET"), sizeof a.sun_path);
+                    int s = socket(AF_UNIX, SOCK_STREAM, 0);
+                    if (bind(s, (void *)&a, sizeof a) || listen(s, 16)) return 1;
+                    for (;;) close(accept(s, 0, 0));
+                }
+                """)
+            let executable = RedmineSoftware(settings: site.settings).mariaDBServer
+            try directory(executable.deletingLastPathComponent(), privateAccess: true)
+            try fs.moveItem(at: program, to: executable)
+            let job = try runFixtureSupervisor(site, mode: .daemon)
+            defer { stopFixtureSupervisor(job) }
+            let parent = try XCTUnwrap(identity(job.processIdentifier))
+            let server = Process()
+            server.executableURL = executable
+            server.arguments = ["--defaults-file=\(site.files.maria.path)"]
+            server.environment = ["SOCKET": site.databaseSocket.path]
+            try directory(site.files.config, privateAccess: true)
+            try writeRedminePrivate(Data(RedmineConfiguration(context: site, journal: try site.journal()).maria().utf8),
+                                    to: site.files.maria)
+            try server.run()
+            defer { stopFixtureSupervisor(server); try? removeRedmineRecord(site.databaseSocket) }
+            let db = try XCTUnwrap(identity(server.processIdentifier))
+            XCTAssertEqual(canonical(URL(fileURLWithPath: db.executable)), canonical(executable))
+            XCTAssertTrue(eventually(seconds: 3) { (try? requireDatabasePeer(site.databaseSocket, process: db)) != nil })
+            let root = try FolderIdentity(site.files.root)
+            let data = try FolderIdentity(site.files.data)
+            let receipt = site.files.record(RedmineSupervisorMode.daemon.record)
+            try encode(ServiceRecord(process: parent, scopeProtocol: 2), to: receipt)
+            try encode(ServiceRecord(process: db, dataDirectory: data, launchRoot: root, launchParent: parent),
+                       to: site.files.record("mariadb"))
+            try save(String(db.pid), to: site.files.pid("mariadb"))
+            let ack = RedmineScopeAcknowledgement(site: site.site.id, creationId: site.creationId, generation: UUID(),
+                                                   scope: .db, supervisor: parent, database: db)
+            try site.publishScope(ack)
+            let file = site.files.root.appending(path: site.label + ".plist")
+            try writeRedminePrivate(stack.redminePlist(site, executable: URL(fileURLWithPath: parent.executable), mode: .daemon), to: file)
+            let argv = [canonical(URL(fileURLWithPath: parent.executable)).path] + (job.arguments ?? [])
+            let paths = [file, receipt, site.scopeAck, site.scopeCheckpoint, site.files.record("mariadb"),
+                         site.files.pid("mariadb"), site.files.data.appending(path: "ibdata1")]
+            let before = try paths.map { try Data(contentsOf: $0) }
+            try LocalStack.$quitLaunchd.withValue({ context in
+                RedmineLaunchd(agentDirectory: context.files.root, daemonDirectory: context.files.root) { args, _ in
+                    XCTAssertEqual(args, ["print", "system/" + context.label])
+                    let lines = [args[1] + " = {", "\tpath = " + file.path, "\tpid = " + String(parent.pid), "\targuments = {"]
+                        + argv.map { "\t\t" + $0 } + ["\t}", "}"]
+                    return .init(code: 0, text: lines.joined(separator: "\n"))
+                }
+            }) {
+                XCTAssertThrowsError(try stack.managedStopExpectation(site, database: db))
+                var skipped = false
+                try stack.shutDown(saveChanges: true) {
+                    if case .redmine(_, _, .skippedDatabaseOnly) = $0 { skipped = true }
+                }
+                XCTAssertTrue(skipped)
+                try stack.shutDown(saveChanges: false)
+                XCTAssertEqual(try paths.map { try Data(contentsOf: $0) }, before)
+                func refused() {
+                    for save in [true, false] {
+                        XCTAssertThrowsError(try stack.shutDown(saveChanges: save)) {
+                            XCTAssertTrue($0.localizedDescription.contains("LaunchDaemon"), $0.localizedDescription)
+                        }
+                    }
+                    XCTAssertTrue(server.isRunning && job.isRunning)
+                }
+                try removeRedmineRecord(site.scopeAck)
+                refused()
+                try removeRedmineRecord(site.scopeCheckpoint)
+                try site.writeScope(RedmineDatabaseHold(creationId: site.creationId, data: data, intent: UUID(), database: db), to: site.holdFile)
+                refused()
+                try removeRedmineRecord(site.holdFile)
+                try writeRedminePrivate(Data("{".utf8), to: site.scopeAck)
+                refused()
+                try site.publishScope(ack)
+                try site.writeScope(RedmineDatabaseHold(creationId: site.creationId, data: data, intent: UUID(), database: db), to: site.holdFile)
+                refused()
+                try removeRedmineRecord(site.holdFile)
+                try save("123", to: site.files.pid("apache"))
+                refused()
+                try removeRedmineRecord(site.files.pid("apache"))
+                var stopping = ack
+                stopping.stopping = true
+                try site.writeScope(stopping, to: site.scopeCheckpoint)
+                refused()
+                try site.publishScope(stopping)
+                refused()
+                try site.publishScope(ack)
+                try encode(ServiceRecord(process: db, dataDirectory: root, launchRoot: root, launchParent: parent),
+                           to: site.files.record("mariadb"))
+                refused()
+                XCTAssertTrue(probe.captures.isEmpty)
+            }
+        }
+    }
+
+    func testStartupRetryBootoutInterruptsRealSupervisorWait() throws {
+        try withQuitSaveFixture { stack, site, _ in
+            _ = try leave(.failed, at: site)
+            let busy = try FileHandle(forReadingFrom: site.files.data.appending(path: "ibdata1"))
+            defer { try? busy.close() }
+            let job = Process()
+            let binary = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appending(path: "localredmine")
+            let file = site.files.root.appending(path: site.agentFile.lastPathComponent)
+            try writeRedminePrivate(stack.redminePlist(site, executable: binary, mode: .agent), to: file)
+            job.executableURL = binary
+            job.arguments = ["--home", stack.home.path, "redmine", "supervise", "--site", site.site.id, "--mode", "agent"]
+            try job.run()
+            defer { stopFixtureSupervisor(job) }
+            XCTAssertTrue(eventually(seconds: 3) { site.startupRetry?.process.pid == job.processIdentifier })
+            let parent = try XCTUnwrap(identity(job.processIdentifier))
+            try LocalStack.$quitLaunchd.withValue({ context in
+                Self.waitingLaunchd(context, file: file, job: job, parent: parent) { try? busy.close() }
+            }) {
+                let result = try stack.stopRedmine(id: site.site.id, expectedCreationID: site.creationId)
+                XCTAssertEqual(result.scope, "stopped")
+            }
+            XCTAssertFalse(job.isRunning)
+            XCTAssertEqual(job.terminationStatus, 0)
+            XCTAssertTrue(entryIsMissing(site.startupRetryFile))
+            XCTAssertTrue(entryIsMissing(site.startupFailureFile))
+            XCTAssertTrue(try stack.supervisorProcesses(site).isEmpty)
+        }
+    }
+
+    func testStartupRetryStopBoundariesAndStaleReceipts() throws {
+        enum Moment: CaseIterable { case start, waiting, lastWait, recovered, beforeSpawn }
+        for moment in Moment.allCases {
+            try withQuitSaveFixture { stack, site, _ in
+                let job = try runFixtureSupervisor(site, mode: .agent)
+                defer { stopFixtureSupervisor(job) }
+                let agent = try XCTUnwrap(identity(job.processIdentifier))
+                let root = try FolderIdentity(site.files.root)
+                let file = site.files.root.appending(path: site.agentFile.lastPathComponent)
+                try writeRedminePrivate(stack.redminePlist(site, executable: URL(fileURLWithPath: agent.executable), mode: .agent), to: file)
+                let termination = RedmineTermination(handleSignals: false)
+                var bootouts = 0
+                let launchd = Self.waitingLaunchd(site, file: file, job: job, parent: agent) {
+                    bootouts += 1
+                    termination.request()
+                }
+                let now = ProcessInfo.processInfo.systemUptime
+                func record(_ process: ProcessIdentity, id: String = site.site.id, creation: UUID = site.creationId,
+                            deadline: Double = now + 60) throws {
+                    try site.writeScope(RedmineStartupRetry(site: id, creationId: creation, root: root,
+                                                           process: process, deadline: deadline), to: site.startupRetryFile)
+                }
+                if moment == .start {
+                    func rejected() {
+                        XCTAssertThrowsError(try stack.stopRedmine(site, launchd: launchd, explicitStop: true))
+                        XCTAssertEqual(bootouts, 0)
+                        XCTAssertTrue(job.isRunning)
+                    }
+                    rejected() // Older agent, no receipt.
+                    try record(agent, deadline: now - 1)
+                    rejected()
+                    try record(agent, id: "other")
+                    rejected()
+                    try record(agent, creation: UUID())
+                    rejected()
+                    try record(try XCTUnwrap(identity(getpid())))
+                    rejected()
+                    try record(.init(pid: agent.pid, start: agent.start - 1, executable: agent.executable))
+                    rejected()
+                    try record(.init(pid: agent.pid, start: agent.start, executable: "/bin/false"))
+                    rejected()
+                    try record(agent)
+                    try LocalStack.$quitLaunchd.withValue({ context in
+                        Self.waitingLaunchd(context, file: file, job: job, parent: agent)
+                    }) {
+                        try stack.waitForRedmine(site, journal: site.journal(), registering: true)
+                        let runtime = try stack.redmineRuntimeForDashboard(id: site.site.id)
+                        let observation = RedmineServiceObservation(runtime: runtime)
+                        XCTAssertEqual(observation.state, .retryingStartup)
+                        XCTAssertTrue(observation.permits(.stop, busy: false, unregistering: false))
+                        XCTAssertFalse(observation.permits(.restart, busy: false, unregistering: false))
+                    }
+                } else if moment == .waiting || moment == .lastWait {
+                    let busy = try FileHandle(forReadingFrom: site.files.data.appending(path: "ibdata1"))
+                    defer { try? busy.close() }
+                    _ = try leave(.failed, at: site)
+                    var elapsed = 0.0
+                    let ready = stack.prepareAutomaticRedmineStart(site, mode: .agent, current: agent, termination: termination,
+                        now: { now + elapsed }, wait: { delay in
+                            elapsed += delay
+                            if elapsed < (moment == .waiting ? 5 : 60) { return }
+                            do {
+                                try busy.close()
+                                if moment == .lastWait { try record(agent, deadline: ProcessInfo.processInfo.systemUptime + 1) }
+                                try stack.stopRedmine(site, launchd: launchd, explicitStop: true)
+                            } catch { XCTFail("Retry stop: \(error)"); termination.request() }
+                        }, waitUntilRequested: { XCTFail("Unexpected wait") })
+                    XCTAssertFalse(ready)
+                } else {
+                    _ = try leave(.failed, at: site)
+                    let busy = try FileHandle(forReadingFrom: site.files.data.appending(path: "ibdata1"))
+                    var elapsed = 0.0
+                    XCTAssertTrue(stack.prepareAutomaticRedmineStart(site, mode: .agent, current: agent, termination: termination,
+                        now: { now + elapsed }, wait: { delay in elapsed += delay; try? busy.close() },
+                        waitUntilRequested: { XCTFail("Unexpected refusal") }))
+                    XCTAssertEqual(elapsed, 5)
+                    XCTAssertEqual(site.startupRetry?.process, agent)
+                    if moment == .beforeSpawn {
+                        try encode(ServiceRecord(process: agent, scopeProtocol: 2), to: site.files.record("supervisor-agent"))
+                        site.clearStartupRetry(agent)
+                    }
+                }
+                if moment != .waiting && moment != .lastWait {
+                    try stack.stopRedmine(site, launchd: launchd, explicitStop: true)
+                }
+                XCTAssertEqual(bootouts, 1, "\(moment)")
+                XCTAssertFalse(job.isRunning)
+                XCTAssertFalse(try stack.agentLoaded(site, launchd: launchd))
+                XCTAssertTrue(entryIsMissing(site.startupRetryFile))
+                XCTAssertTrue(termination.requested)
+                if moment == .beforeSpawn {
+                    let config = try RedmineConfiguration(context: site, journal: site.journal())
+                    XCTAssertThrowsError(try startRedmineDB(config, termination: termination, beforeSpawn: {
+                        XCTFail("Stop should prevent a new child")
+                    }))
+                }
+                XCTAssertTrue(RedmineService.allCases.allSatisfy { redmineChildIsStopped($0, context: site) })
+            }
+        }
+    }
+}
+
+extension RedmineTests {
+    @MainActor
+    func testQuitStopRetrySavesChangesUnlessDiscardWasConfirmed() async throws {
+        for discard in [false, true] {
+            let root = canonical(fs.temporaryDirectory).appending(path: UUID().uuidString)
+            defer { try? removeIfPresent(root) }
+            let (fixture, _) = try makeFixture(root: root, localName: "l", markProduct: true)
+            var stack = LocalStack(home: fixture.home, redmineOnly: true)
+            let probe = RedmineQuitCaptureProbe()
+            stack.redmineSaveCapture = probe.capture
+            let (site, journal) = try workspace(stack, installed: true)
+            try prepareQuitSaveFixture(site, journal: journal)
+            let job = try runFixtureSupervisor(site)
+            defer { stopFixtureSupervisor(job) }
+            try recordRunningQuitSaveFixture(job, context: site)
+            let (other, otherJournal) = try workspace(stack, id: "another", installed: true)
+            try prepareQuitSaveFixture(other, journal: otherJournal)
+            try writeRedminePrivate(Data("{".utf8), to: other.holdFile)
+            if discard { try save("123", to: other.files.pid("apache")) }
+            let model = DashboardModel(stack: stack)
+            var prompts = 0
+            var firstGeneration: UUID?
+            let allowed: Bool = await withCheckedContinuation { continuation in
+                model.requestQuit(completion: { continuation.resume(returning: $0) }, choose: { _ in
+                    prompts += 1
+                    if discard && prompts == 1 {
+                        XCTAssertEqual(model.quitAlternative, .discard)
+                        return .discard
+                    }
+                    XCTAssertNil(model.quitAlternative)
+                    guard prompts == (discard ? 2 : 1) else { return .cancel }
+                    do {
+                        firstGeneration = try RedmineSaveStatus.read(site).lastResult?.generation.id
+                        XCTAssertNotNil(firstGeneration)
+                        try save("changed", to: site.files.data.appending(path: "ibdata1"))
+                        try removeRedmineRecord(other.holdFile)
+                    } catch { XCTFail(error.localizedDescription); return .cancel }
+                    return .retry
+                })
+            }
+            XCTAssertTrue(allowed)
+            XCTAssertEqual(prompts, discard ? 2 : 1)
+            XCTAssertEqual(probe.captures.count, discard ? 1 : 2)
+            let last = try XCTUnwrap(RedmineSaveStatus.read(site).lastResult)
+            XCTAssertEqual(last.generation.id == firstGeneration, discard)
+            if !discard {
+                XCTAssertEqual(model.redmineQuitSites.first { $0.id == other.site.id }?.summary, appText("redmine.quit-skipped-stopped"))
+            }
+        }
+    }
+
+    @MainActor
+    func testQuitDialogChoicesAndFinalStates() async throws {
+        enum Scenario: CaseIterable {
+            case empty, stopped, trial, unmanaged, saved, reused, partial, publication, recovery, cleanup, stopping
+            case damagedJournal, damagedRegistry, recoveryAndPublication, recoveryAndCleanup
+        }
+        for scenario in Scenario.allCases {
+            let root = canonical(fs.temporaryDirectory).appending(path: UUID().uuidString)
+            defer { try? removeIfPresent(root) }
+            let (fixture, settings) = try makeFixture(root: root, localName: "l", markProduct: true)
+            var stack = LocalStack(home: fixture.home, redmineOnly: true)
+            let probe = RedmineQuitCaptureProbe()
+            stack.redmineSaveCapture = { config, generation, contents, work, scope in
+                let saved = try probe.capture(config: config, generation: generation, contents: contents, work: work, scope: scope)
+                if scenario == .cleanup || scenario == .recoveryAndCleanup {
+                    XCTAssertEqual(mkfifo(work.appending(path: "unexpected").path, 0o600), 0)
+                }
+                return saved
+            }
+            var job: Process?
+            var share: URL?
+            defer {
+                if let job { stopFixtureSupervisor(job) }
+                if let share { _ = chmod(share.path, 0o700) }
+            }
+            if scenario != .empty {
+                let (site, journal) = try workspace(stack, installed: true)
+                try prepareQuitSaveFixture(site, journal: journal)
+                switch scenario {
+                case .trial:
+                    var trial = journal
+                    trial.testSite = true
+                    try writeRedmineJournal(trial, context: site)
+                case .unmanaged: try save("[]", to: settings.sites)
+                case .damagedJournal: try writeRedminePrivate(Data("{".utf8), to: site.files.state.appending(path: "install.json"))
+                case .damagedRegistry: try save("{", to: settings.sites)
+                case .stopping: try writeRedminePrivate(Data("{".utf8), to: site.holdFile)
+                case .stopped: break
+                default:
+                    job = try runFixtureSupervisor(site)
+                    try recordRunningQuitSaveFixture(XCTUnwrap(job), context: site)
+                    if scenario == .reused { _ = try stack.saveRedmine(id: site.site.id) }
+                    if [.recovery, .recoveryAndPublication, .recoveryAndCleanup].contains(scenario) {
+                        stack.redmineSaveRecoveryFailure = .restartFailed
+                    }
+                    if scenario == .partial {
+                        let (other, journal) = try workspace(stack, id: "another", installed: true)
+                        try prepareQuitSaveFixture(other, journal: journal)
+                        try save("123", to: other.files.pid("apache"))
+                    }
+                    if scenario == .publication || scenario == .recoveryAndPublication {
+                        let shared = RedmineGenerationStore(context: site).shared
+                        try directory(shared, privateAccess: true)
+                        share = shared
+                        XCTAssertEqual(chmod(shared.path, 0o500), 0)
+                    }
+                }
+            }
+            let model = DashboardModel(stack: stack)
+            var prompts = 0
+            let automatic = [.empty, .stopped, .trial, .unmanaged, .saved, .reused].contains(scenario)
+            let allowed: Bool = await withCheckedContinuation { continuation in
+                model.requestQuit(completion: { continuation.resume(returning: $0) },
+                    showSaveReport: { _ in XCTFail("Unexpected success alert: \(scenario)") }, choose: { detail in
+                        prompts += 1
+                        XCTAssertEqual(model.quitState, .failed)
+                        XCTAssertFalse(detail.isEmpty)
+                        switch scenario {
+                        case .publication: XCTAssertEqual(model.quitAlternative, .discard)
+                        case .recovery:
+                            XCTAssertEqual(model.quitAlternative, .quitAnyway)
+                            XCTAssertTrue(detail.contains(appText("progress.restart")))
+                            XCTAssertTrue(detail.contains(appText("redmine.quit-published")))
+                            return .discard
+                        case .partial, .damagedJournal, .damagedRegistry:
+                            XCTAssertEqual(model.quitAlternative, .discard, "\(scenario)")
+                        case .cleanup: XCTAssertEqual(model.quitAlternative, .quitAnyway)
+                        case .stopping, .recoveryAndPublication, .recoveryAndCleanup: XCTAssertNil(model.quitAlternative)
+                        default: XCTFail("Unexpected choice: \(scenario), \(detail)")
+                        }
+                        if scenario == .cleanup || scenario == .partial {
+                            XCTAssertTrue(detail.contains(appText("redmine.quit-published")))
+                            return .discard
+                        }
+                        return .cancel
+                    })
+                for _ in 0..<3 {
+                    XCTAssertEqual(model.quitState.terminationRequest, .waitForReply)
+                    model.requestQuit(completion: { _ in XCTFail("Second reply") }, choose: { _ in XCTFail("Second alert"); return .cancel })
+                }
+            }
+            XCTAssertEqual(prompts, automatic ? 0 : 1, "\(scenario)")
+            XCTAssertEqual(allowed, automatic || [.recovery, .partial, .cleanup].contains(scenario), "\(scenario)")
+            XCTAssertEqual(model.quitState, allowed ? .finished : .idle)
+            if !allowed { XCTAssertFalse(model.busy) }
+            XCTAssertEqual(probe.captures.count, job == nil ? 0 : scenario == .reused ? 2 : 1)
+            switch scenario {
+            case .empty: XCTAssertTrue(model.redmineQuitSites.isEmpty)
+            case .trial: XCTAssertEqual(model.redmineQuitSites.first?.summary, appText("redmine.quit-skipped-trial"))
+            case .unmanaged: XCTAssertEqual(model.redmineQuitSites.first?.summary, appText("redmine.quit-skipped-unmanaged"))
+            case .stopped: XCTAssertEqual(model.redmineQuitSites.first?.summary, appText("redmine.quit-skipped-stopped"))
+            case .reused, .saved:
+                guard case .completed(let result) = model.redmineQuitSites.first?.state else { return XCTFail("No result") }
+                XCTAssertEqual(result.reused, scenario == .reused)
+            default: break
+            }
+        }
+    }
+}
+
+extension RedmineTests {
+    @MainActor
+    func testQuitDuringManualSaveRestoreOrVerificationWaitsForWorker() async throws {
+        enum Operation: CaseIterable { case manual, restore, verification }
+        for operation in Operation.allCases {
+            let root = canonical(fs.temporaryDirectory).appending(path: UUID().uuidString)
+            defer { try? removeIfPresent(root) }
+            let (fixture, _) = try makeFixture(root: root, localName: "l", markProduct: true)
+            var stack = LocalStack(home: fixture.home, redmineOnly: true)
+            let (site, journal) = try workspace(stack, installed: true)
+            try prepareQuitSaveFixture(site, journal: journal)
+            let probe = RedmineQuitCaptureProbe()
+            stack.redmineSaveCapture = probe.capture
+            let job = try operation == .manual ? runFixtureSupervisor(site) : nil
+            defer { if let job { stopFixtureSupervisor(job) } }
+            let model = DashboardModel(stack: stack)
+            switch operation {
+            case .manual:
+                try recordRunningQuitSaveFixture(XCTUnwrap(job), context: site)
+                model.saveRedmine(site.site.id)
+            case .restore:
+                model.restoreRedmine(site.site.id, generation: UUID(), key: nil)
+            case .verification:
+                _ = try stack.saveRedmine(id: site.site.id)
+                let listing = try await model.generationCopies(site.site.id, creationID: site.creationId)
+                model.verifyGeneration(try XCTUnwrap(listing.copies.first), site: site.site.id, creationID: site.creationId)
+            }
+            XCTAssertTrue(model.busy)
+            let allowed: Bool = await withCheckedContinuation { continuation in
+                model.requestQuit(completion: { continuation.resume(returning: $0) },
+                                  showSaveReport: { _ in XCTFail("Unexpected report") },
+                                  choose: { XCTFail($0); return .cancel })
+                model.requestQuit(completion: { _ in XCTFail("Duplicate quit") }, choose: { _ in XCTFail(); return .cancel })
+            }
+            XCTAssertTrue(allowed)
+            XCTAssertNil(model.operation)
+            XCTAssertNil(model.verificationProgress)
+            XCTAssertEqual(model.quitState, .finished)
+            switch operation {
+            case .manual:
+                XCTAssertEqual(probe.captures, [.full, .full])
+                XCTAssertEqual(try RedmineRunHistory.read(site).runs.map(\.trigger), [.quit, .manual])
+            case .verification: XCTAssertEqual(model.verificationResult?.code, .cancelled)
+            case .restore: XCTAssertNotNil(model.restoreProgress?.failure)
+            }
+        }
+    }
+
+    @MainActor
+    func testQuitAbortCancelThenQuitAgainRestoresControls() async throws {
+        let root = canonical(fs.temporaryDirectory).appending(path: UUID().uuidString)
+        defer { try? removeIfPresent(root) }
+        let (fixture, _) = try makeFixture(root: root, localName: "l", markProduct: true)
+        var stack = LocalStack(home: fixture.home, redmineOnly: true)
+        let (site, journal) = try workspace(stack, installed: true)
+        try prepareQuitSaveFixture(site, journal: journal)
+        let job = try runFixtureSupervisor(site)
+        defer { stopFixtureSupervisor(job) }
+        try recordRunningQuitSaveFixture(job, context: site)
+        let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        let probe = RedmineQuitCaptureProbe(entered: entered, release: release)
+        stack.redmineSaveCapture = probe.capture
+        let model = DashboardModel(stack: stack)
+        let allowed: Bool = await withCheckedContinuation { continuation in
+            model.requestQuit(completion: { continuation.resume(returning: $0) }, choose: { _ in .cancel })
+            Task {
+                let deadline = ContinuousClock.now + .seconds(5)
+                while probe.captures.isEmpty && ContinuousClock.now < deadline {
+                    try? await Task.sleep(for: .milliseconds(10))
+                }
+                model.cancelQuitSave()
+                release.signal()
+            }
+        }
+        XCTAssertFalse(allowed)
+        XCTAssertFalse(model.busy || model.canCancelQuitSave || model.cancellingSave || stack.databaseAdminRuntime.isTerminating)
+        XCTAssertEqual(model.quitState, .idle)
+        XCTAssertTrue(job.isRunning)
+        XCTAssertTrue(entryIsMissing(site.backupRequest))
+        XCTAssertFalse(try databaseOperationIsActive(site.files.run.appending(path: ".save.lock")))
+        let again: Bool = await withCheckedContinuation { continuation in
+            model.requestQuit(completion: { continuation.resume(returning: $0) }, choose: { XCTFail($0); return .cancel })
+        }
+        XCTAssertTrue(again)
+        XCTAssertEqual(probe.captures, [.full, .full])
+        XCTAssertEqual(model.quitState, .finished)
+    }
+}

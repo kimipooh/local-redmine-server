@@ -621,7 +621,7 @@ extension LocalStack {
             }
         }
         if !entryIsMissing(files.root), let context = try redmineShutdownContext(id) {
-            let scope = try confirmedRedmineMaintenanceScope(context, allowDatabaseOnly: forQuitSave, launchd: launchd)
+            let scope = try confirmedRedmineMaintenanceScope(context, allowDatabaseOnly: forQuitSave, forQuit: forQuitSave, launchd: launchd)
             if forQuitSave, let hold = try context.scopeRecord(RedmineDatabaseHold.self, at: context.holdFile) {
                 guard let database = try redmineOwnedProcess("mariadb", files: files),
                       hold.matches(context, database: database) else {
@@ -636,8 +636,60 @@ extension LocalStack {
         return nil
     }
 
+    // Read-only exception for quitting. A system job never becomes a
+    // managed stop target, even when it owns a verified DB-only generation.
+    func independentDatabaseDaemonForQuit(_ context: RedmineContext, launchd: RedmineLaunchd = .live) throws -> Bool {
+        guard let parent = try redmineSupervisor(.daemon, context: context) else { return false }
+        // Legacy and starting daemons may have no ACK. A checkpoint from an
+        // earlier supervisor does not establish the current daemon's scope.
+        if entryIsMissing(context.scopeAck), entryIsMissing(context.holdFile), entryIsMissing(context.recoveredDBIntent) {
+            let checkpoint = try? context.scopeRecord(RedmineScopeAcknowledgement.self, at: context.scopeCheckpoint)
+            guard checkpoint?.supervisor == parent, checkpoint?.scope == .db else { return false }
+        }
+        #if DEBUG
+        let launchd = Self.quitLaunchd?(context) ?? launchd
+        #endif
+        do {
+            guard try supervisorProcesses(context) == [parent],
+                  let ack = try context.acknowledgement(for: parent) else { throw CreationMismatch() }
+            if ack.scope == .full { return false }
+            let files = context.files
+            let receipt = readRecord(RedmineSupervisorMode.daemon.record, files)
+            guard receipt?.scopeProtocol == 2, receipt?.transition != .stopping,
+                  ack.failure == nil, ack.stopping != true, ack.webClosureUnverified != true,
+                  entryIsMissing(context.holdFile), entryIsMissing(context.temporaryBackupDB),
+                  entryIsMissing(context.scopeRequest), entryIsMissing(context.scopeAccepted),
+                  try context.unresolvedScopeRequest() == nil else { throw CreationMismatch() }
+            try context.requireRedmineRegistered()
+            try requireNoRedmineRestore(context)
+            try requireNoRedmineImport(context.site.id)
+            let journal = try RedmineContext.readLocalJournal(files)
+            try journal.verifyLocalWorkspace(context)
+            guard journal.stage == .complete, let data = journal.dataIdentity, data == (try FolderIdentity(files.data)),
+                  try hasRedmineMarker(files.data, journal: journal), try hasRedmineMarker(context.app, journal: journal),
+                  canonical(URL(fileURLWithPath: ack.database.executable)) == canonical(RedmineSoftware(settings: context.settings).mariaDBServer),
+                  let database = readRecord("mariadb", files), database.dataDirectory == data,
+                  database.launchRoot == (try FolderIdentity(files.root)), database.launchParent == parent,
+                  database.transition != .stopping else { throw CreationMismatch() }
+            try requireServiceOrigin("mariadb", files: files, process: ack.database)
+            try verifyClosedRedmineWeb(context)
+            try requireDatabasePeer(context.databaseSocket, process: ack.database)
+            let file = launchd.daemonFile(context.label)
+            let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: file), format: nil)
+            guard let fields = plist as? [String: Any], fields["Label"] as? String == context.label,
+                  fields["UserName"] as? String == NSUserName(), let arguments = fields["ProgramArguments"] as? [String],
+                  Array(arguments.dropFirst()) == supervisorArguments(context, mode: .daemon) else { throw CreationMismatch() }
+            try verifyLoadedJob(context, launchd: launchd, domain: "system", file: file, arguments: arguments, parent: parent)
+            guard entryIsMissing(context.holdFile), try context.acknowledgement(for: parent) == ack else { throw CreationMismatch() }
+            return true
+        } catch {
+            throw LocalWebError(.joined([StoredMessage("redmine.quit-daemon"), StoredMessage(error)], separator: " "))
+        }
+    }
+
     func confirmedRedmineMaintenanceScope(_ context: RedmineContext, allowDatabaseOnly: Bool = false,
-                                          launchd: RedmineLaunchd = .live) throws -> RedmineScope? {
+                                          forQuit: Bool = false, launchd: RedmineLaunchd = .live) throws -> RedmineScope? {
+        if forQuit, try independentDatabaseDaemonForQuit(context, launchd: launchd) { return .db }
         let parents = try supervisorProcesses(context)
         guard entryIsMissing(context.scopeRequest), entryIsMissing(context.scopeAccepted) else {
             throw LocalWebError(StoredMessage("redmine.scope-busy"))
@@ -656,7 +708,7 @@ extension LocalStack {
               [RedmineSupervisorMode.direct, .agent, .daemon].contains(where: { mode in
                   let record = readRecord(mode.record, context.files)
                   return record?.process == parent && record?.scopeProtocol == 2
-              }), let ack = try context.acknowledgement(for: parent), ack.failure == nil else {
+              }), let ack = try context.acknowledgement(for: parent), ack.failure == nil, ack.stopping != true else {
             throw LocalWebError(StoredMessage("redmine.scope-unsupported"))
         }
         if ack.scope == .db {

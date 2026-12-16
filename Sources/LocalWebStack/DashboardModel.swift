@@ -1449,16 +1449,15 @@ final class DashboardModel: ObservableObject {
                 quitLog.notice("Dashboard operation completed")
             }
             quitWaitingFor = nil
-            var save = true
+            var skipSave: QuitAlternative?
             var retrying = failedSaves
             while true {
+                let save = skipSave == nil
                 do {
                     if save, quitCancellation?.requested == true { throw CancellationError() }
                     let report = try await performShutdown(save: save, retrying: retrying, requestedAt: requestedAt, display: displayProgress)
                     quitSaveName = nil
-                    let result = stack.redmineOnly && save && !redmineQuitSites.isEmpty
-                        ? redmineQuitSites.map { $0.name + "\n" + $0.summary }.joined(separator: "\n\n") : report.text
-                    if let text = result {
+                    if !stack.redmineOnly, let text = report.text {
                         quitState.showingSaveReport()
                         showSaveReport(restoreDisplayText(text))
                     }
@@ -1468,27 +1467,35 @@ final class DashboardModel: ObservableObject {
                 } catch {
                     if let failure = error as? ShutdownSaveFailure { retrying = failure.attemptedSites }
                     quitSaveName = nil
+                    let stopping = quitState == .stopping || !save
+                    let cancelled = quitCancellation?.requested == true
                     quitState.fail()
-                    // A cancelled lock wait must not re-enter dashboard() on that same lock.
-                    if quitCancellation?.requested != true { await refreshConfiguration() }
+                    // Do not reacquire an operation lock while presenting a quit failure.
+                    if !stack.redmineOnly { await refreshConfiguration() }
+                    quitAlternative = stack.redmineOnly ? alternative(stopping: stopping, cancelled: cancelled) : .discard
                     let reason: String
-                    if !save {
+                    if cancelled {
+                        let message = Localization.text(RedmineBackupCause.cancelled.rawValue, arguments: [])
+                        let failures = redmineQuitSites.filter(\.failed).map { $0.detail(saves[$0.id]) }
+                        reason = ([message] + failures).joined(separator: "\n\n")
+                    } else if !stack.redmineOnly {
                         reason = await safeError(error)
-                    } else if quitCancellation?.requested == true {
-                        reason = Localization.text(RedmineBackupCause.cancelled.rawValue, arguments: [])
                     } else {
-                        let failures = redmineQuitSites.compactMap { row -> String? in
-                            guard case .failed = row.state, let progress = saves[row.id] else { return nil }
-                            return [row.name, appText("progress.cause"), progress.causeLabel,
-                                    appText("progress.recovery"), progress.recoveryLabel,
-                                    appText("progress.next"), progress.nextAction].joined(separator: "\n")
+                        var details = redmineQuitSites.map { $0.detail(saves[$0.id]) }
+                        if stopping || !redmineQuitSites.contains(where: \.failed) {
+                            let guidance = appText(stopping ? "redmine.quit-stop-failed" : "redmine.quit-next")
+                            details.insert(await safeError(error) + "\n" + guidance, at: 0)
                         }
-                        reason = failures.isEmpty ? await safeError(error) : failures.joined(separator: "\n\n")
+                        reason = details.joined(separator: "\n\n")
                     }
-                    let cancelledQuit = !save && quitCancellation?.requested == true
-                    switch cancelledQuit ? QuitChoice.cancel : choose(restoreDisplayText(reason)) {
+                    let choice = !save && cancelled ? QuitChoice.cancel : choose(restoreDisplayText(reason))
+                    let alternative = quitAlternative
+                    quitAlternative = nil
+                    switch choice == .discard && alternative == nil ? .cancel : choice {
                     case .retry:
-                        if save {
+                        // Web may have changed while the stop failure was displayed.
+                        if skipSave != .discard {
+                            skipSave = nil
                             quitState.retry()
                             if stack.redmineOnly { quitCancellation = RedmineSaveCancellation() }
                             cancellingSave = false
@@ -1503,7 +1510,7 @@ final class DashboardModel: ObservableObject {
                         quitCancellation = stack.redmineOnly ? RedmineSaveCancellation() : nil
                         cancellingSave = false
                         redmineQuitSites = []
-                        save = false
+                        skipSave = alternative
                         quitState.discard()
                     case .cancel:
                         stack.cancelDatabaseAdminTermination()
@@ -1582,10 +1589,11 @@ final class DashboardModel: ObservableObject {
                 await showQuitProgress(phase, display: display)
                 if case .redmine(let id, _, let state) = phase {
                     switch state {
-                    case .skippedStopped: saves[id] = nil
+                    case .skippedStopped, .skippedTrial, .skippedDatabaseOnly, .skippedUnmanaged: saves[id] = nil
                     case .completed: saves[id]?.succeed()
                     case .failed(let reason, let result):
-                        saves[id]?.recordFailure(redacted: result?.publicationError ?? reason)
+                        if result?.published == true { saves[id]?.succeed() }
+                        else { saves[id]?.recordFailure(redacted: result?.publicationError ?? reason) }
                     default: break
                     }
                 }
@@ -1614,10 +1622,71 @@ final class DashboardModel: ObservableObject {
         }
     }
 
+    enum QuitAlternative { case discard, quitAnyway }
+    private(set) var quitAlternative: QuitAlternative?
+
+    var quitLogs: [(name: String, url: URL)] {
+        let root = stack.home.appending(path: "redmine")
+        let logs = redmineQuitSites.compactMap { row -> (String, URL)? in
+            guard row.id.range(of: #"^[a-z][a-z0-9_-]{0,31}\z"#, options: .regularExpression) != nil else { return nil }
+            let folder = root.appending(path: row.id).appending(path: "logs")
+            let file = folder.appending(path: "operations.log")
+            guard FileManager.default.fileExists(atPath: folder.path) else { return nil }
+            return (row.name, FileManager.default.fileExists(atPath: file.path) ? file : folder)
+        }
+        return logs.isEmpty ? [(appText("progress.openLog"), stack.home.appending(path: "logs"))] : logs
+    }
+
+    private func alternative(stopping: Bool, cancelled: Bool) -> QuitAlternative? {
+        guard !stopping else { return nil }
+        var recoveryFailed = false, unsaved = false
+        for row in redmineQuitSites {
+            guard case .failed(_, let result) = row.state else { continue }
+            let progress = saves[row.id]
+            if result?.cleanupCause != nil || progress?.run?.cleanupCause != nil {
+                guard let result, result.workspaceCleanupOnly, result.published,
+                      result.publicationError == nil, result.recovery == .confirmed else { return nil }
+                continue
+            }
+            if let result, result.published, result.publicationError == nil, result.recovery == .failed {
+                recoveryFailed = true
+            } else {
+                // Identity and scope checks can fail before a run is recorded.
+                guard result?.recovery == .confirmed || progress?.run?.recovery == .confirmed ||
+                      (result == nil && progress?.timings[.pauseRedmine] == nil &&
+                       (progress?.run == nil || progress?.run?.recovery == .notNeeded)) else { return nil }
+                unsaved = true
+            }
+        }
+        if recoveryFailed && (unsaved || cancelled) { return nil }
+        // A registry or lock failure can precede the first site report.
+        return unsaved || cancelled || !redmineQuitSites.contains(where: \.failed) ? .discard : .quitAnyway
+    }
+
     struct RedmineQuitSite: Identifiable {
         let id: String
         let name: String
         let state: RedmineQuitSaveState
+
+        var failed: Bool {
+            if case .failed = state { return true }
+            return false
+        }
+
+        func detail(_ progress: RestoreProgress?) -> String {
+            var lines = [name, summary]
+            if case .failed(_, let result) = state {
+                let step: RestoreStep = result?.cleanupCause != nil ? .cleanUp :
+                    result?.recovery == .failed ? .resumeRedmine :
+                    result?.published == false ? .publishSave : progress?.current ?? .saveCheck
+                lines.append(appText("restore.step." + step.rawValue))
+                lines.append(appText("progress.recovery") + " — " + (progress?.recoveryLabel ?? appText("redmine.state-unverified")))
+                let next = result?.recovery == .failed ? appText("progress.restart") :
+                    progress?.run == nil ? appText("redmine.quit-next") : progress?.nextAction ?? appText("redmine.quit-next")
+                lines.append(appText("progress.next") + " — " + next)
+            }
+            return lines.joined(separator: "\n")
+        }
 
         var summary: String {
             switch state {
@@ -1625,10 +1694,13 @@ final class DashboardModel: ObservableObject {
             case .waiting: appText("redmine.quit-waiting")
             case .saving: appText("redmine.quit-saving-site")
             case .publishing: appText("redmine.quit-publishing")
+            case .skippedDatabaseOnly: appText("redmine.quit-skipped-db")
+            case .skippedTrial: appText("redmine.quit-skipped-trial")
+            case .skippedUnmanaged: appText("redmine.quit-skipped-unmanaged")
             case .skippedStopped: appText("redmine.quit-skipped-stopped")
             case .completed(let result): Self.details(result).joined(separator: "\n")
             case .failed(let reason, let result):
-                ([appText("redmine.quit-failed", reason)] + (result.map { Self.details($0) } ?? [])).joined(separator: "\n")
+                ((result.map { Self.details($0) } ?? []) + [appText("progress.cause") + " — " + reason]).joined(separator: "\n")
             }
         }
 
@@ -1637,11 +1709,6 @@ final class DashboardModel: ObservableObject {
             let publication = appText(result.published ? "redmine.quit-published" : "redmine.quit-publication-failed")
             var lines = [appText(result.reused ? "redmine.quit-reused" : "redmine.quit-created",
                                  AppLocalization.date(generation.createdAt), String(generation.id.uuidString.prefix(8))), publication]
-            if result.recovery == .failed {
-                lines.append(appText("progress.recovery") + " — " +
-                    Localization.text((result.recoveryCause ?? .unknown).rawValue, arguments: []))
-                lines.append(appText("progress.restart"))
-            }
             if let running = result.databaseRunning {
                 lines.append(appText(running ? "redmine.quit-db-running" : "redmine.quit-db-stopped"))
             }

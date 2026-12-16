@@ -115,9 +115,9 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             case .reply(let allowed): sender.reply(toApplicationShouldTerminate: allowed)
             case .none: break
             }
-        }, showSaveReport: { [model] text in
+        }, showSaveReport: { text in
             let alert = NSAlert()
-            alert.messageText = appText(model.stack.redmineOnly ? "redmine.quit-complete" : "application.database-save-completed")
+            alert.messageText = appText("application.database-save-completed")
             alert.informativeText = text
             alert.addButton(withTitle: appText("dashboardPanels.close"))
             alert.runModal()
@@ -158,14 +158,39 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private func quitChoice(_ error: String) -> DashboardModel.QuitChoice {
         let alert = NSAlert()
         alert.messageText = appText("application.cannot-finish-before-quitting")
-        alert.informativeText = error
+        if model.stack.redmineOnly {
+            let logs = model.quitLogs
+            let view = NSHostingView(rootView: VStack(alignment: .leading, spacing: 8) {
+                ScrollView {
+                    Text(verbatim: error).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if logs.count == 1, let log = logs.first {
+                    Button(appText("progress.openLog")) { NSWorkspace.shared.open(log.url) }
+                } else if !logs.isEmpty {
+                    Menu(appText("redmine.quit-logs")) {
+                        ForEach(logs, id: \.url) { log in
+                            Button(log.name) { NSWorkspace.shared.open(log.url) }
+                        }
+                    }
+                }
+            }.frame(width: 440, height: 220))
+            view.frame.size = view.fittingSize
+            alert.accessoryView = view
+        } else {
+            alert.informativeText = error
+        }
         alert.alertStyle = .warning
         alert.addButton(withTitle: appText("application.retry"))
         alert.addButton(withTitle: appText(model.stack.redmineOnly ? "redmine.quit-cancel" : "application.cancel"))
-        alert.addButton(withTitle: appText("application.quit-without-saving"))
+        if let alternative = model.quitAlternative {
+            alert.addButton(withTitle: appText(alternative == .quitAnyway ? "redmine.quit-anyway" : "application.quit-without-saving"))
+        }
         switch alert.runModal() {
         case .alertFirstButtonReturn: return .retry
         case .alertThirdButtonReturn:
+            guard let alternative = model.quitAlternative else { return .cancel }
+            if alternative == .quitAnyway { return .discard }
             let confirm = NSAlert()
             confirm.messageText = appText("application.quit-without-saving-2")
             confirm.informativeText = appText("application.unsaved-changes-will-remain-this-mac-s")

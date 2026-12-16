@@ -46,8 +46,6 @@ log_streams = []
 
 SUCCESS = ("Redmine save completed", "Redmine の保存完了")
 FAILURE = ("Couldn’t finish before quitting", "終了前の処理を完了できませんでした")
-REUSE = ("Reused the generation", "を再利用")
-CONFIRM = ("Close", "閉じる")
 
 
 def say(*words):
@@ -231,19 +229,18 @@ def request_quit(action):
     ui("close")
 
 
-def successful_quit(*, reused=False, evidence=None):
-    text(*SUCCESS)
-    if reused:
-        text(*REUSE)
-    if evidence:
-        ui("snapshot", log_dir.parent / f"{trial}-{evidence}.png")
-    ui("press", *CONFIRM)
-    wait_for_exit(f"reused={reused}")
+def successful_quit(*, reused=None):
+    wait_for_exit(f"automatic quit, reused={reused}", timeout=180)
+    result = last_result()
+    assert result["published"] and result["recovery"] == "confirmed"
+    assert not result.get("cleanupCause")
+    if reused is not None:
+        assert result["reused"] == reused
 
 
-def wait_for_exit(outcome):
+def wait_for_exit(outcome, timeout=20):
     global pid, exit_queue
-    events = exit_queue.control(None, 1, 20)
+    events = exit_queue.control(None, 1, timeout)
     assert len(events) == 1 and events[0].ident == pid, events
     assert events[0].fflags & 0x04000000 and events[0].data == 0, events
     until(lambda: gui_pid() is None)
@@ -432,8 +429,6 @@ try:
     before = database_log.read_bytes()
     activate_gui()
     request_quit("shortcut")
-    text("Skipped because the site was stopped.", "停止中のため保存対象外")
-    ui("press", *CONFIRM)
     wait_for_exit("stopped site skipped")
     assert before == database_log.read_bytes() and last_result()["generation"]["id"] == first_generation
     stopped()
@@ -491,8 +486,6 @@ try:
     change(db_only, 6)
     activate_gui()
     ui("close")
-    text("Skipped because the site was stopped.", "停止中のため保存対象外")
-    ui("press", *CONFIRM)
     wait_for_exit("DB-only site skipped")
     stopped()
     assert not (work / "run/db-admin-hold.json").exists()

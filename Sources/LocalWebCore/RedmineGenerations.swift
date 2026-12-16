@@ -246,6 +246,12 @@ public struct RedmineSaveResult: Codable, Sendable {
     package var recoveryCause: RedmineRecoveryCause?
     package var causeCode: RedmineBackupCause?
     package var cleanupCause: RedmineBackupCause?
+    // Only the live save can attest that no other cleanup failed.
+    package var workspaceCleanupOnly = false
+
+    private enum CodingKeys: String, CodingKey {
+        case generation, published, publicationError, reused, databaseRunning, recovery, recoveryCause, causeCode, cleanupCause
+    }
 }
 
 public struct RedmineSharedHistory: Sendable {

@@ -629,6 +629,14 @@
 "redmine.restore-generation" = "保存世代から復元";
 "redmine.db-status-short" = "DB";
 
+"redmine.startup-retrying" = "自動起動を再試行中";
+"redmine.quit-skipped-db" = "MariaDB だけが稼働中のため、バックアップを見送りました。";
+"redmine.quit-skipped-trial" = "試験サイトのため、バックアップを見送りました。";
+"redmine.quit-skipped-unmanaged" = "管理対象外のため、バックアップを見送りました。";
+"redmine.quit-anyway" = "このまま終了";
+"redmine.quit-next" = "サイトの状態と操作ログを確認してから再試行してください。";
+"redmine.quit-stop-failed" = "終了処理に失敗しました。サービスの状態とログを確認してから再試行してください。";
+"redmine.quit-logs" = "ログを開く";
 "redmine.quit-saving" = "Redmine のデータを保存中…";
 "redmine.quit-service-note" = "アプリを終了しても Redmine は動き続けます。止めるには各サイトの「停止」を選びます。アプリを閉じている間は定期バックアップが動きません。";
 "redmine.quit-checking" = "保存対象を判定中";

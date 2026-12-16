@@ -2,7 +2,9 @@ import Darwin
 import Foundation
 import OSLog
 
-struct RedmineAutomaticSaveSkipped: Error {}
+struct RedmineAutomaticSaveSkipped: Error {
+    var reason: RedmineQuitSaveState = .skippedStopped
+}
 
 public struct RedmineTemporaryData: Codable, Sendable {
     public let path: String
@@ -617,7 +619,7 @@ extension LocalStack {
             let initial = try scheduled?.ticket == nil ? redmineLocalOrRegisteredContext(id) : nil
             guard let context = try initial?.context ?? redmineShutdownContext(id) else { throw RedmineAutomaticSaveSkipped() }
             if context.site.redmineTrial != nil || (try? RedmineContext.readLocalJournal(context.files).testSite) == true {
-                if automatic { throw RedmineAutomaticSaveSkipped() }
+                if automatic { throw RedmineAutomaticSaveSkipped(reason: .skippedTrial) }
                 throw LocalWebError(StoredMessage("redmine.trial.unavailable"))
             }
             var status: RedmineSaveStatus
@@ -637,6 +639,9 @@ extension LocalStack {
                     // Stopped sites need no automatic save. Leave any restore
                     // transaction intact and let quit check managed DBs separately.
                     let parents = try supervisorProcesses(context)
+                    if quitting, parents.isEmpty, try context.startupRetry != nil || databaseOperationIsActive(context.supervisorLock) {
+                        throw LocalWebError(StoredMessage("redmine.quit-unverified"))
+                    }
                     if parents.allSatisfy({ $0 == context.waitingAgent }),
                        RedmineService.allCases.allSatisfy({ redmineChildIsStopped($0, context: context) }) {
                         throw RedmineAutomaticSaveSkipped()
@@ -671,9 +676,19 @@ extension LocalStack {
                     attempt = state
                 }
             }
-            if quitting, try confirmedRedmineMaintenanceScope(context, allowDatabaseOnly: true) != .full {
-                throw RedmineAutomaticSaveSkipped()
+            func checkQuitScope(_ scope: RedmineScope?) throws {
+                switch scope {
+                case .full: return
+                case .db: throw RedmineAutomaticSaveSkipped(reason: .skippedDatabaseOnly)
+                case nil:
+                    // Absence of a supervisor does not prove that its children exited.
+                    guard RedmineService.allCases.allSatisfy({ redmineChildIsStopped($0, context: context) }) else {
+                        throw LocalWebError(StoredMessage("redmine.quit-unverified"))
+                    }
+                    throw RedmineAutomaticSaveSkipped()
+                }
             }
+            if quitting { try checkQuitScope(confirmedRedmineMaintenanceScope(context, allowDatabaseOnly: true, forQuit: true)) }
             run.trace = trace
             run.event(.lockWait, elapsed: waited)
             if quitting { run.event(.quitRequested, quitRequestedAt: quitRequestedAt) }
@@ -688,7 +703,7 @@ extension LocalStack {
                     run.checkpoint(termination.requested && outcome != .success ? .interrupted : outcome)
                 }
             }
-            let result: RedmineSaveResult
+            var result: RedmineSaveResult
             do {
                 try termination.checkSave()
                 let (context, registered) = try initial ?? redmineLocalOrRegisteredContext(id)
@@ -705,7 +720,8 @@ extension LocalStack {
                 RedmineWork.scan(context, cleanup: true, run: run)
                 let scope = try requireRedmineMaintenanceAccess(id, forQuitSave: quitting)
                 run.event(scope == .full ? .full : scope == .db ? .db : .stopped)
-                if automatic, scope != .full {
+                if quitting { try checkQuitScope(scope) }
+                if scheduled != nil, scope != .full {
                     if attempt != nil { throw LocalWebError(StoredMessage("redmine.scope-unsupported")) }
                     throw RedmineAutomaticSaveSkipped()
                 }
@@ -739,6 +755,7 @@ extension LocalStack {
                     } catch {
                         run.cleanupFailed(error)
                         status.cleanupCause = run.cleanupCause
+                        if published { status.lastResult?.cleanupCause = run.cleanupCause }
                         try? status.write(context)
                     }
                 }
@@ -857,6 +874,9 @@ extension LocalStack {
                 try attempt?.write(context)
                 throw error
             }
+            // The scratch lease is released by the defer above, after publication.
+            result.workspaceCleanupOnly = result.cleanupCause == nil && run.cleanupCause != nil
+            result.cleanupCause = run.cleanupCause
             attempt?.finish(success: result.publicationError == nil, now: clock.now())
             try attempt?.write(context)
             outcome = result.published ? .success : run.stage == .publication ? .savedNotPublished : .failed
@@ -892,7 +912,9 @@ extension LocalStack {
         #if DEBUG
         if let redmineSaveCapture {
             periodic?.intervalRun?.checkpoint()
-            return try redmineSaveCapture(config, generation, contents, work, scope)
+            let capture = try redmineSaveCapture(config, generation, contents, work, scope)
+            if scope == .full { run.recovered(redmineSaveRecoveryFailure.map { LocalWebError(StoredMessage($0.rawValue)) }) }
+            return capture
         }
         #endif
         let prepared: RedmineBackupPreparation?

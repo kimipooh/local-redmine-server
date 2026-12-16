@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import OSLog
 
 extension RedmineBackupManifest {
     func digest(sql: URL, attachments: URL, paths: Set<String>, options: RedmineBackupOptions,
@@ -191,24 +192,39 @@ enum RedmineSaveProgress {
 
 public enum RedmineQuitSaveState: Sendable {
     case checking, waiting, saving, publishing
-    case skippedStopped
+    case skippedStopped, skippedDatabaseOnly, skippedTrial, skippedUnmanaged
     case completed(RedmineSaveResult)
     case failed(String, RedmineSaveResult?)
+}
+
+extension RedmineSaveResult {
+    // Quit always captures a running site, even when it reuses an archive.
+    var quitIssue: String? {
+        var issues: [String] = []
+        if !published || publicationError != nil {
+            issues.append(coreText("redmine.save-publication-failed", publicationError ?? coreText("redmine.backup-cause-unknown")))
+        }
+        if recovery != .confirmed {
+            issues.append(coreText("redmine.quit-recovery", coreText((recoveryCause ?? .unknown).rawValue)))
+        }
+        if let cleanupCause { issues.append(coreText("redmine.quit-cleanup", coreText(cleanupCause.rawValue))) }
+        return issues.isEmpty ? nil : issues.joined(separator: "\n")
+    }
 }
 
 extension LocalStack {
     // A readable registry remains authoritative. During a shared-folder outage
     // use only installations previously verified against this local workspace.
-    func redmineQuitCandidates() throws -> [(id: String, name: String)] {
+    func redmineQuitCandidates(skipped: (String, String, RedmineQuitSaveState) -> Void = { _, _, _ in }) throws -> [(id: String, name: String)] {
         let settings = try readLocalSettings()
         let parent = layout.root.appending(path: "redmine")
         if entryIsMissing(parent) { return [] }
         try requireRedminePrivate(parent, mode: 0o700, type: S_IFDIR)
-        let registered: [String: String]?
+        let registered: [String: Site]?
         if entryIsMissing(settings.sharedRoot) || entryIsMissing(settings.sites) {
             registered = nil
         } else {
-            registered = Dictionary(uniqueKeysWithValues: try redmineSites(in: settings).filter { $0.redmineTrial == nil }.map { ($0.id, $0.name) })
+            registered = Dictionary(uniqueKeysWithValues: try redmineSites(in: settings).map { ($0.id, $0) })
         }
         return try fs.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil)
             .sorted { $0.lastPathComponent < $1.lastPathComponent }.compactMap { folder in
@@ -217,15 +233,25 @@ extension LocalStack {
                 var info = stat()
                 guard lstat(folder.path, &info) == 0 else { throw CreationMismatch() }
                 if info.st_mode & S_IFMT == S_IFREG { return nil }
-                if let registered, registered[id] == nil { return nil }
-                let name = registered?[id] ?? id
+                let name = registered?[id]?.name ?? id
+                func skip(_ reason: RedmineQuitSaveState) -> (String, String)? {
+                    skipped(id, name, reason)
+                    return nil
+                }
+                if let registered, registered[id] == nil { return skip(.skippedUnmanaged) }
+                if registered?[id]?.redmineTrial != nil { return skip(.skippedTrial) }
                 guard info.st_mode & S_IFMT == S_IFDIR else { return (id, name) }
                 let files = Layout(root: folder)
-                guard !entryIsMissing(files.state.appending(path: "install.json")) else { return nil }
+                guard !entryIsMissing(files.state.appending(path: "install.json")) else { return skip(.skippedUnmanaged) }
                 // A damaged journal may belong to an installed site. Send it through
                 // normal save validation so the failure is reported alongside other sites.
-                if let journal = try? RedmineContext.readLocalJournal(files), journal.testSite == true || journal.stage != .complete { return nil }
-                if let context = try? redmineShutdownContext(id), (try? context.unregistrationStatus()) != nil { return nil }
+                if let journal = try? RedmineContext.readLocalJournal(files) {
+                    if journal.testSite == true { return skip(.skippedTrial) }
+                    if journal.stage != .complete { return skip(.skippedUnmanaged) }
+                }
+                if let context = try? redmineShutdownContext(id), (try? context.unregistrationStatus()) != nil {
+                    return skip(.skippedUnmanaged)
+                }
                 return (id, name)
             }
     }
@@ -233,8 +259,14 @@ extension LocalStack {
     @discardableResult
     func saveRedmineForQuit(cancellation: RedmineSaveCancellation? = nil,
                             reporter: RedmineShutdownReporter? = nil, progress: (ShutdownProgress) -> Void) throws -> [(id: String, name: String, result: RedmineSaveResult)] {
+        func skipped(_ id: String, _ name: String, _ reason: RedmineQuitSaveState) {
+            progress(.redmine(id, name, reason))
+            guard matches(id, #"^[a-z][a-z0-9_-]{0,31}\z"#) else { return }
+            let log = Logger(subsystem: "org.localredmineserver.app", category: "quit")
+            log.notice("Skipped quit backup for \(id, privacy: .public): \(String(describing: reason), privacy: .public)")
+        }
         let sites = try locked(cancellation: cancellation, waiting: { reporter?.waiting(.waitRoot) }) {
-            try redmineQuitCandidates()
+            try redmineQuitCandidates(skipped: skipped)
         }
         var failures: [String] = []
         var completed: [(String, String, RedmineSaveResult)] = []
@@ -251,16 +283,15 @@ extension LocalStack {
                     case .publishing: update(.publishing)
                     }
                 }
-                if let publicationError = result.publicationError {
-                    let reason = coreText("redmine.save-publication-failed", publicationError)
+                if let reason = result.quitIssue {
                     failures.append(site.name + " — " + reason)
                     update(.failed(reason, result))
                 } else {
                     completed.append((site.id, site.name, result))
                     update(.completed(result))
                 }
-            } catch is RedmineAutomaticSaveSkipped {
-                update(.skippedStopped)
+            } catch let skip as RedmineAutomaticSaveSkipped {
+                skipped(site.id, site.name, skip.reason)
             } catch {
                 let reason = redacted(error.localizedDescription)
                 failures.append(site.name + " — " + reason)

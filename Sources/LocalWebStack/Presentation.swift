@@ -390,7 +390,7 @@ enum RedmineRunPresentation {
 
 enum RedmineServicePresentation {
     case checking, unavailable, installRequired, installing, installFailed, starting, stopping
-    case pausedForSave, resuming, resumeFailed
+    case pausedForSave, resuming, resumeFailed, retryingStartup
     case running, unresponsive, startupFailed, stopped, recoveryRequired, databaseOnly, stopFailed, scopePending
 
     static func stopLabel(site: String, retrying: Bool) -> String {
@@ -399,6 +399,7 @@ enum RedmineServicePresentation {
 
     init(runtime: RedmineDashboardRuntime) {
         if runtime.recoveryRequired { self = .recoveryRequired }
+        else if runtime.startupRetrying { self = .retryingStartup }
         else if runtime.stopFailed { self = .stopFailed }
         else if runtime.scopeOperationState == "unconfirmed" || runtime.closureUnverified { self = .unavailable }
         else if runtime.scopeOperationState != nil { self = .scopePending }
@@ -426,6 +427,7 @@ enum RedmineServicePresentation {
 
     var label: String {
         switch self {
+        case .retryingStartup: appText("redmine.startup-retrying")
         case .pausedForSave: appText("progress.paused")
         case .resuming: appText("progress.resuming")
         case .resumeFailed: appText("progress.resumeFailed")
@@ -457,7 +459,7 @@ enum RedmineServicePresentation {
         case .databaseOnly, .stopped, .installRequired: ServicePresentation.icon(.stopped)
         case .resumeFailed, .stopFailed, .unavailable, .installFailed, .unresponsive, .startupFailed, .recoveryRequired:
             ServicePresentation.icon(.failed)
-        case .pausedForSave, .resuming, .scopePending, .checking, .installing, .starting, .stopping: ServicePresentation.icon(nil)
+        case .pausedForSave, .resuming, .retryingStartup, .scopePending, .checking, .installing, .starting, .stopping: ServicePresentation.icon(nil)
         }
     }
 
@@ -501,7 +503,7 @@ struct RedmineServiceObservation: Equatable {
         switch action {
         case .start: return installed && !sitePublished && (!hasLiveServices || state == .databaseOnly)
         case .stop: return hasLiveServices && state != .databaseOnly
-        case .restart: return installed && hasLiveServices && state != .databaseOnly && state != .stopFailed
+        case .restart: return state != .retryingStartup && installed && hasLiveServices && state != .databaseOnly && state != .stopFailed
         default: return false
         }
     }

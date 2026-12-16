@@ -989,6 +989,10 @@
 "product.relink-with-workspaces" = "This local environment has Redmine workspaces. Reconnect its original data folder, or choose a new local environment.";
 "cli.redmine-only.remove" = "Unregister a regular site on this Mac and keep its data. For a test site, omit --cancel to delete the site and its data.";
 
+"redmine.quit-unverified" = "Could not confirm whether all site services have stopped. Check the service status and logs before retrying.";
+"redmine.quit-recovery" = "The backup was saved, but Redmine recovery could not be confirmed. %1$@";
+"redmine.quit-cleanup" = "Cleanup failed. Check temporary data and the operation log. %1$@";
+"redmine.quit-daemon" = "Could not verify independent LaunchDaemon operation. Ask the administrator to check the registration, MariaDB, and Web services.";
 "redmine.save-publication-failed" = "Saved locally. Writing to the shared folder failed: %1$@";
 
 "cli.backup-schedule-usage" = "Use localredmine backup schedule show [--site <id>], backup schedule set [--enabled true|false] [--interval-seconds <seconds> | --at HH:mm [--days daily|mon,tue,...]] [--keep <count>], or backup schedule set --site <id> --keep <count>.";

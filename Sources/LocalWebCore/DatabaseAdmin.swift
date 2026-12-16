@@ -839,6 +839,15 @@ extension LocalStack {
                 guard managed || (!entryIsMissing(files.run) && !entryIsMissing(files.state.appending(path: "install.json"))
                     && (try? RedmineContext.readLocalJournal(files).stage) == .complete) else { continue }
                 guard let context = try redmineShutdownContext(folder.lastPathComponent) else { throw CreationMismatch() }
+                if release == nil, try redmineSupervisor(.daemon, context: context) != nil {
+                    do {
+                        if try independentDatabaseDaemonForQuit(context) { continue }
+                    } catch {
+                        // DB-only evidence can survive a missing runtime ACK.
+                        failures.append(folder.lastPathComponent + " — " + error.localizedDescription)
+                        continue
+                    }
+                }
                 do {
                     if release == nil, entryIsMissing(context.restoreJournal), try context.unregistrationStatus() == nil {
                         var launchd = RedmineLaunchd.live

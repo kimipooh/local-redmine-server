@@ -91,3 +91,20 @@ class DatabaseAccessTests(unittest.TestCase):
         self.assertIn('command(settings.client, ["--no-defaults", "--help"], timeout: 5, captureErrors: false)', sandbox_probe)
         self.assertRegex(restore, r"(?s)try startRedmineDB\(.*?try db.provision\(.*?try importRedmineSQL\(.*?guard db.ownsSchema\(\)")
         self.assertIn('"--local-infile=0"', restore)
+
+    def test_service_signals_recheck_the_full_process_identity(self):
+        # Signal zero only probes liveness. All other sends across Swift and C
+        # must pass through the same last-moment comparison in signalOwned.
+        sources = ROOT / "Sources"
+        sends = []
+        for path in sources.rglob("*"):
+            if path.suffix not in {".swift", ".c", ".h"}:
+                continue
+            text = path.read_text()
+            self.assertNotRegex(text, r"\b(?:killpg|pthread_kill)\s*\(|\.(?:terminate|interrupt)\s*\(\s*\)")
+            for call in re.finditer(r"\bkill\s*\(([^;]+?),\s*([^)]*)\)", text):
+                if call[2].strip() != "0":
+                    sends.append((path.name, call[0]))
+        self.assertEqual(sends, [("Execution.swift", "kill(process.pid, signal)")])
+        execution = (sources / "LocalWebCore/Execution.swift").read_text()
+        self.assertRegex(execution, r"func signalOwned\([^{]+\{\s*identity\(process.pid\) == process && kill\(process.pid, signal\) == 0\s*\}")

@@ -71,6 +71,14 @@ struct RedmineDatabaseHold: Codable, Equatable {
     }
 }
 
+struct RedmineStartupRetry: Codable, Equatable {
+    let site: String
+    let creationId: UUID
+    let root: FolderIdentity
+    let process: ProcessIdentity
+    let deadline: TimeInterval
+}
+
 struct RedmineAgentStopIntent: Codable, Equatable {
     var version = 1
     let site: String
@@ -105,6 +113,27 @@ extension RedmineContext {
     var scopeAck: URL { files.run.appending(path: "scope-ack.json") }
     var scopeLock: URL { files.run.appending(path: ".scope.lock") }
     var agentIntent: URL { files.run.appending(path: "agent-stop.json") }
+    var startupRetryFile: URL { files.run.appending(path: "startup-retry.json") }
+
+    // This receipt can identify a job for bootout only. It never grants
+    // ownership of the previous supervisor's children or scope.
+    var startupRetry: RedmineStartupRetry? {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let retry = try? scopeRecord(RedmineStartupRetry.self, at: startupRetryFile),
+              retry.site == site.id, retry.creationId == creationId, retry.root == (try? FolderIdentity(files.root)),
+              retry.deadline > now, retry.deadline <= now + 60,
+              checkRecordedSupervisor(retry.process, home: home, site: site.id, mode: "agent") == .running
+        else { return nil }
+        return retry
+    }
+
+    func clearStartupRetry(_ process: ProcessIdentity) {
+        if let retry = try? scopeRecord(RedmineStartupRetry.self, at: startupRetryFile),
+           retry.process == process, retry.site == site.id, retry.creationId == creationId {
+            try? removeRedmineRecord(startupRetryFile)
+        }
+    }
+
     var waitingAgentFile: URL { files.run.appending(path: "waiting-agent.json") }
 
     // A refused automatic start cannot overwrite evidence from another attempt.

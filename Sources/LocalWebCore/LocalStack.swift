@@ -13,6 +13,7 @@ public struct LocalStack: Sendable {
     #if DEBUG
     var backupCheckpoint: (@Sendable (String) -> Void)?
     var deletionCheckpoint: (@Sendable (String) throws -> Void)?
+    var redmineSaveRecoveryFailure: RedmineRecoveryCause?
     var redmineSaveCapture: (@Sendable (RedmineConfiguration, RedmineGeneration, URL, URL, RedmineScope?) throws
         -> (RedmineBackupManifest, Set<String>))?
     #endif
