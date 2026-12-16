@@ -82,6 +82,154 @@ final class DashboardScreenshotsTests: XCTestCase {
     }
 
     @MainActor
+    func testDashboardOfflineRefreshAndReconnect() async throws {
+        let root = fs.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? removeIfPresent(root) }
+        let stack = LocalStack(home: root.appending(path: "local"), redmineOnly: true)
+        try stack.initializeForThisMac()
+        try installRedmineFixture(in: stack, id: "tracker", name: "Sample Tracker")
+        let settings = try stack.settings()
+        let model = DashboardModel(stack: stack)
+        func waitFor(_ access: DashboardDataFolder) async throws -> DashboardSite {
+            let deadline = ContinuousClock.now + .seconds(8)
+            while ContinuousClock.now < deadline {
+                if !model.busy, model.configuration?.dataFolder == access, let site = model.selectedSite,
+                   model.redmineServiceState(site) == .stopped { return site }
+                model.checkStatus()
+                try await Task.sleep(for: .milliseconds(40))
+            }
+            XCTFail("Dashboard did not reach \(access)")
+            return try XCTUnwrap(model.selectedSite)
+        }
+        model.reloadSites()
+        let initial = try await waitFor(.ready)
+        let away = settings.sharedRoot.appendingPathExtension("away")
+        try fs.moveItem(at: settings.sharedRoot, to: away)
+        let local = try await waitFor(.missing)
+        XCTAssertEqual(local.redmineCreationID, initial.redmineCreationID)
+        XCTAssertFalse(model.canControlRedmine(local, action: .start))
+        let status = try await model.readRedmineStatus(local, previous: nil).0
+        XCTAssertTrue(status.localVerifiedGenerations?.isEmpty == true)
+        XCTAssertFalse(model.canRestoreLocal(local, status: status))
+        var available = status
+        let context = try XCTUnwrap(stack.redmineShutdownContext(local.id))
+        available.localVerifiedGenerations = [RedmineGeneration(context, parent: nil)]
+        XCTAssertTrue(model.canRestoreLocal(local, status: available))
+        if let path = ProcessInfo.processInfo.environment["LOCALREDMINE_SCREENSHOTS_DIR"] {
+            let output = URL(fileURLWithPath: path, isDirectory: true)
+            try directory(output)
+            model.setBackupScreenshotState(available, times: .init(creationID: context.creationId, retrying: false,
+                deferred: false, success: nil, next: nil, failureDate: nil, failure: nil))
+            try await captureFolder(model, name: "offline", output: output)
+        }
+        available.scope = .db
+        XCTAssertFalse(model.canRestoreLocal(local, status: available))
+        XCTAssertTrue(entryIsMissing(settings.sharedRoot))
+        try fs.moveItem(at: away, to: settings.sharedRoot)
+        let restored = try await waitFor(.ready)
+        XCTAssertEqual(restored.name, "Sample Tracker")
+        XCTAssertTrue(model.canControlRedmine(restored, action: .start))
+    }
+
+    @MainActor
+    private func renderSiteDashboard(_ model: DashboardModel, to output: URL, width: Int = 1040, height: Int = 740) async throws {
+        let rect = NSRect(x: 0, y: 0, width: width, height: height)
+        let window = NSWindow(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .aqua)
+        defer { window.close() }
+        let hosting = NSHostingView(rootView: DashboardView(model: model)
+            .background(Color(nsColor: .windowBackgroundColor)).environment(\.locale, AppLocalization.locale))
+        window.contentView = hosting
+        hosting.frame = rect
+        hosting.layoutSubtreeIfNeeded()
+        // Yield the main actor for the selected site's asynchronous status refresh.
+        try await Task.sleep(for: .seconds(1))
+        // Redraw in the test's task-local language after SwiftUI's own refresh.
+        model.objectWillChange.send()
+        hosting.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        try saveBitmap(hosting, to: output)
+    }
+
+    @MainActor
+    private func captureFolder(_ model: DashboardModel, name: String, output: URL) async throws {
+        for language in ["ja", "en"] {
+            try await Localization.$languageOverride.withValue(language) {
+                try await renderSiteDashboard(model, to: output.appending(path: "\(name)-\(language)-min.png"),
+                                              width: 800, height: 520)
+            }
+        }
+    }
+
+    @MainActor
+    func testDashboardFolderActions() async throws {
+        let cases: [(DashboardDataFolder, changedDB: Bool, start: Bool, stop: Bool, restore: Bool, verify: Bool)] = [
+            (.ready, false, true, true, true, true), (.missing, false, false, true, true, true),
+            (.noRegistry, false, false, true, true, true), (.denied, false, false, true, false, true),
+            (.readOnly, false, true, true, true, true), (.mismatch, false, false, true, false, false),
+            (.ready, true, false, true, false, false)
+        ]
+        for (folder, changedDB, start, stop, restore, verify) in cases {
+            let base = ProcessInfo.processInfo.environment["LOCALREDMINE_SERVICE_TEST_DIR"].map { URL(fileURLWithPath: $0) }
+            let root = (base ?? fs.temporaryDirectory).appending(path: UUID().uuidString)
+            defer { try? removeIfPresent(root) }
+            let stack = LocalStack(home: root.appending(path: "local"), redmineOnly: true)
+            try stack.initializeForThisMac()
+            try installRedmineFixture(in: stack, id: "tracker", name: "Sample Tracker")
+            let context = try stack.redmineContext("tracker")
+            let settings = context.settings
+            let id = context.site.id
+            switch folder {
+            case .ready:
+                if changedDB {
+                    let bytes = try Data(contentsOf: settings.sites)
+                    var rows = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [[String: Any]])
+                    rows[0]["database"] = "lw_changed"
+                    try JSONSerialization.data(withJSONObject: rows).write(to: settings.sites)
+                }
+            case .missing: try fs.moveItem(at: settings.sharedRoot, to: root.appending(path: "away"))
+            case .noRegistry: try fs.moveItem(at: settings.sites, to: root.appending(path: "away"))
+            case .denied: XCTAssertEqual(chmod(settings.sites.path, 0), 0)
+            case .readOnly: XCTAssertEqual(chmod(settings.sites.path, 0o400), 0)
+            case .mismatch: try save("[", to: settings.sites)
+            }
+            XCTAssertEqual((try? stack.redmineGenerationCopies(id: id, creationID: context.creationId)) != nil,
+                           verify, folder.rawValue)
+            for running in [false, true] {
+                let model = DashboardModel(stack: stack, readRedmineRuntime: { _, _ in
+                    .init(installed: true, responding: running, startupFailure: nil, hasLiveProcesses: running,
+                          agentLoaded: false, recoveryRequired: false, mariaDBRunning: running,
+                          scope: running ? .full : nil, supervisorRunning: running)
+                })
+                model.reloadSites()
+                let deadline = ContinuousClock.now + .seconds(8)
+                while ContinuousClock.now < deadline {
+                    if !model.busy, let site = model.selectedSite,
+                       model.redmineServiceState(site) == (running ? .running : .stopped) { break }
+                    try await Task.sleep(for: .milliseconds(30))
+                }
+                let site = try XCTUnwrap(model.selectedSite)
+                XCTAssertEqual(model.configuration?.dataFolder, folder)
+                XCTAssertEqual(model.redmineServiceState(site), running ? .running : .stopped, folder.rawValue)
+                XCTAssertEqual(model.canControlRedmine(site, action: .start), start && !running, folder.rawValue)
+                XCTAssertEqual(model.canControlRedmine(site, action: .stop), stop && running, folder.rawValue)
+                XCTAssertEqual(model.canControlRedmine(site, action: .restart), start && running, folder.rawValue)
+                if !running {
+                    var status = try? stack.redmineStatusForDashboard(id: id, expectedCreationID: context.creationId)
+                    status?.localVerifiedGenerations = [RedmineGeneration(context, parent: nil)]
+                    let available = status.map { model.canRestoreGeneration(site, status: $0) } ?? false
+                    XCTAssertEqual(available, restore, folder.rawValue)
+                }
+                if running, changedDB || [.missing, .readOnly, .mismatch].contains(folder),
+                   let path = ProcessInfo.processInfo.environment["LOCALREDMINE_SCREENSHOTS_DIR"] {
+                    try await captureFolder(model, name: changedDB ? "fix1-database" : "fix1-\(folder.rawValue)", output: URL(fileURLWithPath: path))
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testRenderOperationScreenshots() async throws {
         guard let path = ProcessInfo.processInfo.environment["LOCALREDMINE_SCREENSHOTS_DIR"] else {
             throw XCTSkip("Set LOCALREDMINE_SCREENSHOTS_DIR to render operation screens")
@@ -109,7 +257,8 @@ final class DashboardScreenshotsTests: XCTestCase {
             ("saving", .verifySave), ("paused", .saveDatabase), ("failed", .saveDatabase), ("retry", .publishSave),
             ("size-limit", .createSave), ("unclassified", .saveCheck),
             ("quit", .createSave), ("hyperv-running", .expandSQL), ("hyperv-complete", .registerImport),
-            ("hyperv-failed", .loadSQL)
+            ("hyperv-failed", .loadSQL), ("restoring", .restoreDatabase), ("recovering", .prepare),
+            ("restore-error", .switchData), ("generation-import", .placeSite)
         ]
         for language in ["ja", "en"] {
             try Localization.$languageOverride.withValue(language) {
@@ -118,10 +267,12 @@ final class DashboardScreenshotsTests: XCTestCase {
                         let start = Date() - 125
                         let importing = name.hasPrefix("hyperv")
                         let trigger: RedmineRun.Trigger = name == "quit" ? .quit : name == "saving" ? .manual : .periodic
-                        let plan = importing ? RestoreStep.hyperV : RestoreStep.save
-                        let failed = ["failed", "retry", "hyperv-failed", "size-limit", "unclassified"].contains(name)
-                        var progress = RestoreProgress(site: site.id, importing: importing, start: start,
-                            operation: importing ? .hyperV(checkOnly: false) : .save(trigger), creationID: creation)
+                        let restoring = ["restoring", "recovering", "restore-error", "generation-import"].contains(name)
+                        let plan = importing ? RestoreStep.hyperV : restoring ?
+                            (name == "generation-import" ? RestoreStep.placement : RestoreStep.replacement(running: true)) : RestoreStep.save
+                        let failed = ["failed", "retry", "hyperv-failed", "size-limit", "unclassified", "restore-error"].contains(name)
+                        var progress = RestoreProgress(site: site.id, importing: importing || name == "generation-import", start: start,
+                            operation: importing ? .hyperV(checkOnly: false) : restoring ? .restore : .save(trigger), creationID: creation)
                         var run = RedmineRun(id: UUID(), trigger: trigger, slot: nil, retry: 0, startedAt: start,
                             endedAt: start + 125, result: .failed, failureStage: name == "retry" ? .publication : .capture,
                             causeCode: failed ? .space : nil, recovery: name == "failed" ? .failed : .confirmed,
@@ -138,7 +289,8 @@ final class DashboardScreenshotsTests: XCTestCase {
                         for (index, step) in plan.enumerated() {
                             let date = start + Double(index * 10)
                             progress.receive(.init(progress.id, step, .started, time: date, plan: plan,
-                                detail: name == "paused" ? .paused : nil, run: importing ? nil : run,
+                                detail: name == "paused" ? .paused : name == "recovering" ? .recover : nil,
+                                run: importing || restoring ? nil : run,
                                 sourceFolder: importing ? "2026-12-14_0200" : nil))
                             if step == current {
                                 if failed {
@@ -148,10 +300,13 @@ final class DashboardScreenshotsTests: XCTestCase {
                                         progress.recordFailure(error, redacted: stack.redacted(error.localizedDescription))
                                     }
                                     if importing { progress.importState = .retry }
+                                    if restoring || importing {
+                                        progress.recordFailure(redacted: String(repeating: appText("redmine.recovery-required") + " /synthetic/long/path/\n", count: 32))
+                                    }
                                 } else if name == "hyperv-complete" {
                                     progress.receive(.init(progress.id, step, .completed))
                                     progress.succeed()
-                                } else if name != "paused" && name != "quit" {
+                                } else if name != "paused" && name != "quit" && name != "recovering" {
                                     progress.receive(.init(progress.id, step, .updated, amount: .init(28_000_000, of: 90_000_000, unit: .bytes)))
                                 }
                                 break
@@ -159,12 +314,21 @@ final class DashboardScreenshotsTests: XCTestCase {
                             progress.receive(.init(progress.id, step, .completed, time: date + 10))
                         }
                         let file = output.appending(path: "\(name)-\(language)-\(dark ? "dark" : "light")-min.png")
-                        if importing {
-                            let view = DashboardPanel(title: appText("redmine.add-site"), close: {}, closeDisabled: progress.end == nil) {
+                        let sizes = [(800, 520), (1040, 640), (1440, 900)]
+                        let base = file.deletingPathExtension().lastPathComponent.dropLast(3)
+                        if importing || name == "generation-import" {
+                            let view = DashboardPanel(title: appText("redmine.add-site"), close: {}, closeDisabled: progress.end == nil, scrollContent: false) {
                                 HyperVProgressPanel(progress: progress, home: URL(fileURLWithPath: "/synthetic/Local"),
                                     cancel: {}, retry: {}, discard: {})
+                                if failed { Button(appText("progress.back")) {} }
                             }
-                            try render(view, width: 660, height: 435, to: file, dark: dark)
+                            let panel = importing ? AnyView(view) : AnyView(RestoreProgressPanel(model: model, progress: progress, inSheet: true))
+                            try render(panel, width: 660, height: 435, to: file, dark: dark)
+                            for (w, h) in sizes {
+                                try render(panel.frame(width: 660, height: 435).background(.regularMaterial).shadow(radius: 6)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity), width: w, height: h,
+                                    to: output.appending(path: "\(base)\(w)x\(h).png"), dark: dark)
+                            }
                             if !dark && name == "hyperv-running" {
                                 try Data(contentsOf: file).write(to: output.appending(path: "hyperv-progress-\(language).png"))
                             }
@@ -173,7 +337,10 @@ final class DashboardScreenshotsTests: XCTestCase {
                                 deferred: false, success: nil, next: Date() + 300, failureDate: nil, failure: nil,
                                 retryNumber: name == "retry" ? 2 : 0))
                             model.setOperationScreenshotState(progress, quit: name == "quit")
-                            try render(DashboardView(model: model), width: 800, height: 520, to: file, dark: dark)
+                            for (w, h) in sizes {
+                                let destination = w == 800 ? file : output.appending(path: "\(base)\(w)x\(h).png")
+                                try render(DashboardView(model: model), width: w, height: h, to: destination, dark: dark)
+                            }
                             if !dark, let topic = ["saving": "progress", "failed": "failure", "quit": "quit"][name] {
                                 let guide = output.appending(path: "backup-\(topic)-\(language).png")
                                 let height = name == "failed" ? 780 : 706
@@ -581,26 +748,6 @@ final class DashboardScreenshotsTests: XCTestCase {
         }
     }
 
-    @MainActor
-    private func renderSiteDashboard(_ model: DashboardModel, to output: URL) async throws {
-        let rect = NSRect(x: 0, y: 0, width: 1040, height: 740)
-        let window = NSWindow(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.appearance = NSAppearance(named: .aqua)
-        defer { window.close() }
-        let hosting = NSHostingView(rootView: DashboardView(model: model)
-            .background(Color(nsColor: .windowBackgroundColor)).environment(\.locale, AppLocalization.locale))
-        window.contentView = hosting
-        hosting.frame = rect
-        hosting.layoutSubtreeIfNeeded()
-        // Yield the main actor for the selected site's asynchronous status refresh.
-        try await Task.sleep(for: .seconds(1))
-        // Redraw in the test's task-local language after SwiftUI's own refresh.
-        model.objectWillChange.send()
-        hosting.layoutSubtreeIfNeeded()
-        window.displayIfNeeded()
-        try saveBitmap(hosting, to: output)
-    }
     #endif
 
     @MainActor
@@ -853,13 +1000,16 @@ final class DashboardScreenshotsTests: XCTestCase {
     @MainActor
     private func renderHelp(appearance: NSAppearance.Name, title: String, to output: URL) async throws {
         let rect = NSRect(x: 0, y: 0, width: 760, height: 530)
-        let window = NSWindow(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
+        let window = DashboardHelp.makeWindow()
+        XCTAssertTrue(window.styleMask.contains(.resizable))
+        XCTAssertFalse(window.isSheet)
         window.appearance = NSAppearance(named: appearance)
         defer { window.close() }
-        let hosting = NSHostingView(rootView: DashboardHelp(close: {}))
-        window.contentView = hosting
-        hosting.frame = rect
+        let hosting = try XCTUnwrap(window.contentView)
+        window.setContentSize(NSSize(width: 900, height: 610))
+        hosting.layoutSubtreeIfNeeded()
+        XCTAssertEqual(hosting.frame.size.width, 900, accuracy: 1)
+        window.setContentSize(rect.size)
         hosting.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
         let webView = try XCTUnwrap(findWebView(in: hosting))

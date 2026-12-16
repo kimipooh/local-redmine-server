@@ -230,7 +230,7 @@ final class RedminePresentationTests: XCTestCase {
                 XCTAssertTrue(detail.contains(ja ? "再利用" : "Reused"))
                 XCTAssertTrue(detail.contains(String(try XCTUnwrap(run.generationID).uuidString.prefix(8))))
                 XCTAssertTrue(RedmineRunPresentation.detail(run, mac: "Fixture").contains("Fixture"))
-                XCTAssertTrue(RedmineRunPresentation.guidance(.publication).contains(ja ? "共有" : "shared"))
+                XCTAssertTrue(RedmineRunPresentation.guidance(.publication).contains(ja ? "データ保存フォルダ" : "Data Folder"))
             }
         }
     }

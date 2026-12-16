@@ -27,9 +27,6 @@ struct DashboardView: View {
         .sheet(item: branchSheet) { request in
             BranchGenerationPanel(model: model, id: request.id)
         }
-        .sheet(isPresented: $model.showingHelp) {
-            DashboardHelp { model.showingHelp = false }
-        }
         .sheet(item: $model.panel) { item in
             switch item {
             case .databaseAdminSettings where model.stack.redmineOnly:
@@ -46,14 +43,12 @@ struct DashboardView: View {
                 if model.stack.redmineOnly {
                     if let progress = model.restoreProgress, progress.importing {
                         RestoreProgressPanel(model: model, progress: progress, inSheet: true)
-                            .frame(width: 660, height: 540)
+                            .frame(width: 660, height: 435)
                             .interactiveDismissDisabled()
-                            .alert(appText("dashboardView.cannot-complete-operation"), isPresented: Binding(
+                            .sheet(isPresented: Binding(
                                 get: { model.alertText != nil && model.quitState == .idle },
                                 set: { if !$0 { model.alertText = nil } }
-                            )) {
-                                Button(appText("dashboardPanels.close"), role: .cancel) { model.alertText = nil }
-                            } message: { Text(model.alertText ?? "") }
+                            )) { errorPanel }
                     } else {
                         RedmineCreationPanel(model: model, close: { model.panel = nil })
                     }
@@ -119,15 +114,19 @@ struct DashboardView: View {
                 Text(log.text).font(.system(.body, design: .monospaced)).textSelection(.enabled)
             }
         }
-        .alert(appText("dashboardView.cannot-complete-operation"), isPresented: Binding(
+        .sheet(isPresented: Binding(
             get: {
                 if model.restoreProgress != nil && model.quitState != .idle { return false }
                 if model.panel == .createSite && model.restoreProgress?.importing == true { return false }
                 return model.alertText != nil
             }, set: { if !$0 { model.alertText = nil } }
-        )) {
-            Button(appText("dashboardPanels.close"), role: .cancel) { model.alertText = nil }
-        } message: { Text(model.alertText ?? "") }
+        )) { errorPanel }
+    }
+
+    private var errorPanel: some View {
+        DashboardPanel(title: appText("dashboardView.cannot-complete-operation"), close: { model.alertText = nil }) {
+            Text(verbatim: model.alertText ?? "").textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private var branchSheet: Binding<DashboardModel.BranchDialog?> {
@@ -143,8 +142,14 @@ struct DashboardView: View {
             Divider()
             quitProgress
             if model.stack.redmineOnly, model.quitState != .idle, model.quitWaitingFor != nil || model.hyperVProgress != nil || !model.redmineQuitSites.isEmpty {
-                ScrollView { redmineQuitRows.padding(16) }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if let active = activeQuitProgress {
+                    RestoreProgressView(progress: active, service: "", locations: active.records(in: model.stack.home),
+                                        extraDetails: AnyView(quitResults), close: {}, showsClose: false)
+                        .id(active.id).padding(14)
+                } else {
+                    ScrollView { quitResults.padding(16) }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             } else if let progress = model.restoreProgress, !progress.importing || model.panel != .createSite {
                 if let configuration = model.configuration {
                     HSplitView {
@@ -157,10 +162,16 @@ struct DashboardView: View {
                 }
             } else if let configuration = model.configuration, model.stack.redmineOnly {
                 warnings
+                if configuration.dataFolder != .ready {
+                    Label(appText("folder." + configuration.dataFolder.rawValue), systemImage: "exclamationmark.triangle")
+                        .font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16).padding(.vertical, 6)
+                }
                 HSplitView {
                     siteList(configuration.sites).frame(minWidth: 300, idealWidth: 355)
                     if let site = model.selectedSite {
-                        RedminePanel(site: site, model: model).id(site.redmineCreationID)
+                        RedminePanel(site: site, model: model)
+                            .id(site.redmineCreationID?.uuidString.appending(configuration.dataFolder.rawValue))
                             .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         Text(Localization.selectSite).foregroundStyle(.secondary)
@@ -194,6 +205,10 @@ struct DashboardView: View {
                 VStack(spacing: 12) {
                     Text(appText("dashboardView.set-data-folder-this-mac")).font(.headline)
                     Text(LocalizedStringKey(appText("dashboardView.cli-use-init-shared-root-dir-specify"))).font(.callout)
+                    if model.stack.redmineOnly {
+                        Button(appText("folder.thisMac"), action: model.useThisMac).disabled(model.busy)
+                        Text(restoreDisplayText(model.stack.singleMacFolder.path)).font(.callout).textSelection(.enabled)
+                    }
                     Button(appText("dashboardView.choose-data-folder"), action: chooseSharedRoot).disabled(model.busy)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -246,7 +261,7 @@ struct DashboardView: View {
                 Button(appText("dashboardView.redetect-php"), action: model.reloadPHP).disabled(model.busy).fixedSize()
             }
             Button(appText("dashboardView.check-required-software"), action: showSoftware).disabled(model.busy).fixedSize()
-            Button(appText("application.help")) { model.showingHelp = true }
+            Button(appText("application.help")) { model.showHelp() }
                 .disabled(model.quitState != .idle).fixedSize()
             Button(appText("dashboardView.diagnostics")) {
                 model.panel = .diagnostics
@@ -294,17 +309,15 @@ struct DashboardView: View {
         }
     }
 
-    private var redmineQuitRows: some View {
+    private var activeQuitProgress: RestoreProgress? {
+        if let progress = model.hyperVProgress { return progress }
+        if let id = model.quitWaitingFor, let progress = model.saves[id] { return progress }
+        return model.redmineQuitSites.compactMap { model.saves[$0.id] }
+            .first { $0.operation == .save(.quit) && $0.end == nil }
+    }
+
+    private var quitResults: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let progress = model.hyperVProgress { quitSteps(progress) }
-            if let id = model.quitWaitingFor, let progress = model.saves[id] {
-                quitSteps(progress)
-            }
-            ForEach(model.redmineQuitSites) { site in
-                if let progress = model.saves[site.id], progress.operation == .save(.quit), progress.end == nil {
-                    quitSteps(progress)
-                }
-            }
             ForEach(model.redmineQuitSites) { site in
                 if let progress = model.saves[site.id], progress.operation == .save(.quit) {
                     if let end = progress.end {
@@ -527,7 +540,8 @@ struct DashboardView: View {
                         model.panel = .importMAMP
                     }.disabled(model.busy)
                 }
-                Button(appText("dashboardView.add-site")) { model.panel = .createSite }.disabled(model.busy)
+                Button(appText("dashboardView.add-site")) { model.panel = .createSite }
+                    .disabled(model.busy || model.configuration?.dataFolder != .ready)
             }.padding(.horizontal, 16).padding(.top, 12)
             List(sites, selection: Binding(get: { model.selected }, set: { id in
                 if id != model.selected { model.selectSite(id) }
@@ -563,6 +577,9 @@ struct DashboardView: View {
                     }
                     if site.kind == .redmine && model.stack.redmineOnly {
                         Text(site.id).font(.callout).foregroundStyle(.secondary)
+                        if site.registrationMismatch && model.configuration?.dataFolder != .mismatch {
+                            Text(appText("folder.mismatch")).font(.callout).foregroundStyle(.orange)
+                        }
                         RedmineStateLine(site: site, model: model)
                     } else if site.kind != .redmine {
                         Text(site.url.absoluteString).font(.callout).foregroundStyle(.secondary)
@@ -1019,7 +1036,7 @@ struct SettingsView: View {
                 if focusDatabaseAdmin { proxy.scrollTo("db-admin", anchor: .top) }
             }
         }
-        .frame(width: 560, height: 510)
+        .frame(width: 560, height: 465)
         .onAppear {
             model.environmentError = nil
             site = model.configuration.map { String($0.sitePort) } ?? "18080"
@@ -1074,7 +1091,7 @@ struct SettingsView: View {
                 LabeledContent(appText("redmine.periodic-keep"), value: String(schedule.keep))
             }
             LabeledContent(appText("redmine.periodic-destination"),
-                value: model.configuration?.sharedRoot.appending(path: "redmine-backups").path ?? appText("redmine.periodic-local"))
+                value: model.configuration?.sharedRoot.appending(path: "redmine-backups").path ?? appText("dashboardView.unset"))
                 .textSelection(.enabled)
             if model.configuration != nil {
                 Text(appText("redmine.periodic-per-site")).font(.callout).foregroundStyle(.secondary)

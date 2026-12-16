@@ -387,6 +387,7 @@ public struct RedmineRestoreResult: Codable, Sendable {
 
 extension LocalStack {
     public func restoreRedmine(id: String, generation: UUID, executable: URL,
+                               expectedCreationID: UUID? = nil, localOnly: Bool = false,
                                archive: URL? = nil, gemCache: URL? = nil, cipherKey: URL? = nil,
                                withoutCipherKey: Bool = false,
                                reporter: RedmineRestoreReporter? = nil,
@@ -395,6 +396,12 @@ extension LocalStack {
         let trace = RestoreTrace(reporter)
         return try trace.run(self) {
             let (initial, registered) = try redmineLocalOrRegisteredContext(id)
+            if let expectedCreationID, initial.creationId != expectedCreationID { throw CreationMismatch() }
+            if localOnly {
+                guard !registered, dashboardRegistration(initial.settings).0.allowsLocalRestore,
+                      entryIsMissing(initial.restoreJournal) else { throw CreationMismatch() }
+                _ = try offlineRedmineRestoreJournal(initial)
+            }
             var context = initial
             try context.requireRegularRedmineSite()
             if !registered, (try? RedmineContext.readLocalJournal(context.files).testSite) == true {
@@ -715,7 +722,7 @@ extension LocalStack {
         return active
     }
 
-    private func offlineRedmineRestoreJournal(_ context: RedmineContext) throws -> RedmineJournal {
+    func verifiedLocalInstallation(_ context: RedmineContext) throws -> RedmineJournal {
         try context.requireRedmineRegistered()
         let journal = try RedmineContext.readLocalJournal(context.files)
         try journal.verifyLocalWorkspace(context)
@@ -723,6 +730,11 @@ extension LocalStack {
               journal.dataIdentity == (try FolderIdentity(context.files.data)),
               try hasRedmineMarker(context.app, journal: journal),
               try hasRedmineMarker(context.files.data, journal: journal) else { throw CreationMismatch() }
+        return journal
+    }
+
+    private func offlineRedmineRestoreJournal(_ context: RedmineContext) throws -> RedmineJournal {
+        let journal = try verifiedLocalInstallation(context)
         if !entryIsMissing(journal.sharedRoot) {
             guard try FolderIdentity(journal.sharedRoot) == journal.sharedIdentity else { throw CreationMismatch() }
         }

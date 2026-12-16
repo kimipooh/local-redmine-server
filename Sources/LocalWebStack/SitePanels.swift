@@ -18,7 +18,8 @@ struct RedmineCreationPanel: View {
     @State private var dependencies: Result<RedmineDependencies, Error>?
 
     var body: some View {
-        DashboardPanel(title: appText("redmine.add-site"), close: close, closeDisabled: importing) {
+        DashboardPanel(title: appText("redmine.add-site"), close: close, closeDisabled: importing,
+                       scrollContent: mode != .backup || legacyGeneration) {
             if !importing && !presentingSteps {
                 Picker(appText("redmine.import.mode"), selection: $mode) {
                     Text(appText("sitePanels.create-new")).tag(Mode.new)

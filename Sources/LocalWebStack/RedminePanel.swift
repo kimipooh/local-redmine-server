@@ -163,6 +163,99 @@ struct RedminePanel: View {
     }
 
     var body: some View {
+        let save = model.saveProgress(site)
+        VStack(alignment: .leading, spacing: 0) {
+            if site.registrationMismatch && model.configuration?.dataFolder != .mismatch {
+                Label(appText("folder.mismatch"), systemImage: "exclamationmark.triangle").padding()
+            }
+            if model.configuration?.dataFolder.hasRegistry == false && model.stack.redmineOnly {
+                localBackups
+            } else {
+                siteDetails
+            }
+        }
+        .opacity(save == nil ? 1 : 0).allowsHitTesting(save == nil).accessibilityHidden(save != nil)
+        .overlay {
+            if let save {
+                RestoreProgressView(progress: save, service: model.redmineStatusLabel(site),
+                                    locations: save.records(in: model.stack.home), close: { model.dismissSave(save) })
+                    .id(save.id).padding(14)
+            }
+        }
+        .task(id: StatusRequest(busy: model.busy, revision: model.configurationRevision)) {
+            guard !model.busy else { return }
+            var previous: RedmineStatus?
+            while !Task.isCancelled {
+                if !showingVerification { previous = await refreshStatus(previous: previous) ?? previous }
+                do { try await Task.sleep(for: .seconds(10)) }
+                catch { return }
+            }
+        }
+        .sheet(isPresented: $showingVerification, onDismiss: model.clearVerification) {
+            if let creationID = site.redmineCreationID {
+                GenerationVerificationSheet(model: model, site: site.id, creationID: creationID,
+                                            known: knownCopies, cleanup: cleanupLabels, close: { showingVerification = false })
+            }
+        }
+        .sheet(item: $pendingRestore, onDismiss: { cipherKey = nil }) { generation in
+            restoreConfirmation(generation)
+        }
+    }
+
+    private var localBackups: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(site.name).font(.title2.bold()).lineLimit(1)
+            RedmineStateLine(site: site, model: model)
+            if let status {
+                let canRestore = model.canRestoreGeneration(site, status: status)
+                if status.restoreRecoveryRequired {
+                    Label(appText("redmine.recovery-required"), systemImage: "exclamationmark.triangle")
+                    control(.recover, enabled: !model.busy && model.configuration?.dataFolder.allowsLocalRestore == true)
+                }
+                Text(appText("redmine.generations")).font(.headline)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        let local = status.localVerifiedGenerations ?? []
+                        if let published = status.lastPublishedAt {
+                            LabeledContent(appText("redmine.last-publish"), value: date(published))
+                        }
+                        if local.isEmpty {
+                            Text(appText(status.lastPublishedAt == nil ? "folder.empty" : "folder.receipt"))
+                        }
+                        if !local.isEmpty && !canRestore && !model.busy && model.configuration?.dataFolder.allowsLocalRestore == true {
+                            Text(appText("folder.stop"))
+                        }
+                        ForEach(local.sorted { $0.createdAt > $1.createdAt }) { generation in
+                            let pending = status.pendingGenerations.contains { $0.id == generation.id }
+                            HStack {
+                                generationRow(generation, state: pending ? "folder.pending" : "folder.retained")
+                                Spacer()
+                                Button(appText("redmine.restore")) { pendingRestore = generation }.disabled(!canRestore)
+                            }
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else if let statusError {
+                ScrollView { Text(statusError).textSelection(.enabled) }
+            } else { ProgressView() }
+            if !site.registrationMismatch { verifyButton }
+            RedmineServiceControls(site: site, model: model)
+        }.padding(14)
+    }
+
+    private var siteDetails: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if status?.restoreRecoveryRequired == true {
+                HStack {
+                    Text(appText("redmine.recovery-required")).font(.callout)
+                    control(.recover, enabled: !model.busy)
+                }.padding(10)
+            }
+            siteScroll
+        }
+    }
+
+    private var siteScroll: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text(site.name).font(.title2.bold())
@@ -170,13 +263,7 @@ struct RedminePanel: View {
                    let retry = times.retryLabel, model.saveProgress(site)?.end != nil || model.saveProgress(site) == nil {
                     Label(retry, systemImage: "clock.arrow.circlepath").foregroundStyle(.orange)
                 }
-                if let save = model.saveProgress(site) {
-                    RedmineStateLine(site: site, model: model)
-                    RestoreProgressView(progress: save, service: model.redmineStatusLabel(site),
-                                        locations: save.records(in: model.stack.home), close: { model.dismissSave(save) })
-                        .id(save.id)
-                    Divider()
-                } else if let history = status?.backupRuns, history.previousSaveInterrupted,
+                if let history = status?.backupRuns, history.previousSaveInterrupted,
                           let run = history.runs.first(where: { $0.trigger != .publish && $0.result != .skippedEquivalent }),
                           run.causeCode != .cancelled {
                     Label(appText("progress.interrupted"), systemImage: "exclamationmark.triangle.fill")
@@ -232,10 +319,6 @@ struct RedminePanel: View {
                                 .disabled(model.busy)
                         }
                     }
-                    if status.restoreRecoveryRequired {
-                        Label(appText("redmine.recovery-required"), systemImage: "exclamationmark.triangle")
-                        control(.recover, enabled: !model.busy)
-                    }
                     if !isUninstalled { generations(status) }
                     if status.unregistration == nil && status.installed && !status.restoreRecoveryRequired {
                         continuousOperation(status)
@@ -250,6 +333,7 @@ struct RedminePanel: View {
                     Text(model.redmineStatusLabel(site)).font(.callout)
                     verifyButton
                     RedmineServiceControls(site: site, model: model)
+                    if site.registrationMismatch { unregisterButton }
                 }
                 if let statusError, statusError != model.redmineServiceError(site) {
                     Label(statusError, systemImage: "exclamationmark.triangle")
@@ -262,15 +346,6 @@ struct RedminePanel: View {
             }
             .padding(.horizontal, 18).padding(.vertical, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .task(id: StatusRequest(busy: model.busy, revision: model.configurationRevision)) {
-            guard !model.busy else { return }
-            var previous: RedmineStatus?
-            while !Task.isCancelled {
-                if !showingVerification { previous = await refreshStatus(previous: previous) ?? previous }
-                do { try await Task.sleep(for: .seconds(10)) }
-                catch { return }
-            }
         }
         .sheet(isPresented: Binding(get: { trialBackups != nil }, set: { if !$0 { closeTrialPicker() } })) {
             if let selection = trialBackups, let candidate = updateResult?.candidate {
@@ -337,47 +412,42 @@ struct RedminePanel: View {
                 }
             }
         }
-        .sheet(isPresented: $showingVerification, onDismiss: model.clearVerification) {
-            if let creationID = site.redmineCreationID {
-                GenerationVerificationSheet(model: model, site: site.id, creationID: creationID,
-                                            known: knownCopies, cleanup: cleanupLabels, close: { showingVerification = false })
+    }
+
+    private func restoreConfirmation(_ generation: RedmineGeneration) -> some View {
+        DashboardPanel(title: appText("redmine.restore"), close: closeRestore) {
+            Text(appText(isUninstalled ? "redmine.restore-new-confirmation" : "redmine.restore-confirmation",
+                         generationLabel(generation)))
+            if !isUninstalled {
+                Text(appText("redmine.restore-local-protection",
+                             restoreDisplayText(model.stack.home.appending(path: "backups/redmine").path)))
             }
+            Button(cipherKey?.lastPathComponent ?? appText("redmine.select-cipher-key")) {
+                let picker = NSOpenPanel()
+                picker.allowsMultipleSelection = false
+                picker.resolvesAliases = false
+                if picker.runModal() == .OK { cipherKey = picker.url }
+            }
+            Text(appText("redmine.generation-key-guidance")).font(.callout)
+            if cipherKey != nil {
+                Button(appText("redmine.clear-cipher-key")) { cipherKey = nil }
+            } else {
+                Button(appText("redmine.continue-without-key")) { confirmRestoreWithoutKey = true }
+                    .disabled(model.busy)
+            }
+            Button(appText("redmine.restore"), role: .destructive) {
+                model.restoreRedmine(site.id, generation: generation.id, key: cipherKey)
+                closeRestore()
+            }.disabled(model.busy)
         }
-        .sheet(item: $pendingRestore, onDismiss: { cipherKey = nil }) { generation in
-            DashboardPanel(title: appText("redmine.restore"), close: closeRestore) {
-                Text(appText(isUninstalled ? "redmine.restore-new-confirmation" : "redmine.restore-confirmation",
-                             generationLabel(generation)))
-                if !isUninstalled {
-                    Text(appText("redmine.restore-local-protection",
-                                 restoreDisplayText(model.stack.home.appending(path: "backups/redmine").path)))
-                }
-                Button(cipherKey?.lastPathComponent ?? appText("redmine.select-cipher-key")) {
-                    let picker = NSOpenPanel()
-                    picker.allowsMultipleSelection = false
-                    picker.resolvesAliases = false
-                    if picker.runModal() == .OK { cipherKey = picker.url }
-                }
-                Text(appText("redmine.generation-key-guidance")).font(.callout)
-                if cipherKey != nil {
-                    Button(appText("redmine.clear-cipher-key")) { cipherKey = nil }
-                } else {
-                    Button(appText("redmine.continue-without-key")) { confirmRestoreWithoutKey = true }
-                        .disabled(model.busy)
-                }
-                Button(appText("redmine.restore"), role: .destructive) {
-                    model.restoreRedmine(site.id, generation: generation.id, key: cipherKey)
-                    closeRestore()
-                }.disabled(model.busy)
+        .alert(appText("redmine.restore-without-key"), isPresented: $confirmRestoreWithoutKey) {
+            Button(appText("redmine.continue-without-key"), role: .destructive) {
+                model.restoreRedmine(site.id, generation: generation.id, key: nil, withoutKey: true)
+                closeRestore()
             }
-            .alert(appText("redmine.restore-without-key"), isPresented: $confirmRestoreWithoutKey) {
-                Button(appText("redmine.continue-without-key"), role: .destructive) {
-                    model.restoreRedmine(site.id, generation: generation.id, key: nil, withoutKey: true)
-                    closeRestore()
-                }
-                Button(appText("redmine.cancel"), role: .cancel) {}
-            } message: {
-                Text(appText("redmine.without-key-confirmation"))
-            }
+            Button(appText("redmine.cancel"), role: .cancel) {}
+        } message: {
+            Text(appText("redmine.without-key-confirmation"))
         }
     }
 
@@ -622,16 +692,21 @@ struct RedminePanel: View {
                 }.disabled(model.busy)
             }
         } else {
-            Button(appText("redmine.unregister-site")) {
-                Task {
-                    do {
-                        unregistrationPlan = try await model.redmineUnregistrationPlan(site.id)
-                        planError = nil
-                    } catch { planError = error.localizedDescription }
-                }
-            }.disabled(model.busy || status.restoreRecoveryRequired)
-            if let planError { Text(planError).foregroundStyle(.secondary) }
+            unregisterButton
         }
+    }
+
+    @ViewBuilder
+    private var unregisterButton: some View {
+        Button(appText("redmine.unregister-site")) {
+            Task {
+                do {
+                    unregistrationPlan = try await model.redmineUnregistrationPlan(site.id)
+                    planError = nil
+                } catch { planError = error.localizedDescription }
+            }
+        }.disabled(model.busy || status?.restoreRecoveryRequired == true)
+        if let planError { Text(planError).foregroundStyle(.secondary) }
     }
 
     private func control(_ action: RedmineControl, enabled: Bool) -> some View {
@@ -811,8 +886,7 @@ struct RedminePanel: View {
                     generationRow(generation, state: "redmine.periodic-verified",
                                   destination: sharedDestination(isLegacy: history.legacyGenerationIDs.contains(generation.id)))
                 }
-                    .disabled(model.busy || status.restoreRecoveryRequired ||
-                              (status.unregistration != nil && status.unregistration?.stage != .unregistered))
+                    .disabled(!model.canRestoreGeneration(site, status: status))
             }
         }
         let shared = Set(status.availableGenerations.map(\.id))
@@ -828,8 +902,7 @@ struct RedminePanel: View {
                                       destination: shared.contains(generation.id) ? sharedDestination(status, generation) : "redmine.periodic-local")
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
-            }.disabled(model.busy || status.restoreRecoveryRequired ||
-                       (status.unregistration != nil && status.unregistration?.stage != .unregistered))
+            }.disabled(!model.canRestoreGeneration(site, status: status))
         }
         verifyButton
         let pruning = status.pruningGenerations ?? []
@@ -887,11 +960,11 @@ struct RedminePanel: View {
         isLegacy ? "redmine.legacy-backup-folder" : "redmine.periodic-shared"
     }
 
-    private func generationRow(_ generation: RedmineGeneration, state: String, destination: String) -> some View {
+    private func generationRow(_ generation: RedmineGeneration, state: String, destination: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(generationLabel(generation, shortID: true)).help(generationLabel(generation))
             Text([appText("redmine.periodic-kind." + (generation.backupKind?.rawValue ?? "unknown")),
-                  appText(state), appText(destination)].joined(separator: " · "))
+                  appText(state), destination.map { appText($0) }].compactMap { $0 }.joined(separator: " · "))
                 .font(.callout).foregroundStyle(.secondary)
         }
     }
@@ -1172,16 +1245,14 @@ struct RestoreProgressPanel: View {
     }
 
     var body: some View {
-        ScrollView {
-            RestoreProgressView(progress: progress, service: service, locations: locations,
+        RestoreProgressView(progress: progress, service: service, locations: locations,
                 recoveryRequired: model.busy ? nil : status?.restoreRecoveryRequired,
                 start: canStart ? { if let site { model.controlRedmineSite(site, action: .start) } } : nil,
                 open: openAction, recover: recoveryAction, backup: backupAction, close: {
                     model.closeRestore(progress.id)
                     if inSheet { model.panel = nil }
                 })
-                .padding(18)
-        }
+            .padding(14)
         .task(id: model.busy ? nil : model.configurationRevision) {
             status = nil
             locations = []
@@ -1235,7 +1306,7 @@ struct RestoreProgressPanel: View {
     }
 
     private var backupAction: (() -> Void)? {
-        guard progress.succeeded, let site, let status, status.installed, !model.busy,
+        guard model.configuration?.dataFolder.hasRegistry == true, progress.succeeded, let site, let status, status.installed, !model.busy,
               status.unregistration == nil, !status.restoreRecoveryRequired else { return nil }
         return {
             model.closeRestore(progress.id)
@@ -1245,7 +1316,8 @@ struct RestoreProgressPanel: View {
     }
 
     private var recoveryAction: (() -> Void)? {
-        guard !progress.importing, let site, !model.busy, status?.restoreRecoveryRequired == true else { return nil }
+        guard !progress.importing, let site, !model.busy, status?.restoreRecoveryRequired == true,
+              model.configuration?.dataFolder.hasRegistry == true || model.configuration?.dataFolder.allowsLocalRestore == true else { return nil }
         return {
             status = nil
             model.controlRedmine(site.id, action: .recover)
@@ -1263,13 +1335,15 @@ struct RestoreProgressView: View {
     var recover: (() -> Void)?
     var backup: (() -> Void)?
     var embedded = false
+    var extraDetails: AnyView?
     let close: () -> Void
     @State var expanded = false
+    var showsClose = true
 
     private var title: String {
         let suffix = progress.failure != nil ? "failed" : progress.succeeded ? "success" : "running"
         switch progress.operation {
-        case .restore: return appText("restore." + suffix)
+        case .restore: return appText((progress.importing ? "progress.generation." : "restore.") + suffix)
         case .verify: return appText("redmine.verify")
         case .hyperV(let check): return appText((check ? "progress.inspect." : "progress.import.") + suffix)
         case .save(let trigger):
@@ -1280,76 +1354,90 @@ struct RestoreProgressView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                Text(title).font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()
-                if progress.end != nil && !embedded {
-                    Button(appText("dashboardPanels.close"), action: close).fixedSize()
-                }
-            }
-            if case .save = progress.operation, progress.needsAttention {
-                saveWarning
-                disclosure
-            }
-            LabeledContent(appText(progress.operation == .restore ? "restore.destination" : "mampImportPanel.site-id"),
-                           value: restoreDisplayText(progress.site))
-            if progress.end != nil, case .hyperV(let checkOnly) = progress.operation {
-                importResult(checkOnly: checkOnly)
+                Text(restoreDisplayText(progress.site)).lineLimit(1).truncationMode(.middle)
             }
             if let plan = progress.plan {
                 HStack {
-                    Text(appText("restore.number", String(progress.number), String(plan.count))).font(.headline)
-                    Spacer()
-                    Text(appText("restore.steps")).foregroundStyle(.secondary)
+                    Text(appText("restore.number", String(progress.number), String(plan.count))).fixedSize()
+                    ProgressView(value: progress.fraction).accessibilityLabel(appText("restore.steps"))
                 }
-                ProgressView(value: progress.fraction).accessibilityLabel(appText("restore.steps"))
-            } else {
-                Text(appText("restore.stepOnly", String(progress.number))).font(.headline)
             }
             if let end = progress.end {
-                if progress.operation == .restore { result }
+                if progress.needsAttention {
+                    Label(stepLabel(progress.current), systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red).fontWeight(.medium)
+                    Text(progress.failureDetail ?? progress.errorSummary ?? progress.causeLabel).lineLimit(2)
+                }
                 elapsed(end)
             } else {
                 BackupStepProgress(progress: progress, title: stepLabel(progress.current))
                 TimelineView(.periodic(from: progress.start, by: 1)) { context in elapsed(context.date) }
             }
             Divider()
-            ForEach(progress.steps, id: \.self) { step in
-                let state = progress.state(step)
-                let label = appText("restore.state." + state.rawValue)
-                HStack {
-                    Image(systemName: icon(state)).frame(width: 16)
-                    Text(stepLabel(step))
-                    Spacer()
-                    Text(label).font(.callout)
-                }
-                .fontWeight(state == .running || state == .failed ? .semibold : .regular)
-                .foregroundStyle(color(state))
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text(stepLabel(step) + Localization.listSeparator + label))
-            }
-            Divider()
-            if case .save = progress.operation, progress.needsAttention {
-                EmptyView()
+            if embedded {
+                content
             } else {
-                disclosure
+                ScrollViewReader { reader in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) { content }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled).id("steps")
+                    }
+                    .onChange(of: expanded) { _ in reader.scrollTo("steps", anchor: .top) }
+                    .onChange(of: progress.needsAttention) { if $0 { reader.scrollTo("steps", anchor: .top) } }
+                }
+                Divider()
+            }
+            WrappingRow(spacing: 8) {
+                Button(appText(expanded ? "progress.hide" : "restore.details")) { expanded.toggle() }
+                    .accessibilityValue(appText(expanded ? "dashboardView.expanded" : "dashboardView.collapsed"))
+                if let log = locations.first(where: { $0.pathExtension == "log" }) {
+                    Button(appText("progress.openLog")) { NSWorkspace.shared.open(log) }
+                }
+                if let recover { Button(appText("redmine.recover"), action: recover) }
+                if progress.succeeded {
+                    if let backup { Button(appText("redmine.save"), action: backup) }
+                    if let start { Button(appText("redmine.start"), action: start) }
+                    if let open { Button(appText("dashboardView.open-site"), action: open) }
+                }
+                if progress.end != nil && !embedded && showsClose {
+                    Button(appText("dashboardPanels.close"), action: close)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    @ViewBuilder private var disclosure: some View {
-        HStack {
-            DisclosureGroup(appText("restore.details"), isExpanded: $expanded) { EmptyView() }
-            Spacer()
-            if case .save = progress.operation, let log = locations.first {
-                Button(appText("progress.openLog")) { NSWorkspace.shared.open(log) }.fixedSize()
-            }
+    @ViewBuilder private var content: some View {
+        if let detail = progress.failureDetail, !expanded && detail != progress.causeLabel {
+            field("progress.cause", detail)
         }
         if expanded {
-            details.font(.callout).textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            details.font(.callout).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        if case .save = progress.operation, progress.needsAttention { saveWarning }
+        if progress.end != nil {
+            if case .hyperV(let checkOnly) = progress.operation { importResult(checkOnly: checkOnly) }
+            if progress.operation == .restore { result }
+        }
+        extraDetails
+        ForEach(progress.steps, id: \.self) { step in
+            let state = progress.state(step)
+            let label = appText("restore.state." + state.rawValue)
+            HStack {
+                Image(systemName: icon(state)).frame(width: 16)
+                Text(stepLabel(step))
+                Spacer()
+                Text(label).font(.callout)
+            }
+            .fontWeight(state == .running || state == .failed ? .semibold : .regular)
+            .foregroundStyle(color(state))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(stepLabel(step) + Localization.listSeparator + label))
         }
     }
 
@@ -1371,7 +1459,6 @@ struct RestoreProgressView: View {
             LabeledContent(appText("progress.source"), value: restoreDisplayText(source))
         }
         if progress.failure != nil {
-            Label(stepLabel(progress.current), systemImage: "xmark.circle.fill").foregroundStyle(.red)
             field("progress.cause", progress.causeLabel)
             let state = progress.importState ?? .unknown
             field("progress.destination", appText("progress.importState." + state.rawValue))
@@ -1388,7 +1475,6 @@ struct RestoreProgressView: View {
 
     @ViewBuilder private var result: some View {
         if let failure = progress.failure {
-            Label(stepLabel(progress.current), systemImage: "xmark.circle.fill").font(.headline).foregroundStyle(.red)
             if let summary = progress.errorSummary { Text(summary) }
             if let recovery = progress.recovery {
                 Text(recovery.summary(required: recoveryRequired)).fontWeight(.medium)
@@ -1396,16 +1482,12 @@ struct RestoreProgressView: View {
             } else {
                 Text(appText("restore.outcome." + failure.rawValue))
             }
-            if let recover { Button(appText("redmine.recover"), action: recover) }
         } else {
             if let backup = progress.backupLabel { LabeledContent(appText("restore.backup"), value: backup) }
             LabeledContent(appText("redmine.service-status"), value: service)
             ForEach(progress.warnings, id: \.self) { warning in
                 Label(warning, systemImage: "exclamationmark.triangle").font(.callout)
             }
-            if let backup { Button(appText("redmine.save"), action: backup) }
-            if let start { Button(appText("redmine.start"), action: start) }
-            if let open { Button(appText("dashboardView.open-site"), action: open) }
         }
     }
 
@@ -1529,9 +1611,7 @@ struct GenerationVerificationSheet: View {
             }
             if let progress = model.verificationProgress {
                 if let selected { Text("\(selected.source.label) · \(selected.generation)") }
-                ScrollView {
-                    RestoreProgressView(progress: progress, service: "", embedded: true, close: {})
-                }
+                RestoreProgressView(progress: progress, service: "", close: {})
             } else if let report = model.verificationResult {
                 ScrollView {
                     Text(verbatim: restoreDisplayText(report.summary)).textSelection(.enabled).lineSpacing(5)

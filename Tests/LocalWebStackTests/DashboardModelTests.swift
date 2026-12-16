@@ -1425,11 +1425,10 @@ final class DashboardModelTests: XCTestCase {
             XCTAssertEqual(model.panel, other)
         }
         model.panel = nil
-        model.showingHelp = true
+        // Help has its own window and no longer occupies a dashboard presentation.
         model.openSettings()
-        XCTAssertNil(model.panel)
-        XCTAssertTrue(model.showingHelp)
-        model.showingHelp = false
+        XCTAssertEqual(model.panel, .settings)
+        model.panel = nil
         model.alertText = "An existing alert"
         model.openSettings()
         XCTAssertNil(model.panel)

@@ -255,10 +255,20 @@ extension LocalStack {
                                            sharedHistory: RedmineSharedHistory? = nil,
                                            previousStatus: RedmineStatus? = nil) throws -> RedmineStatus {
         try locked {
-            let (context, registered) = try redmineLocalOrRegisteredContext(id)
-            guard registered else { throw LocalWebError(StoredMessage("redmine.shared-registry-unavailable")) }
+            let settings = try dashboardLocalSettings()
+            let access = dashboardRegistration(settings).0
+            let context: RedmineContext
+            if access.hasRegistry {
+                let current = try redmineLocalOrRegisteredContext(id)
+                guard current.registered else { throw CreationMismatch() }
+                context = current.context
+            } else {
+                guard access != .mismatch else { throw LocalWebError(StoredMessage("redmine.shared-registry-unavailable")) }
+                context = try dashboardInstallation(id, settings: settings)
+            }
             if let expectedCreationID, expectedCreationID != context.creationId { throw CreationMismatch() }
-            var status = try redmineStatus(context, registered: registered, sharedHistory: sharedHistory, previousStatus: previousStatus)
+            var status = try redmineStatus(context, registered: access.hasRegistry,
+                sharedHistory: access.hasRegistry ? sharedHistory : nil, previousStatus: access.hasRegistry ? previousStatus : nil)
             status.temporaryData?.removeAll { $0.reason == RedmineWork.Issue.busy.rawValue }
             if status.temporaryData?.isEmpty == true { status.temporaryData = nil }
             return status
@@ -267,7 +277,12 @@ extension LocalStack {
 
     // Runtime observation never takes the operation lock or scans backup generations.
     public func redmineRuntimeForDashboard(id: String) throws -> RedmineDashboardRuntime {
-        let (context, _) = try redmineLocalOrRegisteredContext(id)
+        let context: RedmineContext
+        do { context = try redmineLocalOrRegisteredContext(id).context }
+        catch {
+            guard redmineOnly else { throw error }
+            context = try dashboardShutdownContext(id)
+        }
         let journal = entryIsMissing(context.files.root) ? nil : try RedmineContext.readLocalJournal(context.files)
         let inactive = try context.unregistrationStatus() != nil
         let recovery = !entryIsMissing(context.restoreJournal)
@@ -727,17 +742,40 @@ extension LocalStack {
         }
     }
 
+    // Observation and Stop may use the local workspace when the registry is unavailable.
+    // Never use this context to start a site, publish, or recover a restore.
+    private func dashboardShutdownContext(_ id: String) throws -> RedmineContext {
+        let settings = try dashboardLocalSettings()
+        if let registered = try redmineRegistrationIfReadable(id, settings: settings) {
+            guard let local = try redmineShutdownContext(id, localSettings: settings),
+                  local.creationId == registered.creationId else { throw CreationMismatch() }
+            let journal = try RedmineContext.readLocalJournal(local.files)
+            guard journal.sharedRoot == settings.sharedRoot,
+                  try FolderIdentity(settings.sharedRoot) == journal.sharedIdentity else { throw CreationMismatch() }
+            return local
+        }
+        return try dashboardInstallation(id, settings: settings)
+    }
+
     @discardableResult
     public func stopRedmine(id: String, expectedCreationID: UUID? = nil) throws -> RedmineStopResult {
         try locked {
-            guard let context = try redmineShutdownContext(id) else {
-                throw LocalWebError(StoredMessage("redmine.supervisor-shutdown-unverified"))
-            }
+            let context: RedmineContext
             if let expectedCreationID {
-                guard context.creationId == expectedCreationID, try redmineContext(id).creationId == expectedCreationID else { throw CreationMismatch() }
+                context = try dashboardShutdownContext(id)
+                guard context.creationId == expectedCreationID else { throw CreationMismatch() }
+            } else {
+                guard let local = try redmineShutdownContext(id) else {
+                    throw LocalWebError(StoredMessage("redmine.supervisor-shutdown-unverified"))
+                }
+                context = local
             }
             if try context.unregistrationStatus() != nil { return .unregistration(coreText("redmine.unregister-in-progress")) }
-            let active = try recoverRedmineRestoreLocked(context, executable: nil)
+            if expectedCreationID != nil {
+                try requireNoBackupRestore(id)
+                guard entryIsMissing(context.restoreJournal) else { throw LocalWebError(StoredMessage("redmine.restore-needs-recovery")) }
+            }
+            let active = try expectedCreationID == nil ? recoverRedmineRestoreLocked(context, executable: nil) : context
             return try stopRedmineSite(active).map(RedmineStopResult.database) ?? .stopped
         }
     }

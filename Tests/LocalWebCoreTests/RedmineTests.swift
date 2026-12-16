@@ -8142,6 +8142,182 @@ extension RedmineTests {
         }
     }
 
+    func testDashboardSingleMacSetup() throws {
+        let root = canonical(fs.temporaryDirectory).appending(path: UUID().uuidString)
+        defer { try? removeIfPresent(root) }
+        let stack = LocalStack(home: root.appending(path: "local"), redmineOnly: true)
+        XCTAssertNil(try stack.dashboard())
+        let other = root.appending(path: "other")
+        try directory(other)
+        try fs.createSymbolicLink(at: stack.singleMacFolder, withDestinationURL: other)
+        XCTAssertThrowsError(try stack.initializeForThisMac())
+        XCTAssertTrue(try fs.contentsOfDirectory(atPath: other.path).isEmpty)
+        try fs.removeItem(at: stack.singleMacFolder)
+        try directory(stack.singleMacFolder)
+        let hidden = stack.singleMacFolder.appending(path: ".occupied")
+        try save("existing", to: hidden)
+        XCTAssertThrowsError(try stack.initializeForThisMac())
+        XCTAssertEqual(try fs.contentsOfDirectory(atPath: stack.singleMacFolder.path), [".occupied"])
+        try fs.removeItem(at: hidden)
+        try stack.initializeForThisMac()
+        let settings = try stack.settings()
+        XCTAssertEqual(settings.sharedRoot.path, stack.singleMacFolder.path)
+        XCTAssertThrowsError(try stack.initializeForThisMac())
+        try stack.createRedmine(id: "tracker", name: "Tracker")
+        XCTAssertEqual(try stack.dashboard()?.sites.map(\.id), ["tracker"])
+    }
+
+    func testDashboardSingleMacBackupAndRestore() throws {
+        let root = canonical(fs.temporaryDirectory).appending(path: UUID().uuidString)
+        defer { try? removeIfPresent(root) }
+        var stack = LocalStack(home: root.appending(path: "l"), redmineOnly: true)
+        try stack.initializeForThisMac()
+        let settings = Settings(sharedRoot: try stack.settings().sharedRoot, brewPrefix: root.appending(path: "brew"),
+                                sitePort: 58460, healthPort: 58461)
+        try encode(settings, to: stack.layout.settings)
+        let (site, generation) = try localRestoreInputs(stack, settings: settings)
+        let id = site.site.id
+        XCTAssertTrue(try stack.publishRedmine(id: id, generation: generation).first?.published == true)
+        XCTAssertEqual(try stack.redmineStatusForDashboard(id: id).availableGenerations.map(\.id), [generation])
+        let registry = try Data(contentsOf: settings.sites)
+        XCTAssertEqual(chmod(settings.sites.path, 0o400), 0)
+        XCTAssertEqual(try stack.dashboard()?.dataFolder, .readOnly)
+        try RestoreTrace.$installFixture.withValue({ candidate in
+            try Self.makeStoppedDatabaseEvidence(candidate, journal: RedmineContext.readLocalJournal(candidate.files))
+            try writeRedminePrivate(Data(), to: candidate.temporaryBackupDB)
+        }) {
+            _ = try stack.restoreRedmine(id: id, generation: generation, executable: URL(fileURLWithPath: "/usr/bin/true"),
+                                         expectedCreationID: site.creationId)
+        }
+        XCTAssertEqual(try Data(contentsOf: settings.sites), registry)
+        XCTAssertEqual(chmod(settings.sites.path, 0o600), 0)
+        let restored = try RedmineContext.readLocalJournal(site.files)
+        XCTAssertEqual(restored.restoredGeneration, generation)
+        try prepareQuitSaveFixture(site, journal: restored)
+        stack.redmineSaveCapture = RedmineQuitCaptureProbe().capture
+        XCTAssertTrue(try stack.saveRedmine(id: id).published)
+    }
+
+    func testDashboardStopChecksLocalAndReadableRegistration() throws {
+        for access in [DashboardDataFolder.ready, .missing, .noRegistry, .denied, .readOnly, .mismatch] {
+            let base = ProcessInfo.processInfo.environment["LOCALREDMINE_SERVICE_TEST_DIR"].map { URL(fileURLWithPath: $0) }
+            let root = canonical(base ?? fs.temporaryDirectory).appending(path: UUID().uuidString)
+            defer { try? removeIfPresent(root) }
+            let (fixture, settings) = try makeFixture(root: root, localName: "l", markProduct: true)
+            let (site, journal) = try workspace(fixture, installed: true)
+            try Self.makeStoppedDatabaseEvidence(site, journal: journal)
+            let stack = LocalStack(home: fixture.home, redmineOnly: true)
+            let id = site.site.id
+            let supervisor = try runFixtureSupervisor(site)
+            defer { stopFixtureSupervisor(supervisor) }
+            let process = try XCTUnwrap(identity(supervisor.processIdentifier))
+            try encode(ServiceRecord(process: process, transition: nil, error: nil),
+                       to: site.files.record(RedmineSupervisorMode.direct.record))
+            let data = try Data(contentsOf: settings.sites)
+            switch access {
+            case .ready:
+                var rows = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+                let other = UUID()
+                rows[0]["creationId"] = other.uuidString
+                try JSONSerialization.data(withJSONObject: rows).write(to: settings.sites)
+                XCTAssertThrowsError(try stack.stopRedmine(id: id, expectedCreationID: other))
+                XCTAssertThrowsError(try stack.stopRedmine(id: id, expectedCreationID: site.creationId))
+                try save("[]", to: settings.sites)
+                XCTAssertThrowsError(try stack.stopRedmine(id: id, expectedCreationID: site.creationId))
+                rows[0]["creationId"] = site.creationId.uuidString
+                rows[0]["database"] = "lw_changed"
+                try JSONSerialization.data(withJSONObject: rows).write(to: settings.sites)
+                XCTAssertEqual(try stack.dashboard()?.sites.first?.registrationMismatch, true)
+                XCTAssertTrue(try stack.redmineRuntimeForDashboard(id: id).supervisorRunning)
+                XCTAssertThrowsError(try stack.redmineStatusForDashboard(id: id))
+                XCTAssertThrowsError(try stack.redmineGenerationCopies(id: id, creationID: site.creationId))
+                try data.write(to: settings.sites)
+            case .missing: try fs.moveItem(at: settings.sharedRoot, to: root.appending(path: "away"))
+            case .noRegistry: try fs.moveItem(at: settings.sites, to: root.appending(path: "away"))
+            case .denied: XCTAssertEqual(chmod(settings.sharedRoot.path, 0), 0)
+            case .readOnly: XCTAssertEqual(chmod(settings.sites.path, 0o400), 0)
+            case .mismatch: try save("[", to: settings.sites)
+            }
+            defer { if access == .denied { _ = chmod(settings.sharedRoot.path, 0o700) } }
+            XCTAssertEqual(try stack.dashboard()?.dataFolder, access)
+            XCTAssertThrowsError(try stack.stopRedmine(id: id, expectedCreationID: UUID()))
+            XCTAssertEqual(checkRecordedProcess(process), .running)
+            XCTAssertTrue(try stack.redmineRuntimeForDashboard(id: id).supervisorRunning, access.rawValue)
+            XCTAssertEqual(try stack.stopRedmine(id: id, expectedCreationID: site.creationId).scope, "stopped", access.rawValue)
+            XCTAssertEqual(checkRecordedProcess(process), .stopped, access.rawValue)
+            if access == .denied { XCTAssertEqual(chmod(settings.sharedRoot.path, 0o700), 0) }
+            if access == .missing { XCTAssertTrue(entryIsMissing(settings.sharedRoot)) }
+            else if access == .noRegistry { XCTAssertTrue(entryIsMissing(settings.sites)) }
+            else { XCTAssertEqual(try Data(contentsOf: settings.sites), access == .mismatch ? Data("[".utf8) : data) }
+        }
+    }
+
+    func testDashboardLocalGenerationsWithoutDataFolder() throws {
+        let root = canonical(fs.temporaryDirectory).appending(path: UUID().uuidString)
+        defer { try? removeIfPresent(root) }
+        let (fixture, settings) = try makeFixture(root: root, localName: "l", markProduct: true)
+        let (site, generation) = try localRestoreInputs(fixture, settings: settings)
+        let stack = LocalStack(home: fixture.home, redmineOnly: true)
+        let id = site.site.id
+        let away = settings.sharedRoot.appendingPathExtension("away")
+        try fs.moveItem(at: settings.sharedRoot, to: away)
+        XCTAssertEqual(try stack.dashboard()?.dataFolder, .missing)
+        XCTAssertEqual(try stack.dashboard()?.sites.map(\.id), [id])
+        let status = try stack.redmineStatusForDashboard(id: id, expectedCreationID: site.creationId)
+        XCTAssertEqual(status.localVerifiedGenerations?.map(\.id), [generation])
+        XCTAssertThrowsError(try stack.redmineStatusForDashboard(id: id, expectedCreationID: UUID()))
+        XCTAssertTrue(entryIsMissing(settings.sharedRoot))
+        try RestoreTrace.$installFixture.withValue({ candidate in
+            try Self.makeStoppedDatabaseEvidence(candidate, journal: RedmineContext.readLocalJournal(candidate.files))
+            try writeRedminePrivate(Data(), to: candidate.temporaryBackupDB)
+        }) {
+            _ = try stack.restoreRedmine(id: id, generation: generation, executable: URL(fileURLWithPath: "/usr/bin/true"),
+                                         expectedCreationID: site.creationId, localOnly: true)
+        }
+        XCTAssertEqual(try RedmineContext.readLocalJournal(site.files).restoredGeneration, generation)
+        XCTAssertTrue(entryIsMissing(settings.sharedRoot))
+        try fs.moveItem(at: away, to: settings.sharedRoot)
+        let registry = settings.sites.appendingPathExtension("away")
+        try fs.moveItem(at: settings.sites, to: registry)
+        XCTAssertEqual(try stack.redmineGenerationCopies(id: id, creationID: site.creationId).copies.map(\.generation), [generation])
+        XCTAssertEqual(try stack.dashboard()?.dataFolder, .noRegistry)
+        XCTAssertEqual(stack.verifyRedmineGeneration(id: id, generation: generation, source: .pending,
+                                                    creationID: site.creationId).code, .passed)
+        XCTAssertTrue(entryIsMissing(settings.sites))
+        try fs.moveItem(at: registry, to: settings.sites)
+        let bytes = try Data(contentsOf: settings.sites)
+        XCTAssertEqual(chmod(settings.sites.path, 0), 0)
+        XCTAssertEqual(try stack.dashboard()?.dataFolder, .denied)
+        XCTAssertEqual(try stack.redmineGenerationCopies(id: id, creationID: site.creationId).copies.map(\.generation), [generation])
+        XCTAssertThrowsError(try stack.restoreRedmine(id: id, generation: generation,
+            executable: URL(fileURLWithPath: "/usr/bin/true"), expectedCreationID: site.creationId, localOnly: true))
+        XCTAssertEqual(chmod(settings.sites.path, 0o400), 0)
+        XCTAssertEqual(try stack.dashboard()?.dataFolder, .readOnly)
+        XCTAssertEqual(chmod(settings.sites.path, 0o600), 0)
+        XCTAssertEqual(try Data(contentsOf: settings.sites), bytes)
+        try save("[", to: settings.sites)
+        XCTAssertEqual(try stack.dashboard()?.dataFolder, .mismatch)
+        XCTAssertThrowsError(try stack.redmineStatusForDashboard(id: id))
+        try save("[]", to: settings.sites)
+        XCTAssertEqual(try stack.dashboard()?.sites.first?.registrationMismatch, true)
+        var changed = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [[String: Any]])
+        changed[0]["creationId"] = UUID().uuidString
+        try JSONSerialization.data(withJSONObject: changed).write(to: settings.sites)
+        XCTAssertEqual(try stack.dashboard()?.sites.first?.registrationMismatch, true)
+        XCTAssertThrowsError(try stack.redmineGenerationCopies(id: id, creationID: site.creationId))
+        try bytes.write(to: settings.sites)
+        try fs.moveItem(at: settings.sharedRoot, to: away)
+        try fs.copyItem(at: away, to: settings.sharedRoot)
+        XCTAssertEqual(try stack.dashboard()?.dataFolder, .mismatch)
+        XCTAssertThrowsError(try stack.redmineStatusForDashboard(id: id))
+        try fs.moveItem(at: settings.sharedRoot, to: root.appending(path: "replacement"))
+        try fs.moveItem(at: away, to: settings.sharedRoot)
+        XCTAssertEqual(try stack.dashboard()?.dataFolder, .ready)
+        XCTAssertEqual(try stack.dashboard()?.sites.map(\.id), [id])
+        XCTAssertThrowsError(try stack.restoreRedmine(id: id, generation: generation,
+            executable: URL(fileURLWithPath: "/usr/bin/true"), expectedCreationID: site.creationId, localOnly: true))
+    }
+
     func testEntryOfflineRestoreCLI() async throws {
         let root = canonical(fs.temporaryDirectory).appending(path: UUID().uuidString)
         defer { try? removeIfPresent(root) }

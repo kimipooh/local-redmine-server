@@ -5,6 +5,7 @@ struct DashboardPanel<Content: View>: View {
     let title: String
     let close: () -> Void
     var closeDisabled = false
+    var scrollContent = true
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -15,9 +16,13 @@ struct DashboardPanel<Content: View>: View {
                 Button(appText("dashboardPanels.close"), action: close).keyboardShortcut(.cancelAction)
                     .disabled(closeDisabled)
             }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) { content() }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            if scrollContent {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) { content() }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                content()
             }
         }.padding(20).frame(width: 660, height: 435)
     }

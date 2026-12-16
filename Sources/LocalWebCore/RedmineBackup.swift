@@ -486,6 +486,18 @@ struct RedmineSaveLease {
 }
 
 extension LocalStack {
+    func redmineRegistrationIfReadable(_ id: String, settings: Settings) throws -> Site? {
+        guard let snapshot = try? Data(contentsOf: settings.sites),
+              (try? JSONSerialization.jsonObject(with: snapshot, options: .fragmentsAllowed)) != nil else { return nil }
+        // A readable snapshot with invalid registrations is an error, even
+        // when a previously verified local installation is available.
+        let validated = try checkedSites(JSONDecoder().decode([Site].self, from: snapshot), in: settings)
+        guard let site = validated.first(where: { $0.id == id && $0.kind == .redmine }) else {
+            throw LocalWebError(StoredMessage("redmine.site-not-found", id))
+        }
+        return site
+    }
+
     func redmineLocalOrRegisteredContext(_ id: String) throws -> (context: RedmineContext, registered: Bool) {
         let settings = try readLocalSettings()
         let sharedIdentity = try? FolderIdentity(settings.sharedRoot)
@@ -493,14 +505,7 @@ extension LocalStack {
             guard journal.sharedRoot == settings.sharedRoot,
                   sharedIdentity == nil || journal.sharedIdentity == sharedIdentity else { throw CreationMismatch() }
         }
-        if sharedIdentity != nil, let snapshot = try? Data(contentsOf: settings.sites),
-           (try? JSONSerialization.jsonObject(with: snapshot, options: .fragmentsAllowed)) != nil {
-            // A readable snapshot with invalid registrations is an error, even
-            // when a previously verified local installation is available.
-            let validated = try checkedSites(JSONDecoder().decode([Site].self, from: snapshot), in: settings)
-            guard let site = validated.first(where: { $0.id == id && $0.kind == .redmine }) else {
-                throw LocalWebError(StoredMessage("redmine.site-not-found", id))
-            }
+        if sharedIdentity != nil, let site = try redmineRegistrationIfReadable(id, settings: settings) {
             let context = try RedmineContext(settings: settings, site: site, home: layout.root)
             if !entryIsMissing(context.files.root) {
                 let journal = try RedmineContext.readLocalJournal(context.files)

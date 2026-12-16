@@ -415,7 +415,7 @@ extension LocalStack {
         return try RedmineContext(settings: settings, site: site, home: layout.root)
     }
 
-    func redmineShutdownContext(_ id: String) throws -> RedmineContext? {
+    func redmineShutdownContext(_ id: String, localSettings: Settings? = nil) throws -> RedmineContext? {
         guard matches(id, #"^[a-z][a-z0-9_-]{0,31}\z"#) else { throw LocalWebError(StoredMessage("redmine.invalid-site-id")) }
         let files = Layout(root: layout.root.appending(path: "redmine/\(id)"))
         if entryIsMissing(files.root) { return nil }
@@ -423,7 +423,7 @@ extension LocalStack {
         let journal = try RedmineContext.readLocalJournal(files)
         let site = Site(id: id, name: id, path: id, kind: .redmine, database: journal.database,
                         creationId: journal.creationId, redmine: journal.registration)
-        let context = try RedmineContext(settings: readLocalSettings(), site: site, home: layout.root)
+        let context = try RedmineContext(settings: localSettings ?? readLocalSettings(), site: site, home: layout.root)
         try journal.verifyLocalWorkspace(context)
         try requireRedminePrivate(files.run, mode: 0o700, type: S_IFDIR)
         return context

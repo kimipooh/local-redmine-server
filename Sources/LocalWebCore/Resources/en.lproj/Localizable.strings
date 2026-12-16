@@ -247,8 +247,8 @@
 "mampSiteImport.site-contains-symbolic-link-that-cannot-be" = "The site contains a symbolic link that cannot be resolved at the destination";
 "mampSiteImport.site-health-check-settings" = "Site health check settings";
 "mampSiteImport.site-registration" = "Site registration";
-"mampSiteImport.source-folder-overlaps-local-root" = "The source folder overlaps the local environment folder";
-"mampSiteImport.source-overlaps-data-folder-or-import-destination" = "The source overlaps the data folder or import destination";
+"mampSiteImport.source-folder-overlaps-local-root" = "The source folder overlaps the Local Environment Folder";
+"mampSiteImport.source-overlaps-data-folder-or-import-destination" = "The source overlaps the Data Folder or import destination";
 "mampSiteImport.source-wp-config-php-changed-during-copying" = "The source wp-config.php changed during copying";
 "mampSiteImport.stage.cleanup" = "Cleaning up the destination";
 "mampSiteImport.stage.compare" = "Testing the restore in MariaDB";
@@ -344,9 +344,9 @@
 "siteRegistry.duplicate-site-id" = "Duplicate site ID (%1$@)";
 "siteRegistry.requested-site-registration-changed" = "The requested site registration changed (%1$@)";
 "siteRegistry.requested-site-registration-changed-during-operation" = "The requested site registration changed during the operation (%1$@)";
-"siteRegistry.shared-site-registry-changed-after-it-was" = "The shared site registry changed after it was re-read. Retry the operation";
+"siteRegistry.shared-site-registry-changed-after-it-was" = "The site registry changed after it was re-read. Retry the operation";
 "siteRegistry.site-registration-not-found" = "Site registration not found (%1$@)";
-"siteRegistry.sites-json-missing-from-data-folder-already" = "sites.json is missing from a data folder already in use. Wait for it to sync or restore the registry (%1$@)";
+"siteRegistry.sites-json-missing-from-data-folder-already" = "sites.json is missing from a Data Folder already in use. Wait for it to sync or restore the registry (%1$@)";
 "softwareCheck.selected-apache-php-mode" = "Selected in Apache + PHP mode";
 "softwareCheck.installed-unknown-version" = "Installed (version unknown)";
 "softwareCheck.unavailable" = "Unavailable";
@@ -367,9 +367,9 @@
 "stack.cannot-find-sites-json-at-destination" = "Couldn’t find sites.json at the destination: %1$@";
 "stack.cannot-identify-restore-record" = "Couldn’t identify the restore record (%1$@)";
 "stack.cannot-load-generation-state" = "Couldn’t load generation state";
-"stack.cannot-lock-local-root" = "Couldn’t lock the local environment folder";
-"stack.cannot-open-local-root-run-init-set" = "Couldn’t open the local environment folder. Run init to set it up";
-"stack.cannot-read-local-root-run-init-first" = "Couldn’t read the local environment folder. Run init first";
+"stack.cannot-lock-local-root" = "Couldn’t lock the Local Environment Folder";
+"stack.cannot-open-local-root-run-init-set" = "Couldn’t open the Local Environment Folder. Run init to set it up";
+"stack.cannot-read-local-root-run-init-first" = "Couldn’t read the Local Environment Folder. Run init first";
 "stack.cannot-reconcile-restore-record-both-database-directories" = "Couldn’t reconcile the restore record with both database directories";
 "stack.cannot-reload-apache-gracefully" = "Couldn’t reload Apache gracefully";
 "stack.cannot-send-reload-signal-original-apache-process" = "Couldn’t send a reload signal to the original Apache process";
@@ -412,7 +412,7 @@
 "stack.php-fpm-did-not-respond-direct-ping" = "PHP-FPM did not respond to the direct ping";
 "stack.php-fpm-t-failed-php" = "%1$@: php-fpm -t failed for PHP %2$@: ";
 "stack.php-was-not-found" = "PHP %1$@ was not found";
-"stack.place-local-root-outside-synced-storage" = "Place the local environment folder outside synced storage";
+"stack.place-local-root-outside-synced-storage" = "Place the Local Environment Folder outside synced storage";
 "stack.process-exited" = "The %1$@ process exited";
 "stack.recording-startup-failure" = "Recording startup failure: %1$@";
 "stack.recovery" = "%1$@ / Recovery: %2$@";
@@ -437,20 +437,20 @@
 "stack.site-not-found" = "Site not found: %1$@";
 "stack.site-returned-http" = "The site returned HTTP %1$@";
 "stack.source-dump-s-sha-256-does-not" = "The source dump’s SHA-256 does not match";
-"stack.specify-migration-mamp-folder-this-local-root" = "Specify a migration/mamp-* folder in this local environment folder";
+"stack.specify-migration-mamp-folder-this-local-root" = "Specify a migration/mamp-* folder in this Local Environment Folder";
 "stack.start-mariadb" = "Start MariaDB";
 "stack.static-sites-don-t-support-php-or" = "Static sites don’t support PHP or databases";
 "stack.stop-apache-before-migrating" = "Stop Apache before migrating";
 "stack.stop-published-sites-before-changing-ports" = "Stop published sites before changing ports";
-"stack.stop-services-this-mac-before-switching-data" = "Stop services on this Mac before switching data folders";
+"stack.stop-services-this-mac-before-switching-data" = "Stop services on this Mac before switching Data Folders";
 "stack.tables-or-row-counts-differ-check-schema" = "Tables or row counts differ for %1$@. Check SCHEMA.md";
 "stack.there-are-no-dumps-compare" = "There are no dumps to compare";
-"stack.this-local-root-connected-another-data-folder" = "This local environment folder is connected to another data folder";
+"stack.this-local-root-connected-another-data-folder" = "This Local Environment Folder is connected to another Data Folder";
 "stack.timed-out-waiting-apache-requests-finish-retry" = "Timed out waiting for Apache requests to finish. Retry saving";
 "stack.unknown-service" = "Unknown service: %1$@";
 "stack.unsaved" = "Unsaved (%1$@)";
 "stack.unsaved-2" = "Unsaved";
-"stack.use-separate-directories-local-root-data-folder" = "Use separate directories for the local environment folder and the data folder";
+"stack.use-separate-directories-local-root-data-folder" = "Use separate directories for the Local Environment Folder and the Data Folder";
 "stack.utf8mb4-0900-ai-ci-mariadb" = "utf8mb4_0900_ai_ci in MariaDB: %1$@\n\n";
 "stack.warning-mamp-s-also-uses-port" = "Warning: MAMP’s %1$@ also uses port %2$@";
 "wordPressConfiguration.each-four-database-constants-wp-config-php" = "Each of the four database constants in wp-config.php must use a standalone string literal. Expressions, variable interpolation, and unsupported escapes cannot be imported";
@@ -478,7 +478,7 @@
 "wordPressInstaller.php-cli-selected-series-was-not-found" = "The PHP CLI for the selected series was not found";
 "wordPressInstaller.wp-cli-could-not-create-wp-config" = "WP-CLI could not create wp-config.php";
 "wordPressInstaller.wp-cli-was-not-found-run-brew" = "WP-CLI was not found. Run brew install wp-cli";
-"shared.sync-reminder" = "If you share the data folder, wait for it to sync before starting a site on another Mac.";
+"shared.sync-reminder" = "If you share the Data Folder, wait for it to sync before starting a site on another Mac.";
 "shared.select-site" = "Select a site";
 "mampSiteImport.progress" = "%1$@…";
 "services.state.failed" = "Startup Failed";
@@ -554,7 +554,7 @@
 "cli.help.home-precedence" = "Local environment folder: --home, LOCALREDMINE_HOME, the last setting applied at GUI startup, then ~/Documents/LocalRedmine.";
 "environment.using-default" = "Couldn’t read the saved local environment setting. Using ~/Documents/LocalRedmine. Details: %1$@";
 "environment.invalid-preferences" = "The saved setting must contain absolute local file paths.";
-"environment.invalid-active-folder" = "The saved path could not be verified as a local environment folder: %1$@";
+"environment.invalid-active-folder" = "The saved path could not be verified as a Local Environment Folder: %1$@";
 "environment.pending-folder-changed" = "The folder selected for the switch was moved or replaced: %1$@. Cancel the switch or select the folder again.";
 "environment.regular-file-required" = "Couldn’t read a regular settings file at %1$@.";
 "environment.switch-deferred" = "The local environment switch is still pending. Continuing with the current folder. Details: %1$@";
@@ -564,12 +564,12 @@
 "environment.overridden" = "LOCALREDMINE_HOME controls the current folder. The saved setting is ignored.";
 "environment.cannot-lock-preferences" = "Couldn’t lock the local environment settings file.";
 "environment.folder-required" = "Choose an existing folder. This path is unavailable or is not a folder: %1$@";
-"environment.same-folder" = "This is already the current local environment folder.";
+"environment.same-folder" = "This is already the current Local Environment Folder.";
 "environment.overlapping-environments" = "Choose a separate folder outside the current local environment.";
-"environment.preferences-overlap" = "The local environment folder must be separate from the location that stores the environment setting.";
+"environment.preferences-overlap" = "The Local Environment Folder must be separate from the location that stores the environment setting.";
 "environment.not-writable" = "This folder is not writable: %1$@";
 "environment.not-empty-or-initialized" = "This folder is nonempty and does not contain a valid Local Redmine Server environment: %1$@";
-"environment.invalid-shared-folder" = "The existing environment’s data folder setting is invalid.";
+"environment.invalid-shared-folder" = "The existing environment’s Data Folder setting is invalid.";
 "environment.cannot-save-preferences" = "Couldn’t save the local environment setting. Details: %1$@";
 "environment.cannot-read-folder" = "Couldn’t read the contents of the folder: %1$@";
 "deletionRecovery.registration-write-uncertain" = "Deletion of %1$@ is paused because the registration write could not be confirmed. Check these entries in sites.json: %2$@. This attempt kept the folders, databases and accounts. To keep the site, discard only the interruption record. To delete it later, review a new deletion plan.";
@@ -671,7 +671,7 @@
 "redmine.restored-counts-mismatch" = "Restored Redmine record counts differ from the manifest.";
 "redmine.sql-import-failed" = "Redmine SQL import failed. SQL diagnostics were suppressed.";
 "redmine.invalid-cipher-key" = "Invalid Redmine database cipher key file.";
-"redmine.restore-needs-recovery" = "A Redmine restore needs recovery. Run redmine recover or redmine start.";
+"redmine.restore-needs-recovery" = "Recover the interrupted restore with Recover Interrupted Restore or redmine recover / redmine start.";
 "redmine.agent-write-failed" = "Cannot write LaunchAgent %1$@: %2$@";
 "redmine.invalid-supervisor-mode" = "Redmine supervisor requires a non-root service user and a valid mode.";
 "redmine.supervisor-identity-unverified" = "Cannot verify Redmine supervisor identity.";
@@ -928,7 +928,7 @@
 "siteBackup.php" = "PHP %1$@ is unavailable. Provide this PHP series.";
 "siteBackup.site" = "Site %1$@ was not found. Check the registered ID.";
 "siteBackup.generation" = "Specify the generation UUID with --generation.";
-"siteBackup.shared-files" = "Shared folder %1$@ will change. Stop this site on other Macs, finish syncing and pass --confirm-shared-files. The next DB save publishes the restored content. Alternatively import into a separate environment.";
+"siteBackup.shared-files" = "Data Folder %1$@ will change. Stop this site on other Macs, finish syncing and pass --confirm-shared-files. The next DB save publishes the restored content. Alternatively import into a separate environment.";
 "siteBackup.shared-vault" = "This selected shared vault contains plaintext. Synchronization order on other Macs is not guaranteed.";
 "siteBackup.export-shared" = "Plaintext export to a shared or synchronized destination. Sensitive content types include %1$@.";
 "siteBackup.export" = "Plaintext export outside known shared or synchronized locations. Sensitive content types include %1$@.";
@@ -974,26 +974,26 @@
 "dbAdmin.block.accountUnavailable" = "The administration account is missing, locked, or uses unsupported authentication on this database.";
 "dbAdmin.next.accountUnavailable" = "Check the account on the selected database, then set its password in DB Administration Settings or with db-admin set-password.";
 
-"redmine.handoff-web-not-stopped" = "Confirm that Redmine Apache and Puma are stopped before saving for handoff.";
-"redmine.shared-registry-unavailable" = "The shared site registry cannot be loaded. Check whether the shared folder is still syncing.";
+"redmine.handoff-web-not-stopped" = "Confirm that Redmine Apache and Puma are stopped before creating a handoff backup.";
+"redmine.shared-registry-unavailable" = "The site registry cannot be loaded. Check whether the Data Folder is still syncing.";
 "redmine.missing-archive" = "The receipt has arrived, but the archive is missing (%1$@).";
 "redmine.archive-size-mismatch" = "The archive size does not match its receipt (%1$@). Sync may be incomplete.";
 
-"product.foreign-root" = "This folder does not belong to Local Redmine Server: %1$@. Choose a separate local root and data folder.";
+"product.foreign-root" = "This folder does not belong to Local Redmine Server: %1$@. Choose a separate local root and Data Folder.";
 "cli.redmine-only.kind" = "Only --kind redmine is supported.";
 "cli.redmine-only.site" = "Use site create --kind redmine, site list, or site remove.";
 "cli.redmine-only.target" = "Database administration requires --target redmine:<id>.";
 "product.redmine-only" = "This operation requires a Redmine site or a Redmine backup.";
 "cli.redmine-only.command" = "The command %1$@ is unavailable in Local Redmine Server. Use localredmine --help for Redmine commands.";
 "softwareCheck.redmine-database" = "Stores each Redmine site’s data";
-"product.relink-with-workspaces" = "This local environment has Redmine workspaces. Reconnect its original data folder, or choose a new local environment.";
+"product.relink-with-workspaces" = "This local environment has Redmine workspaces. Reconnect its original Data Folder, or choose a new local environment.";
 "cli.redmine-only.remove" = "Unregister a regular site on this Mac and keep its data. For a test site, omit --cancel to delete the site and its data.";
 
 "redmine.quit-unverified" = "Could not confirm whether all site services have stopped. Check the service status and logs before retrying.";
 "redmine.quit-recovery" = "The backup was saved, but Redmine recovery could not be confirmed. %1$@";
 "redmine.quit-cleanup" = "Cleanup failed. Check temporary data and the operation log. %1$@";
 "redmine.quit-daemon" = "Could not verify independent LaunchDaemon operation. Ask the administrator to check the registration, MariaDB, and Web services.";
-"redmine.save-publication-failed" = "Saved locally. Writing to the shared folder failed: %1$@";
+"redmine.save-publication-failed" = "Saved locally. Publishing to the Data Folder failed: %1$@";
 
 "cli.backup-schedule-usage" = "Use localredmine backup schedule show [--site <id>], backup schedule set [--enabled true|false] [--interval-seconds <seconds> | --at HH:mm [--days daily|mon,tue,...]] [--keep <count>], or backup schedule set --site <id> --keep <count>.";
 "cli.help.backup-schedule" = "Use --at 02:00 for daily backups or add --days mon,tue,wed,thu,fri for weekdays. Keep the GUI open and the regular site running.";
@@ -1122,3 +1122,4 @@
 "redmine.receipt-size-mismatch" = "The shared receipt has a different archive size from the local receipt.";
 "redmine.receipt-hash-mismatch" = "The shared receipt has a different SHA-256 from the local receipt.";
 "redmine.stale-db-recovery" = "Close the database administration window, stop the site and retry. If verification still fails, restart the Mac and check the Data Folder.";
+"stack.single-mac-occupied" = "The dedicated Data Folder is not empty. Choose another folder (%1$@).";

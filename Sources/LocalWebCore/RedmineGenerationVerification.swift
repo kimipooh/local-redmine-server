@@ -68,18 +68,29 @@ public struct RedmineGenerationVerification: Codable, Sendable, Equatable {
 
 extension LocalStack {
     private func verificationStore(_ id: String, creationID: UUID?, local: Bool) throws -> RedmineGenerationStore {
-        let settings = try readLocalSettings()
+        let settings = try dashboardLocalSettings()
         let context: RedmineContext
-        if local && entryIsMissing(settings.sharedRoot) {
+        // Only the dashboard supplies a selected installation identity. Keep the CLI checks unchanged.
+        let access = local && redmineOnly && creationID != nil ? dashboardRegistration(settings).0 : nil
+        if access == .noRegistry || access == .denied || access == .missing {
+            context = try dashboardInstallation(id, settings: settings)
+        } else if local && entryIsMissing(settings.sharedRoot) {
             // Offline, require an installation journal bound to this workspace and Data Folder.
             guard let offline = try redmineShutdownContext(id) else { throw CreationMismatch() }
             let journal = try RedmineContext.readLocalJournal(offline.files)
             guard journal.sharedRoot == settings.sharedRoot, journal.testSite != true else { throw CreationMismatch() }
             context = offline
         } else {
+            if redmineOnly { try ProductRoot.validate(settings.sharedRoot) }
             try requireRealDirectory(settings.sharedRoot)
             try requireRegularFile(settings.sites)
             context = try redmineContext(id, settings: settings)
+            if redmineOnly, creationID != nil, !entryIsMissing(context.journalFile) {
+                let journal = try RedmineContext.readLocalJournal(context.files)
+                try journal.verifyLocalWorkspace(context)
+                guard journal.sharedRoot == settings.sharedRoot, try FolderIdentity(settings.sharedRoot) == journal.sharedIdentity
+                else { throw CreationMismatch() }
+            }
         }
         guard context.site.redmineTrial == nil, creationID == nil || creationID == context.creationId else {
             throw RedmineGenerationVerification.Code.identityMismatch
@@ -93,9 +104,10 @@ extension LocalStack {
         let store = try verificationStore(id, creationID: creationID, local: true)
         var result = RedmineGenerationListing()
         let suffixes = [".json", ".redmine.tar.gz", ".pruned.json", ".redmine.tar.gz.pruning", ".lws"]
+        let hasRegistry = dashboardRegistration(store.context.settings).0.hasRegistry
         for source in RedmineGenerationSource.allCases {
             let base = source.base(store)
-            if !source.local && entryIsMissing(store.context.settings.sharedRoot) {
+            if !source.local && !hasRegistry {
                 result.unreadable.append(source)
                 continue
             }

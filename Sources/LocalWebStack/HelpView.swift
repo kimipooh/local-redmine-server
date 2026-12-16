@@ -6,6 +6,17 @@ import WebKit
 struct DashboardHelp: View {
     let close: () -> Void
 
+    static func makeWindow() -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 530),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window.title = appText("application.local-web-stack-help")
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: DashboardHelp { [weak window] in window?.close() })
+        window.contentMinSize = NSSize(width: 400, height: 300)
+        window.center()
+        return window
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack {
@@ -22,7 +33,7 @@ struct DashboardHelp: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(width: 760, height: 530)
+        .frame(minWidth: 400, maxWidth: .infinity, minHeight: 300, maxHeight: .infinity)
     }
 
     static var documentURL: URL? { documentURL(in: AppLocalization.bundle) }

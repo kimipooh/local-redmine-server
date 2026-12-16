@@ -204,9 +204,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc private func showHelp() {
-        guard model.quitState == .idle else { return }
-        window?.makeKeyAndOrderFront(nil)
-        model.showingHelp = true
+        model.showHelp()
     }
 
     @objc private func showSettings() {

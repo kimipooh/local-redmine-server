@@ -4,6 +4,9 @@ English · [日本語](CHANGELOG.ja.md)
 
 ## 1.2.0 - Unreleased
 
+- Choose **Use Only on This Mac** to create a dedicated Data Folder beside the Local Environment Folder. If the Data Folder or its registry is missing, you can check local backups and restore a stopped installation. Permission and registration errors are shown separately.
+- You can stop a running site when its local identity is verified and the registry is unavailable. A read-only Data Folder still allows startup and local backups.
+- Progress and actions stay visible at 800 × 520 while details scroll. Help opens in a resizable window. The app distinguishes local saves, publication to the Data Folder and cloud sync.
 - The app quits without a confirmation dialog once all required backups, publication, service recovery and cleanup have succeeded. It reports unverified service states and shows saved generations and next steps if anything needs attention. The quit log records why sites were skipped.
 - After a stop failure, **Retry** backs up running sites again unless you chose **Quit Without Saving**. If checks fail before services pause, you can confirm that you want to skip the backup. If publication and service recovery succeeded and only workspace cleanup failed, you can quit anyway.
 - A verified database-only LaunchDaemon keeps MariaDB running when the app quits. **Stop** is available while a LaunchAgent retries automatic startup. Before sending a signal, the app checks the PID, process start time and executable. macOS can still reuse a PID between the check and the signal.

@@ -69,10 +69,19 @@ public struct DashboardSite: Sendable, Identifiable {
     public var redmineVersion: String?
     public var redmineCreationID: UUID?
     public var redmineTrial: RedmineTrial?
+    package var registrationMismatch = false
     public var redmineUnregistrationStage: RedmineUnregistrationStage?
 }
 
+package enum DashboardDataFolder: String, Sendable {
+    case ready, missing, denied, readOnly, noRegistry, mismatch
+
+    package var hasRegistry: Bool { self == .ready || self == .readOnly }
+    package var allowsLocalRestore: Bool { self == .missing || self == .noRegistry }
+}
+
 public struct DashboardConfiguration: Sendable {
+    package var dataFolder: DashboardDataFolder = .ready
     public let sharedRoot: URL
     public let sitePort: UInt16
     public let healthPort: UInt16

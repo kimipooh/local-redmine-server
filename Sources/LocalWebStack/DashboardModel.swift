@@ -263,7 +263,13 @@ final class DashboardModel: ObservableObject {
     private let readDatabaseObservation: @Sendable (LocalStack, DatabaseAdminTargetIdentity) throws -> DatabaseAdminStatus
     private let readDatabaseAdminStatus: @Sendable (LocalStack, DatabaseAdminTargetIdentity) throws -> DatabaseAdminStatus
     @Published private(set) var checkingSoftware = false
-    @Published var showingHelp = false
+    private var helpWindow: NSWindow?
+
+    func showHelp() {
+        guard quitState == .idle else { return }
+        if helpWindow == nil { helpWindow = DashboardHelp.makeWindow() }
+        helpWindow?.makeKeyAndOrderFront(nil)
+    }
     @Published var panel: Panel?
     @Published private(set) var saves: [String: RestoreProgress] = [:]
     @Published private(set) var quitWaitingFor: String?
@@ -336,7 +342,8 @@ final class DashboardModel: ObservableObject {
     private var screenshotStatus: RedmineStatus?
 
     func setOperationScreenshotState(_ progress: RestoreProgress, quit: Bool = false) {
-        saves = [progress.site: progress]
+        restoreProgress = progress.operation == .restore ? progress : nil
+        saves = progress.operation == .restore ? [:] : [progress.site: progress]
         quitState = quit ? .saving : .idle
         quitCancellation = quit ? RedmineSaveCancellation() : nil
         redmineQuitSites = quit ? [.init(id: progress.site, name: "Sample Tracker", state: .saving)] : []
@@ -653,7 +660,7 @@ final class DashboardModel: ObservableObject {
     func openDatabaseAdminSettings() { openSettings(panel: .databaseAdminSettings) }
 
     private func openSettings(panel destination: Panel) {
-        guard !busy, panel == nil, !showingHelp, !choosingSharedRoot, restore == nil, alertText == nil,
+        guard !busy, panel == nil, !choosingSharedRoot, restore == nil, alertText == nil,
               adoptionReview == nil, resumeReview == nil, archiveReview == nil, deleteReview == nil,
               connectionInfo == nil, log == nil, redmineDaemonExport == nil, branchRequest == nil else { return }
         retention = nil
@@ -910,6 +917,13 @@ final class DashboardModel: ObservableObject {
             async let installations = Task.detached { stack.discoverPHP() }.value
             async let versions = Task.detached { stack.serviceVersions() }.value
             (model.installations, model.serviceVersions) = await (installations, versions)
+        }
+    }
+
+    func useThisMac() {
+        update(appText("dashboardModel.setting-data-folder")) { stack, model in
+            try await Self.background(stack) { try $0.initializeForThisMac() }
+            model.serviceVersions = await Task.detached { stack.serviceVersions() }.value
         }
     }
 
@@ -1259,7 +1273,7 @@ final class DashboardModel: ObservableObject {
     }
 
     func openBranchDialog(_ id: String, startAfterAdoption: Bool = false) {
-        guard !busy, branchRequest == nil, panel == nil, !showingHelp, !choosingSharedRoot,
+        guard !busy, branchRequest == nil, panel == nil, !choosingSharedRoot,
               restore == nil, alertText == nil, adoptionReview == nil, resumeReview == nil,
               archiveReview == nil, deleteReview == nil, connectionInfo == nil, log == nil,
               let site = selectedSite, site.id == id, canChooseBranch(site),
@@ -1761,7 +1775,7 @@ final class DashboardModel: ObservableObject {
             let hadConfiguration = configuration != nil
             let (dashboard, targets, histories) = try await Self.background(stack) { stack in
                 let dashboard = try stack.dashboard()
-                let targets = dashboard == nil ? [] : try stack.databaseAdminRedmineTargets()
+                let targets = dashboard?.dataFolder.hasRegistry == true ? try stack.databaseAdminRedmineTargets() : []
                 let histories = targets.compactMap { target -> (DatabaseAdminTargetIdentity, RedmineSharedHistory)? in
                     guard let creation = target.identity.creationID else { return nil }
                     let id = String(target.identity.id.dropFirst("redmine:".count))
@@ -2022,9 +2036,15 @@ extension DashboardModel {
             case .backup(let generation): restoreProgress?.backup = generation
             }
         }
-        let result = try await worker.value
-        if restoreProgress?.id == id { restoreProgress?.succeed() }
-        return result
+        do {
+            let result = try await worker.value
+            if restoreProgress?.id == id { restoreProgress?.succeed() }
+            return result
+        } catch {
+            let reason = await safeError(error)
+            if restoreProgress?.id == id { restoreProgress?.recordFailure(error, redacted: reason) }
+            throw error
+        }
     }
 
     func closeRestore(_ id: UUID) {
@@ -2283,7 +2303,23 @@ extension DashboardModel {
         }
     }
 
+    func canRestoreGeneration(_ site: DashboardSite, status: RedmineStatus) -> Bool {
+        guard configuration?.dataFolder.hasRegistry == true else { return canRestoreLocal(site, status: status) }
+        return !busy && !status.restoreRecoveryRequired &&
+            (status.unregistration == nil || status.unregistration?.stage == .unregistered)
+    }
+
+    func canRestoreLocal(_ site: DashboardSite, status: RedmineStatus) -> Bool {
+        configuration?.dataFolder.allowsLocalRestore == true && !site.registrationMismatch &&
+        status.site == site.id && status.localVerifiedGenerations?.isEmpty == false &&
+        status.installed && status.unregistration == nil && !status.restoreRecoveryRequired &&
+        !status.responding && status.services.isEmpty && status.supervisorPID == nil &&
+        !status.agentLoaded && status.scope == nil && status.scopeOperationState == nil &&
+        redmineServiceState(site) == .stopped && !busy
+    }
+
     func canControlRedmine(_ site: DashboardSite, action: RedmineControl) -> Bool {
+        (action == .stop || (configuration?.dataFolder.hasRegistry == true && !site.registrationMismatch)) &&
         (site.redmineTrial == nil || site.redmineTrial?.outcome == .succeeded || action == .stop) &&
         redmineRegistryError == nil && redmineServiceState(site) != .pausedForSave &&
         redmineRuntimeStates[site.id]?.permits(action, busy: busy, unregistering: site.redmineUnregistrationStage != nil) == true
@@ -2297,10 +2333,19 @@ extension DashboardModel {
         }
         redmineRuntimeStates = redmineRuntimeStates.filter { ids.contains($0.key) }
         redmineServiceFailures = redmineServiceFailures.filter { ids.contains($0.key) }
+        let folder = configuration?.dataFolder
+        let conflicts = configuration?.sites.filter(\.registrationMismatch).map(\.id)
         redmineRuntimeTask = Task.detached(priority: .utility) { [weak self, stack, readRedmineRuntime] in
             let targets: [DatabaseAdminRedmineTarget]
             do {
-                targets = try stack.databaseAdminRedmineTargets()
+                if stack.redmineOnly, let folder {
+                    let snapshot = try stack.redmineDashboard()
+                    if snapshot.dataFolder != folder || snapshot.sites.filter(\.registrationMismatch).map(\.id) != conflicts {
+                        await self?.reloadDataFolder()
+                        return
+                    }
+                }
+                targets = folder?.hasRegistry == false ? [] : try stack.databaseAdminRedmineTargets()
             } catch {
                 await self?.redmineRegistryReadFailed(stack.redacted(error.localizedDescription))
                 await self?.finishRedmineRuntime()
@@ -2351,6 +2396,11 @@ extension DashboardModel {
            (failure.action == .stop ? observation.state == .stopped : observation.state == .running) {
             redmineServiceFailures.removeValue(forKey: id)
         }
+    }
+
+    private func reloadDataFolder() {
+        finishRedmineRuntime()
+        if !Task.isCancelled && !busy { reloadSites() }
     }
 
     private func finishRedmineRuntime() {
@@ -2553,13 +2603,16 @@ extension DashboardModel {
 
     func restoreRedmine(_ id: String, generation: UUID, key: URL?, withoutKey: Bool = false) {
         guard !busy else { return }
-        let progress = RestoreProgress(site: id, importing: false)
+        let localOnly = configuration?.dataFolder.allowsLocalRestore == true
+        let creation = configuration?.sites.first { $0.id == id }?.redmineCreationID
+        let progress = RestoreProgress(site: id, importing: false, creationID: creation)
         restoreProgress = progress
         let executable = Self.redmineCLI
         update(appText("redmine.restore"), observeDatabaseAfter: true) { stack, model in
             model.redmineLANVerified.remove(id)
             let result = try await model.runRestore(stack, id: progress.id) { stack, reporter in
                 try stack.restoreRedmine(id: id, generation: generation, executable: executable,
+                                         expectedCreationID: creation, localOnly: localOnly,
                                          cipherKey: key, withoutCipherKey: withoutKey, reporter: reporter)
             }
             let warnings = result.warnings.map(restoreDisplayText)

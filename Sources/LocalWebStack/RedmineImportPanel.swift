@@ -63,8 +63,12 @@ struct HyperVProgressPanel: View {
     let progress: RestoreProgress
     let home: URL
     let cancel, retry, discard: () -> Void
+    var report: AnyView?
 
     var body: some View {
+        RestoreProgressView(progress: progress, service: appText("redmine.stopped"),
+                            locations: progress.records(in: home), extraDetails: report, close: {}, showsClose: false)
+            .id(progress.id)
         if progress.end == nil {
             Button(appText("redmine.import.cancel"), action: cancel)
         } else if let state = progress.importState, state != .absent, state != .unknown {
@@ -75,9 +79,6 @@ struct HyperVProgressPanel: View {
                 }
             }
         }
-        RestoreProgressView(progress: progress, service: appText("redmine.stopped"),
-                            locations: progress.records(in: home), embedded: true, close: {})
-            .id(progress.id)
     }
 }
 
@@ -99,7 +100,48 @@ struct RedmineImportPanel: View {
     private var phase: RedmineImportPresentation { .init(report: report, progress: progress, running: running) }
 
     var body: some View {
-        if !pending.isEmpty && !running && steps == nil {
+        Group {
+            if let steps {
+                HyperVProgressPanel(progress: steps, home: model.stack.home, cancel: { cancellation?.cancel() },
+                                    retry: { start(retry: true) }, discard: discard,
+                                    report: AnyView(VStack(alignment: .leading) {
+                                        if let failure { Text(restoreDisplayText(failure)).foregroundStyle(.red) }
+                                        if !running, let report { reportView(report) }
+                                    }))
+                    .disabled(running && cancellation == nil)
+                if !running && (!steps.succeeded || steps.operation == .hyperV(checkOnly: true)) {
+                    Button(appText("progress.back")) { self.steps = nil }
+                }
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) { selection }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        actions
+            .disabled(suggestion.inspecting)
+            .onDisappear { suggestion.invalidate() }
+            .onChange(of: model.stack.home) { _ in
+                suggestion.invalidate()
+                folder = nil
+                report = nil
+                failure = nil
+            }
+            .task {
+                await loadPending()
+                if !running && steps == nil { selectPending(id) }
+            }
+            .onChange(of: id) { value in
+                suggestion.idChanged(to: value)
+                selectPending(value)
+            }
+            .onChange(of: name) { _ in report = nil; steps = nil }
+            .onChange(of: steps?.id) { presentingSteps.wrappedValue = $0 != nil }
+    }
+
+    @ViewBuilder private var selection: some View {
+        if !pending.isEmpty && !running {
             Menu(appText("redmine.import.pending")) {
                 ForEach(pending, id: \.attempt) { value in
                     Button(value.site) {
@@ -110,14 +152,12 @@ struct RedmineImportPanel: View {
                 }
             }
         }
-        if steps == nil || steps?.operation == .hyperV(checkOnly: true) || steps?.importState == .absent {
-            LabeledContent(appText("redmine.import.folder")) {
-                Button(folder?.lastPathComponent ?? appText("sitePanels.choose"), action: chooseFolder)
-                    .accessibilityLabel(appText("redmine.import.folder"))
-                    .disabled(running || phase == .retry)
-            }
+        LabeledContent(appText("redmine.import.folder")) {
+            Button(folder?.lastPathComponent ?? appText("sitePanels.choose"), action: chooseFolder)
+                .accessibilityLabel(appText("redmine.import.folder"))
+                .disabled(running || phase == .retry)
         }
-        if steps == nil, let progress {
+        if let progress {
             if let current = progress.current { Text(current.label) }
             DisclosureGroup(appText("redmine.import.last-stage", progress.completed.label)) {
                 ForEach(RedmineImportStage.allCases.filter { $0 <= progress.completed }, id: \.self) { stage in
@@ -133,6 +173,10 @@ struct RedmineImportPanel: View {
             }
         }
         if let failure { Text(restoreDisplayText(failure)).foregroundStyle(.red) }
+        if !running, let report { reportView(report) }
+    }
+
+    private var actions: some View {
         HStack {
             if suggestion.inspecting { ProgressView() }
             switch phase {
@@ -158,33 +202,6 @@ struct RedmineImportPanel: View {
                     .disabled(phase != .ready || model.busy)
             }
         }
-        .disabled(suggestion.inspecting)
-        .onDisappear { suggestion.invalidate() }
-        .onChange(of: model.stack.home) { _ in
-            suggestion.invalidate()
-            folder = nil
-            report = nil
-            failure = nil
-        }
-        .task {
-            await loadPending()
-            if !running && steps == nil { selectPending(id) }
-        }
-        .onChange(of: id) { value in
-            suggestion.idChanged(to: value)
-            selectPending(value)
-        }
-        .onChange(of: name) { _ in report = nil; steps = nil }
-        .onChange(of: steps?.id) { presentingSteps.wrappedValue = $0 != nil }
-        if let steps {
-            if !running && (!steps.succeeded || steps.operation == .hyperV(checkOnly: true)) {
-                Button(appText("progress.back")) { self.steps = nil }
-            }
-            HyperVProgressPanel(progress: steps, home: model.stack.home, cancel: { cancellation?.cancel() },
-                                retry: { start(retry: true) }, discard: discard)
-                .disabled(running && cancellation == nil)
-        }
-        if !running, let report { reportView(report) }
     }
 
     private func reportView(_ report: RedmineImportReport) -> some View {
