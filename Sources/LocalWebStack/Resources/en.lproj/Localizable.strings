@@ -727,6 +727,7 @@
 "restore.wait" = "This can take a while depending on the amount of data. Wait until it finishes.";
 "restore.elapsed" = "Elapsed %1$@";
 "restore.total" = "Total time %1$@";
+"redmine.temporary-data" = "Temporary data";
 "restore.showInFinder" = "Show in Finder";
 "restore.recovered" = "Recovery completed.";
 "restore.recoveryFailed" = "Recovery failed. %1$@";

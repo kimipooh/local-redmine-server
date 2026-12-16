@@ -768,6 +768,7 @@ final class DashboardModel: ObservableObject {
         let started = clock.elapsed()
         var delay = CalendarDelay()
         var startup = RedmineBackupStartupGrace()
+        var cleaned = Set<UUID>()
         var home = stack.home
         var deadlines: [UUID: RedmineBackupDeadline] = [:]
         var preflightFailures: [UUID: (Date, String)] = [:]
@@ -779,6 +780,7 @@ final class DashboardModel: ObservableObject {
                     deadlines.removeAll()
                     delay = CalendarDelay()
                     startup = RedmineBackupStartupGrace()
+                    cleaned.removeAll()
                     preflightFailures.removeAll()
                     redmineBackupTimes = [:]
                     periodicFailures = [:]
@@ -787,6 +789,14 @@ final class DashboardModel: ObservableObject {
                     backupMonitor = BackupMonitor()
                 }
                 let ids = configuration?.sites.filter { $0.kind == .redmine }.map(\.id) ?? []
+                for site in configuration?.sites ?? [] where site.kind == .redmine && site.redmineTrial == nil {
+                    guard let creation = site.redmineCreationID, !cleaned.contains(creation) else { continue }
+                    let id = site.id
+                    let done = await Task.detached(priority: .utility) {
+                        stack.cleanupRedmineWork(id: id, creationID: creation)
+                    }.value
+                    if done { cleaned.insert(creation) }
+                }
                 let (snapshot, failures) = await Task.detached(priority: .utility) {
                     (Result { try stack.redminePeriodicSnapshot(clock: clock, started: started) },
                      stack.redminePeriodicFailures(ids))

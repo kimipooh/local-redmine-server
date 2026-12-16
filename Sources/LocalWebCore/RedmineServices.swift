@@ -50,6 +50,7 @@ public struct RedmineStatus: Codable, Sendable {
     public let generationHeads: [UUID]
     public let hasGenerationBranches: Bool
     public let generationIssues: [String]
+    public internal(set) var temporaryData: [RedmineTemporaryData]? = nil
     public let lastLocalSaveAt: Date?
     public let lastPublishedAt: Date?
     public var saveStatus: RedmineSaveStatus? = nil
@@ -255,7 +256,10 @@ extension LocalStack {
             let (context, registered) = try redmineLocalOrRegisteredContext(id)
             guard registered else { throw LocalWebError(StoredMessage("redmine.shared-registry-unavailable")) }
             if let expectedCreationID, expectedCreationID != context.creationId { throw CreationMismatch() }
-            return try redmineStatus(context, registered: registered, sharedHistory: sharedHistory, previousStatus: previousStatus)
+            var status = try redmineStatus(context, registered: registered, sharedHistory: sharedHistory, previousStatus: previousStatus)
+            status.temporaryData?.removeAll { $0.reason == RedmineWork.Issue.busy.rawValue }
+            if status.temporaryData?.isEmpty == true { status.temporaryData = nil }
+            return status
         }
     }
 
@@ -379,6 +383,8 @@ extension LocalStack {
                              lastLocalSaveAt: cached?.lastLocalSaveAt ?? (pending + published.map(\.generation)).map(\.createdAt).max(),
                              lastPublishedAt: cached?.lastPublishedAt ?? published.compactMap(\.publishedAt).max(), restoreRecoveryRequired: recovery,
                              unregistration: unregistration)
+        let temporary = RedmineWork.scan(context, cleanup: false, previous: previousStatus?.temporaryData)
+        status.temporaryData = temporary.isEmpty ? nil : temporary
         status.backupRuns = runs
         var macs = cached?.backupSourceMacs ?? [:]
         let recent = Set(runs?.runs.compactMap(\.generationID) ?? [])
@@ -676,7 +682,7 @@ extension LocalStack {
             guard let issued else { return }
             try withLocalLock(at: context.scopeLock, deadline: .now + .seconds(6)) {
                 if try context.scopeRecord(RedmineScopeRequest.self, at: context.scopeRequest) == issued {
-                    try removeIfPresent(context.scopeRequest)
+                    try removeRedmineRecord(context.scopeRequest)
                 }
             }
         }
@@ -911,7 +917,7 @@ extension LocalStack {
             }
             let initial = try initialRedmineScope(context, mode: mode, process: current)
             try publishSupervisor(context, mode: mode)
-            try removeIfPresent(context.failedSupervisorFile)
+            try removeRedmineRecord(context.failedSupervisorFile)
             var candidate: RedmineLANConfiguration?
             var resolved: RedmineLANConfiguration?
             var beganChildren = false
@@ -936,10 +942,10 @@ extension LocalStack {
                         candidate = prepared.1
                         resolved = candidate
                     }
-                    try removeIfPresent(context.failedSupervisorFile)
+                    try removeRedmineRecord(context.failedSupervisorFile)
                     try context.prepareMissingDatabaseSocketDirectory(journal)
                     let config = RedmineConfiguration(context: context, journal: journal, lanBinding: resolved?.binding)
-                    try removeIfPresent(context.startupFailureFile)
+                    try removeRedmineRecord(context.startupFailureFile)
                     var confirmed: RedmineScopeAcknowledgement?
                     do {
                         let hold = try context.scopeRecord(RedmineDatabaseHold.self, at: context.holdFile)
@@ -969,7 +975,7 @@ extension LocalStack {
                         }
                         let staleBackup = try publishRedmineServiceGeneration(context, mode: mode, ack: ack)
                         if mode == .direct {
-                            try removeIfPresent(context.scopeAccepted)
+                            try removeRedmineRecord(context.scopeAccepted)
                         }
                         defer { confirmed = ack }
                         try superviseScope(context, mode: mode, staleBackup: staleBackup, ack: &ack, candidate: &candidate, resolved: &resolved,
@@ -984,7 +990,7 @@ extension LocalStack {
                         scope = redmineRetryScope(confirmed, disk: disk, agentPolicy: policy)
                         try cleanRedmineChildren(context, closingSupervisor: true, confirmed: confirmed, webChildren: webChildren)
                         beganChildren = false
-                        try removeIfPresent(context.scopeAck)
+                        try removeRedmineRecord(context.scopeAck)
                         generation = UUID()
                         termination.wait(upTo: 2)
                     }
@@ -1056,7 +1062,7 @@ extension LocalStack {
                 guard !termination.requested else { throw CancellationError() }
                 return true
             }
-            try removeIfPresent(context.startupFailureFile)
+            try removeRedmineRecord(context.startupFailureFile)
             return !termination.requested
         } catch {
             guard !termination.requested else { return false }
@@ -1131,22 +1137,22 @@ extension LocalStack {
             if let request = try context.scopeRecord(RedmineScopeRequest.self, at: context.scopeAccepted),
                request.supervisor == identity(getpid()) || request.previous == nil {
                 if try context.scopeRecord(RedmineScopeRequest.self, at: context.scopeRequest) == request {
-                    try removeIfPresent(context.scopeRequest)
+                    try removeRedmineRecord(context.scopeRequest)
                 }
-                try removeIfPresent(context.scopeAccepted)
+                try removeRedmineRecord(context.scopeAccepted)
             }
-            try removeIfPresent(context.scopeAck)
+            try removeRedmineRecord(context.scopeAck)
         }
         // Keep the listener record for the controller's final closure check.
-        try removeIfPresent(context.failedSupervisorFile)
-        try removeIfPresent(context.files.record(mode.record))
+        try removeRedmineRecord(context.failedSupervisorFile)
+        try removeRedmineRecord(context.files.record(mode.record))
     }
 
     private func preflightStoppedRedmine(_ context: RedmineContext, journal: RedmineJournal, launchd: RedmineLaunchd = .live) throws {
         try withLocalLock(at: context.supervisorLock, wait: false) {
             do {
                 try prepareStoppedRedmineStart(context, launchd: launchd)
-                try removeIfPresent(context.startupFailureFile)
+                try removeRedmineRecord(context.startupFailureFile)
                 _ = try preflightRedmine(context, journal: journal)
             }
             catch {
@@ -1336,7 +1342,7 @@ extension LocalStack {
                     if let expected {
                         guard try managedStopExpectation(context, database: expected.ack.database) == expected else { throw CreationMismatch() }
                     }
-                    if released != nil { try removeIfPresent(context.holdFile) }
+                    if released != nil { try removeRedmineRecord(context.holdFile) }
                     try self.launchctl(["bootout", "\(agentDomain)/\(context.label)"], launchd: launchd)
                 } else {
                     let supervisors = try [RedmineSupervisorMode.direct, .agent].compactMap { mode in
@@ -1347,7 +1353,7 @@ extension LocalStack {
                         guard expected.mode == .direct, supervisors.map(\.1) == [expected.ack.supervisor],
                               try managedStopExpectation(context, database: expected.ack.database) == expected else { throw CreationMismatch() }
                     }
-                    if released != nil { try removeIfPresent(context.holdFile) }
+                    if released != nil { try removeRedmineRecord(context.holdFile) }
                     for (mode, process) in supervisors {
                         if mode == .direct, var record = readRecord(mode.record, context.files),
                            record.process == process, record.transition == .stopping, record.errorMessage != nil {
@@ -1814,7 +1820,7 @@ func retireStoppedRedmineChildrenLocked(_ context: RedmineContext, owner: Redmin
                 }
                 try Endpoint.unix(context.databaseSocket.path).checkUnused()
                 for file in retired where records[file] != nil {
-                    try removeIfPresent(file)
+                    try removeRedmineRecord(file)
                     try afterRemoval(file)
                 }
             }
@@ -1898,8 +1904,8 @@ func cleanRedmineChildren(_ context: RedmineContext, closingSupervisor: Bool = f
         catch { failures.append(error.localizedDescription) }
     }
     guard failures.isEmpty else { throw LocalWebError(failures.joined(separator: "\n")) }
-    try removeIfPresent(context.files.health)
-    try removeIfPresent(context.temporaryBackupDB)
+    try removeRedmineRecord(context.files.health)
+    try removeRedmineRecord(context.temporaryBackupDB)
 }
 
 enum RedmineChildStopObservation {
@@ -2113,8 +2119,8 @@ private func stopRedmineChild(_ service: RedmineService, context: RedmineContext
         }
     }
     if service == .mariadb { try Endpoint.unix(context.databaseSocket.path).checkUnused() }
-    try removeIfPresent(files.pid(name))
-    try removeIfPresent(files.record(name))
+    try removeRedmineRecord(files.pid(name))
+    try removeRedmineRecord(files.record(name))
 }
 
 private func shutDownTemporaryRedmineDB(_ context: RedmineContext, process: ProcessIdentity) throws {
@@ -2240,7 +2246,7 @@ extension LocalStack {
                     throw LocalWebError(StoredMessage("redmine.scope-unsupported"))
                 }
                 try context.consumeScopeRequest(request)
-                if request.scope == .full { try removeIfPresent(context.recoveredDBIntent) }
+                if request.scope == .full { try removeRedmineRecord(context.recoveredDBIntent) }
                 return (request.scope, generation)
             }
         }
@@ -2302,7 +2308,7 @@ extension LocalStack {
                               request.matches(context), request.follows(ack), request.isLive,
                               (try? redmineSupervisor(mode, context: context)) == ack.supervisor else { return nil }
                         try context.consumeScopeRequest(request)
-                        if request.scope == .full { try removeIfPresent(context.recoveredDBIntent) }
+                        if request.scope == .full { try removeRedmineRecord(context.recoveredDBIntent) }
                         return request
                     }
                 } catch is LocalLockTimeout { continue }
@@ -2326,7 +2332,7 @@ extension LocalStack {
                     Thread.sleep(forTimeInterval: 0.1)
                 }
                 if (try? String(contentsOf: context.backupReady, encoding: .utf8)) == request {
-                    try removeIfPresent(context.backupReady)
+                    try removeRedmineRecord(context.backupReady)
                 }
                 if termination.requested { break }
                 resumeRequest = request
@@ -2422,14 +2428,14 @@ extension LocalStack {
         try requireRequest()
         if failure == nil, request.scope == .full {
             if mode == .agent { try context.persistAgentScope(.full) }
-            try removeIfPresent(context.startupFailureFile)
+            try removeRedmineRecord(context.startupFailureFile)
         }
         ack = RedmineScopeAcknowledgement(site: context.site.id, creationId: context.creationId,
             generation: request.generation, scope: failure == nil ? request.scope : ack.scope,
             supervisor: ack.supervisor, database: ack.database, failure: failure, webClosureUnverified: webStopFailed ? true : nil)
         try context.publishScope(ack)
         if try context.scopeRecord(RedmineScopeRequest.self, at: context.scopeAccepted) == request {
-            try removeIfPresent(context.scopeAccepted)
+            try removeRedmineRecord(context.scopeAccepted)
         }
     }
 
@@ -2452,7 +2458,7 @@ extension LocalStack {
             throw LocalWebError(.joined(failures, separator: " "))
         }
         try verifyClosedRedmineWeb(context)
-        try removeIfPresent(context.files.health)
+        try removeRedmineRecord(context.files.health)
         // DB-only shutdown and subsequent stop requests still verify listener closure.
     }
 }

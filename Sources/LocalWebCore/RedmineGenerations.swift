@@ -50,8 +50,8 @@ public struct RedmineGeneration: Codable, Equatable, Identifiable, Sendable {
         case id, parent, createdAt, format, version, site, creationId, database, backupKind
     }
 
-    init(_ context: RedmineContext, parent: UUID?, backupKind: RedmineBackupKind? = nil) {
-        id = UUID()
+    init(_ context: RedmineContext, parent: UUID?, backupKind: RedmineBackupKind? = nil, id: UUID = UUID()) {
+        self.id = id
         self.parent = parent
         createdAt = Date()
         format = Self.formatName
@@ -206,7 +206,12 @@ struct ValidatedRedmineGenerationSQL {
         file = work.appending(path: "checked.sql")
         let output = try RedmineArchive.newFile(file)
         defer { try? output.close() }
-        let result = try RedmineImportSQL.scanGeneration(contents.sql, output: output, trace: trace) { termination.requested }
+        let result = try RedmineImportSQL.scanGeneration(contents.sql, output: output, trace: trace) {
+            #if DEBUG
+            RedmineWork.checkpoint?("checked", contents.sql)
+            #endif
+            return termination.requested
+        }
         encryptedValues = result.encrypted
         try output.synchronize()
     }

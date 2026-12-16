@@ -79,7 +79,7 @@ extension LocalStack {
         }
         guard try confirmedRedmineMaintenanceScope(context) == nil else { throw CreationMismatch() }
         try requireUnusedDatabaseFiles(context.files, socket: context.databaseSocket)
-        try fs.removeItem(at: file)
+        try removeRedmineRecord(file)
     }
 
     private func fullRedmineScope<T>(_ config: RedmineConfiguration, executable: URL, generation: UUID, _ body: () throws -> T) throws -> T {

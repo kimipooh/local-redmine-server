@@ -799,7 +799,7 @@ extension LocalStack {
                    try context.acknowledgement(for: supervisor)?.database == process {
                     try stopRedmine(context, releasingHold: true, expecting: managedStopExpectation(context, database: process))
                 }
-                try removeIfPresent(context.holdFile)
+                try removeRedmineRecord(context.holdFile)
             }
         }
     }
@@ -809,7 +809,7 @@ extension LocalStack {
         if let process = current.target.process {
             let expected = try managedStopExpectation(context, database: process)
             try stopRedmine(context, releasingHold: true, expecting: expected)
-            try removeIfPresent(context.holdFile)
+            try removeRedmineRecord(context.holdFile)
         } else if !entryIsMissing(context.holdFile) {
             try retireStoppedRedmineChildren(context)
         }
@@ -911,7 +911,7 @@ extension LocalStack {
         let current = try databaseAdminContext("redmine:" + context.site.id, expectedIdentity: nil)
         if current.permissions.scope == .full {
             guard current.permissions.canStart else { throw LocalWebError(current.permissions.startBlock ?? coreText("dbAdmin.identity")) }
-            try removeIfPresent(context.holdFile)
+            try removeRedmineRecord(context.holdFile)
         } else {
             try stopManagedRedmine(context, current: current)
         }

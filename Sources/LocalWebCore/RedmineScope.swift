@@ -129,7 +129,7 @@ extension RedmineContext {
             session: RedmineAgentStopIntent.loginSession(), requested: scope)
         try writeScope(value, to: agentPolicy)
         try writeScope(value, to: agentIntent)
-        if scope == .full { try removeIfPresent(recoveredDBIntent) }
+        if scope == .full { try removeRedmineRecord(recoveredDBIntent) }
     }
 
     func registeredAgentScope(registrationFile: URL? = nil) throws -> RedmineScope {
@@ -194,7 +194,7 @@ extension RedmineContext {
         try writeScope(ack, to: scopeCheckpoint)
         try writeScope(ack, to: scopeAck)
         if !entryIsMissing(uncertainScopeFile), try unresolvedScopeRequest() == nil {
-            try removeIfPresent(uncertainScopeFile)
+            try removeRedmineRecord(uncertainScopeFile)
         }
     }
 
@@ -306,7 +306,7 @@ extension LocalStack {
             guard try context.scopeRecord(RedmineScopeRequest.self, at: context.scopeRequest) == request else {
                 throw unconfirmed()
             }
-            try removeIfPresent(context.scopeRequest)
+            try removeRedmineRecord(context.scopeRequest)
             if stopped(), let failure = try context.scopeRecord(StoredMessage.self, at: context.startupFailureFile) {
                 throw LocalWebError(failure)
             }
@@ -318,7 +318,7 @@ extension LocalStack {
             if let failure = terminalFailure() { return failure }
             guard let ack = try response() else { throw unconfirmed() }
             if try context.scopeRecord(RedmineScopeRequest.self, at: context.scopeRequest) == request {
-                try removeIfPresent(context.scopeRequest)
+                try removeRedmineRecord(context.scopeRequest)
             }
             if let failure = ack.failure { throw LocalWebError(failure) }
             guard ack.scope == request.scope else { throw CreationMismatch() }

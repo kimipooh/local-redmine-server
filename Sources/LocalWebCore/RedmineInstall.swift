@@ -323,7 +323,7 @@ extension LocalStack {
                 let journal = try context.journal()
                 if journal.stage == .complete {
                     if let archive { try verifyLocalRedmineArchive(archive, for: journal) }
-                    try removeIfPresent(context.pendingCreation)
+                    try removeRedmineRecord(context.pendingCreation)
                     progress(coreText("redmine.install-complete", journal.version))
                     return
                 }
@@ -357,7 +357,7 @@ extension LocalStack {
                 guard pending, !termination.requested else { throw error }
                 try rethrowAfterCleanup(error) { try discardPendingRedmineCreation(context, workspace: workspace) }
             }
-            if pending { try removeIfPresent(context.pendingCreation) }
+            if pending { try removeRedmineRecord(context.pendingCreation) }
         }
     }
 
@@ -387,7 +387,7 @@ extension LocalStack {
             }
         }
         try SiteRegistry.apply(.remove(registry.registration(at: index)), id: context.site.id, in: context.settings)
-        try removeIfPresent(context.pendingCreation)
+        try removeRedmineRecord(context.pendingCreation)
     }
 
     func redmineBundlerLog(_ context: RedmineContext) -> URL {

@@ -4927,6 +4927,20 @@ extension RedmineTests {
         }
     }
 
+    private static func installTransientFixture(_ candidate: RedmineContext) throws {
+        try candidate.prepareRuntime()
+        var journal = try candidate.journal()
+        try Self.makeStoppedDatabaseEvidence(candidate, journal: journal)
+        for folder in [candidate.app, candidate.gems] {
+            try directory(folder, privateAccess: true)
+            try writeRedminePrivate(Data(journal.token.utf8), to: folder.appending(path: ".localweb-install"))
+        }
+        try writeRedminePrivate(Data(randomSecret().utf8), to: candidate.secrets.appending(path: "app"))
+        journal.stage = .database
+        journal.dataIdentity = try FolderIdentity(candidate.files.data)
+        try writeRedmineJournal(journal, context: candidate)
+    }
+
     func testRestoreProgressFirstPlacementReplacementAndImport() throws {
         for route in ["first", "replace", "import", "databaseFailure", "rollback"] {
             try withFixture(localName: "l") { stack, settings in
@@ -4953,17 +4967,7 @@ extension RedmineTests {
                 let executable = URL(fileURLWithPath: "/usr/bin/true")
                 try RedmineReleaseSource.$current.withValue(source) {
                     try RestoreTrace.$installFixture.withValue({ candidate in
-                        try candidate.prepareRuntime()
-                        var journal = try candidate.journal()
-                        try Self.makeStoppedDatabaseEvidence(candidate, journal: journal)
-                        for folder in [candidate.app, candidate.gems] {
-                            try directory(folder, privateAccess: true)
-                            try writeRedminePrivate(Data(journal.token.utf8), to: folder.appending(path: ".localweb-install"))
-                        }
-                        try writeRedminePrivate(Data(randomSecret().utf8), to: candidate.secrets.appending(path: "app"))
-                        journal.stage = .database
-                        journal.dataIdentity = try FolderIdentity(candidate.files.data)
-                        try writeRedmineJournal(journal, context: candidate)
+                        try Self.installTransientFixture(candidate)
                     }) {
                         if route == "import" || route == "databaseFailure" {
                             if route == "databaseFailure" {
@@ -5195,8 +5199,11 @@ extension RedmineTests {
             var info = stat()
             XCTAssertEqual(lstat(file.path, &info), 0)
             let readable = info.st_mode & S_IFMT == S_IFREG && info.st_mode & 0o400 != 0
+            // Creating and removing the private check folder changes its parent's mtime.
+            let staging = name.hasSuffix("/dumps-staging")
             result[name] = .init(sha: readable ? try fileDigest(file).sha256 : nil, mode: info.st_mode,
-                                 seconds: info.st_mtimespec.tv_sec, nanoseconds: info.st_mtimespec.tv_nsec)
+                                 seconds: staging ? 0 : info.st_mtimespec.tv_sec,
+                                 nanoseconds: staging ? 0 : info.st_mtimespec.tv_nsec)
         }
         return result
     }
@@ -5210,7 +5217,7 @@ extension RedmineTests {
         let copy = RedmineGenerationCopy(generation: id, source: source)
         let args = ["--site", context.site.id, "--generation", id.uuidString, "--source", source.rawValue, "--json"]
         func temporary() throws -> Set<String> {
-            Set(try fs.contentsOfDirectory(atPath: "/private/tmp").filter { $0.hasPrefix("lrs-verify-") })
+            Set(try fs.contentsOfDirectory(atPath: stack.layout.staging.path).filter { $0.hasPrefix(".redmine-verify-") })
         }
         let before = try verificationSnapshot(root)
         let folders = try temporary()
@@ -5245,6 +5252,432 @@ extension RedmineTests {
         }
     }
 
+    func testTransientVerificationUsesPrivateStaging() throws {
+        try withQuitSaveFixture { stack, context, _ in
+            let store = RedmineGenerationStore(context: context)
+            try store.prepareLocal()
+            let (generation, _) = try generationSQLFixture(store, application: "1.2.0", body: "-- fixture", withDigest: true)
+            let report = GenerationInspection.$beforeRemoval.withValue({ work in
+                XCTAssertEqual(work.deletingLastPathComponent().path, stack.layout.staging.path)
+                XCTAssertTrue(work.lastPathComponent.hasPrefix(".redmine-verify-"))
+                XCTAssertFalse(entryIsMissing(work.appending(path: ".owner.json")))
+            }) {
+                stack.verifyRedmineGeneration(id: context.site.id, generation: generation.id, source: .pending)
+            }
+            XCTAssertEqual(report.code, .passed)
+        }
+    }
+
+    func testTransientLegacyDiagnosticsAreReadOnly() throws {
+        try withQuitSaveFixture { stack, context, _ in
+            let legacy = stack.layout.staging.appending(path: ".redmine-restore-\(UUID())")
+            try directory(legacy, privateAccess: true)
+            try save("synthetic", to: legacy.appending(path: "db.sql"))
+            let before = try verificationSnapshot(legacy)
+            for _ in 0..<2 {
+                let data = try JSONEncoder().encode(stack.redmineStatus(id: context.site.id))
+                let status = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                let items = try XCTUnwrap(status["temporaryData"] as? [[String: Any]])
+                let item = try XCTUnwrap(items.first { $0["path"] as? String == legacy.path })
+                XCTAssertEqual(item["logicalBytes"] as? Int, 9)
+                XCTAssertEqual(item["reason"] as? String, "unmarked")
+                try stack.recoverRedmineRestore(id: context.site.id, executable: URL(fileURLWithPath: "/usr/bin/true"))
+                XCTAssertEqual(try verificationSnapshot(legacy), before)
+            }
+        }
+    }
+
+    func testTransientStateRecordRefusesDirectory() throws {
+        try withQuitSaveFixture { _, context, _ in
+            try directory(context.recoveredDBIntent, privateAccess: true)
+            let file = context.recoveredDBIntent.appending(path: "keep")
+            try save("keep", to: file)
+            XCTAssertThrowsError(try context.persistAgentScope(.full))
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "keep")
+        }
+    }
+
+    private func killTransientWorker(_ home: URL, stage: String) throws {
+        let job = Process()
+        let executable = URL(fileURLWithPath: CommandLine.arguments[0])
+        job.executableURL = executable
+        let name = stage == "save" ? "testTransientKilledSave" : "testTransientKilledRestore"
+        if executable.lastPathComponent == "LRSRunner" {
+            job.arguments = [name + "$"]
+        } else {
+            job.arguments = ["-XCTest", "LocalWebCoreTests.RedmineTests/" + name, Bundle(for: Self.self).bundlePath]
+        }
+        var env = ProcessInfo.processInfo.environment
+        env["LRS_TRANSIENT_FIXTURE"] = home.path
+        env["LRS_TRANSIENT_STAGE"] = stage
+        job.environment = env
+        try job.run()
+        job.waitUntilExit()
+        XCTAssertEqual(job.terminationReason, .uncaughtSignal, stage)
+        XCTAssertEqual(job.terminationStatus, SIGKILL, stage)
+    }
+
+    func testTransientKilledSave() throws {
+        let env = ProcessInfo.processInfo.environment
+        if let path = env["LRS_TRANSIENT_FIXTURE"] {
+            var stack = LocalStack(home: URL(fileURLWithPath: path), redmineOnly: true)
+            stack.redmineSaveCapture = { _, _, _, work, _ in
+                try save("synthetic", to: work.appending(path: "dump.sql"))
+                raise(SIGKILL)
+                throw CreationMismatch()
+            }
+            _ = try stack.saveRedmine(id: "tracker")
+            return
+        }
+        try withQuitSaveFixture { stack, context, _ in
+            try killTransientWorker(stack.home, stage: "save")
+            let root = context.files.root
+            let name = try XCTUnwrap(fs.contentsOfDirectory(atPath: root.path).first { $0.hasPrefix(".work-save-") })
+            let work = root.appending(path: name)
+            XCTAssertFalse(entryIsMissing(work.appending(path: "dump.sql")))
+            for _ in 0..<2 {
+                try stack.recoverRedmineRestore(id: context.site.id, executable: URL(fileURLWithPath: "/usr/bin/true"))
+                XCTAssertTrue(entryIsMissing(work))
+            }
+        }
+    }
+
+    func testTransientKilledRestore() throws {
+        let env = ProcessInfo.processInfo.environment
+        if let path = env["LRS_TRANSIENT_FIXTURE"], let stage = env["LRS_TRANSIENT_STAGE"] {
+            let stack = LocalStack(home: URL(fileURLWithPath: path))
+            let id = try XCTUnwrap(stack.redmineGenerationCopies(id: "tracker").copies.first?.generation)
+            let source = try restoreReleaseSource(newerRestoreRelease(), requests: .init())
+            try RedmineWork.$checkpoint.withValue({ point, _ in
+                if point == stage { raise(SIGKILL) }
+            }) {
+                if stage == "verify" {
+                    GenerationInspection.$beforeRemoval.withValue({ _ in raise(SIGKILL) }) {
+                        _ = stack.verifyRedmineGeneration(id: "tracker", generation: id, source: .pending)
+                    }
+                    return
+                }
+                try RedmineReleaseSource.$current.withValue(source) {
+                    try RestoreTrace.$installFixture.withValue({ candidate in
+                        try Self.installTransientFixture(candidate)
+                        if stage == "candidate" {
+                            let process = try XCTUnwrap(identity(getpid()))
+                            try encode(ServiceRecord(process: process), to: candidate.files.record("mariadb"))
+                            raise(SIGKILL)
+                        }
+                    }) {
+                        try LocalStack.$beforeRedmineRegistrationWrite.withValue({
+                            if stage == "placed" { raise(SIGKILL) }
+                        }) {
+                            _ = try stack.restoreRedmine(id: "tracker", generation: id, executable: URL(fileURLWithPath: "/usr/bin/true"))
+                        }
+                    }
+                }
+            }
+            return XCTFail("Did not reach \(stage)")
+        }
+        for stage in ["beforeOwner", "owned", "copy", "sql", "checked", "candidate", "preparing", "switching",
+                      "committed", "publishing", "placed", "verify", "quarantined", "removing"] {
+            try withFixture(localName: "l") { stack, settings in
+                let (context, original) = try restoreSwitchWorkspace(stack, settings: settings)
+                let store = RedmineGenerationStore(context: context)
+                try store.prepareLocal()
+                let (generation, file) = try generationSQLFixture(store, application: "1.1.0", body: "", release: newerRestoreRelease())
+                let first = ["candidate", "publishing", "placed"].contains(stage)
+                if first {
+                    try store.checkSharedDirectories(create: true)
+                    try fs.copyItem(at: store.metadata(file.deletingLastPathComponent(), generation.id),
+                                    to: store.metadata(store.shared, generation.id))
+                    try fs.copyItem(at: file, to: store.archive(store.shared, generation.id))
+                    try fs.removeItem(at: context.files.root)
+                }
+                try save("#!/bin/sh\nif [ \"$2\" = --help ]; then echo '  --sandbox'; fi\nexit 0\n", to: settings.client)
+                XCTAssertEqual(chmod(settings.client.path, 0o700), 0)
+                let archive = first ? store.archive(store.shared, generation.id) : file
+                let bytes = try Data(contentsOf: archive)
+                try killTransientWorker(stack.home, stage: stage)
+                let name = try XCTUnwrap(fs.contentsOfDirectory(atPath: stack.layout.staging.path).first { $0.hasPrefix(".redmine-") }, stage)
+                let work = stack.layout.staging.appending(path: name)
+                let committed = ["committed", "quarantined", "removing"].contains(stage)
+                let tx = committed ? try? readRedmineRestore(context) : nil
+                for _ in 0..<2 {
+                    try stack.recoverRedmineRestore(id: context.site.id, executable: URL(fileURLWithPath: "/usr/bin/true"))
+                    if stage == "beforeOwner" {
+                        XCTAssertTrue(try fs.contentsOfDirectory(atPath: work.path).isEmpty)
+                    } else {
+                        XCTAssertTrue(entryIsMissing(work), stage)
+                        XCTAssertTrue(try fs.contentsOfDirectory(atPath: stack.layout.staging.path).isEmpty, stage)
+                    }
+                    XCTAssertEqual(try Data(contentsOf: archive), bytes)
+                    XCTAssertTrue(entryIsMissing(context.restoreJournal))
+                    if first && stage != "placed" {
+                        XCTAssertTrue(entryIsMissing(context.files.root))
+                    } else if committed || stage == "placed" {
+                        XCTAssertEqual(try stack.redmineContext(context.site.id).journal().restoredGeneration, generation.id)
+                        if let tx {
+                            let folder = try stack.redmineRestoreFolder(tx.id, createParent: false)
+                            let old = try stack.redmineRestoreCandidate(context, folder: folder)
+                            XCTAssertEqual(try String(contentsOf: old.files.data.appending(path: "payload"), encoding: .utf8), "original")
+                        }
+                    } else {
+                        XCTAssertEqual(try context.journal(), original)
+                        XCTAssertEqual(try String(contentsOf: context.files.data.appending(path: "payload"), encoding: .utf8), "original")
+                    }
+                }
+            }
+        }
+    }
+
+    func testTransientInternalLinksAndSocketLeaveTargetsAlone() throws {
+        try withQuitSaveFixture { stack, context, _ in
+            let folder = try RedmineWork.create(context, kind: .restore, generation: UUID()).url
+            let gems = folder.appending(path: "gems")
+            try directory(gems, privateAccess: true)
+            let file = context.attachments.appending(path: "example.bin")
+            let before = try Data(contentsOf: file)
+            try fs.createSymbolicLink(at: gems.appending(path: "file"), withDestinationURL: file)
+            try fs.createSymbolicLink(at: gems.appending(path: "dir"), withDestinationURL: context.attachments)
+            try fs.createSymbolicLink(at: gems.appending(path: "loop"), withDestinationURL: folder)
+            let socket = stack.home.appending(path: "s")
+            let endpoint = Endpoint.unix(socket.path)
+            let fd = try endpoint.openSocket()
+            let result = try endpoint.address { Darwin.bind(fd, $0, $1) }
+            close(fd)
+            XCTAssertEqual(result, 0)
+            try fs.moveItem(at: socket, to: gems.appending(path: "stale.sock"))
+            let bytes = try Data(contentsOf: folder.appending(path: ".owner.json")).count
+            let item = try XCTUnwrap(stack.redmineStatus(id: context.site.id).temporaryData?.first { $0.path == folder.path })
+            XCTAssertEqual(item.reason, "ready")
+            XCTAssertEqual(item.logicalBytes, UInt64(bytes))
+            try stack.recoverRedmineRestore(id: context.site.id, executable: URL(fileURLWithPath: "/usr/bin/true"))
+            XCTAssertTrue(entryIsMissing(folder))
+            XCTAssertEqual(try Data(contentsOf: file), before)
+        }
+    }
+
+    func testTransientDashboardSizeIsBoundToFolderAndNeverUsedForCleanup() throws {
+        try withQuitSaveFixture { stack, context, _ in
+            let id = context.site.id
+            let workID = UUID()
+            let folder = try RedmineWork.create(context, kind: .verify, generation: UUID(), id: workID).url
+            let initial = try stack.redmineStatusForDashboard(id: id)
+            let pipe = folder.appending(path: "unsupported")
+            XCTAssertEqual(mkfifo(pipe.path, 0o600), 0)
+            try stack.recoverRedmineRestore(id: id, executable: URL(fileURLWithPath: "/usr/bin/true"))
+            XCTAssertFalse(entryIsMissing(pipe))
+            XCTAssertEqual(unlink(pipe.path), 0)
+            try fs.moveItem(at: folder, to: stack.home.appending(path: "old"))
+            let replacement = try RedmineWork.create(context, kind: .verify, generation: UUID(), id: workID).url
+            try save("replacement", to: replacement.appending(path: "extra"))
+            let bytes = try Data(contentsOf: replacement.appending(path: ".owner.json")).count + 11
+            let updated = try stack.redmineStatusForDashboard(id: id, previousStatus: initial)
+            let item = try XCTUnwrap(updated.temporaryData?.first { $0.path == folder.path })
+            XCTAssertEqual(item.logicalBytes, UInt64(bytes))
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(item)) as? [String: Any])
+            XCTAssertEqual(Set(json.keys), ["path", "logicalBytes", "reason", "message", "nextAction"])
+        }
+    }
+
+    func testTransientOtherSiteDiagnostics() throws {
+        try withQuitSaveFixture { stack, context, _ in
+            let other = try workspace(stack, id: "another", installed: true).0
+            let id = context.site.id
+            let program = URL(fileURLWithPath: "/usr/bin/true")
+            let foreign = try RedmineWork.create(other, kind: .restore, generation: UUID()).url
+            let active = try RedmineWork.create(other, kind: .verify, generation: UUID())
+            var warnings = [String]()
+            try stack.recoverRedmineRestore(id: id, executable: program) { warnings.append($0) }
+            XCTAssertTrue(warnings.isEmpty)
+            for status in [try stack.redmineStatus(id: id), try stack.redmineStatusForDashboard(id: id)] {
+                XCTAssertFalse(status.temporaryData?.contains { $0.path == foreign.path || $0.path == active.url.path } == true)
+            }
+            XCTAssertFalse(entryIsMissing(foreign))
+            XCTAssertTrue(try stack.redmineStatus(id: other.site.id).temporaryData?.contains { $0.path == foreign.path } == true)
+            try active.remove()
+            let registry = try Data(contentsOf: context.settings.sites)
+            try encode([context.site], to: context.settings.sites)
+            let item = try XCTUnwrap(stack.redmineStatusForDashboard(id: id).temporaryData?.first { $0.path == foreign.path })
+            XCTAssertEqual(item.reason, "otherSite")
+            XCTAssertTrue(item.message.contains(other.site.id))
+            warnings.removeAll()
+            try stack.recoverRedmineRestore(id: id, executable: program) { warnings.append($0) }
+            XCTAssertTrue(warnings.contains { $0.contains(other.site.id) && $0.contains(foreign.path) })
+            XCTAssertFalse(entryIsMissing(foreign))
+            try registry.write(to: context.settings.sites)
+            try stack.recoverRedmineRestore(id: other.site.id, executable: program)
+            XCTAssertTrue(entryIsMissing(foreign))
+        }
+    }
+
+    func testTransientOwnershipAndBusyRecovery() throws {
+        try withQuitSaveFixture { stack, context, _ in
+            let id = context.site.id
+            let program = URL(fileURLWithPath: "/usr/bin/true")
+            let other = try workspace(stack, id: "another", installed: true).0
+            let work = try RedmineWork.create(context, kind: .restore, generation: UUID())
+            let folder = work.url
+            try save("fixture", to: folder.appending(path: "checked.sql"))
+            try stack.recoverRedmineRestore(id: id, executable: program)
+            XCTAssertTrue(try stack.redmineStatus(id: id).temporaryData?.contains { $0.path == folder.path && $0.reason == "busy" } == true)
+            XCTAssertFalse(try stack.redmineStatusForDashboard(id: id).temporaryData?.contains { $0.path == folder.path } == true)
+            try work.remove()
+            XCTAssertTrue(entryIsMissing(folder))
+
+            try fs.createSymbolicLink(at: folder, withDestinationURL: context.files.data)
+            for field in ["siteID", "creationID", "home", "parent", "folder", "kind", "format", "broken", "permission", "markerLink", "candidate"] {
+                let url = try RedmineWork.create(context, kind: .restore, generation: UUID()).url
+                let marker = url.appending(path: ".owner.json")
+                let data = try Data(contentsOf: marker)
+                var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                switch field {
+                case "permission": XCTAssertEqual(chmod(marker.path, 0o644), 0)
+                case "markerLink":
+                    let target = url.appending(path: "original")
+                    try fs.moveItem(at: marker, to: target)
+                    try fs.createSymbolicLink(at: marker, withDestinationURL: target)
+                case "candidate": try fs.createSymbolicLink(at: url.appending(path: "candidate"), withDestinationURL: context.files.data)
+                case "broken": try writeRedminePrivate(Data([0]), to: marker)
+                default:
+                    switch field {
+                    case "siteID": fields[field] = other.site.id
+                    case "kind": fields[field] = "verify"
+                    case "creationID": fields[field] = UUID().uuidString
+                    case "format": fields[field] = 999
+                    default: fields[field] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(FolderIdentity(other.files.root)))
+                    }
+                    try writeRedminePrivate(JSONSerialization.data(withJSONObject: fields), to: marker)
+                }
+                try stack.recoverRedmineRestore(id: id, executable: program)
+                XCTAssertFalse(entryIsMissing(url), field)
+                let item = try XCTUnwrap(stack.redmineStatus(id: id).temporaryData?.first { $0.path == url.path })
+                if field == "siteID" || field == "creationID" {
+                    XCTAssertEqual(item.reason, "otherSite")
+                    XCTAssertTrue(item.message.contains(field == "siteID" ? other.site.id : id))
+                } else {
+                    XCTAssertNotEqual(item.reason, "otherSite")
+                }
+            }
+            XCTAssertEqual(try fs.destinationOfSymbolicLink(atPath: folder.path), context.files.data.path)
+        }
+    }
+
+    func testTransientStartupRetryAndSweepEntrances() throws {
+        try withQuitSaveFixture { stack, context, _ in
+            let id = context.site.id
+            let store = RedmineGenerationStore(context: context)
+            try store.prepareLocal()
+            let (generation, archive) = try generationSQLFixture(store, application: "1.2.0", body: "-- fixture")
+            let before = try Data(contentsOf: archive)
+            let legacy = stack.home.appending(path: "lrs-verify-\(UUID())")
+            let full = stack.layout.staging.appending(path: "full-redmine-\(UUID())")
+            for path in [legacy, full] {
+                try directory(path, privateAccess: true)
+                try save("fixture", to: path.appending(path: "db.sql"))
+            }
+            let snapshots = try [legacy, full].map(verificationSnapshot)
+            let folders = try [RedmineWork.Kind.save, .verify, .restore].map {
+                try RedmineWork.create(context, kind: $0, generation: generation.id).url
+            }
+            try RedmineWork.$legacyRoot.withValue(stack.home) {
+                let diagnostics = try XCTUnwrap(stack.redmineStatusForDashboard(id: id).temporaryData)
+                for path in [legacy, full] {
+                    let item = try XCTUnwrap(diagnostics.first { $0.path == path.path })
+                    XCTAssertEqual(item.logicalBytes, 7)
+                    XCTAssertFalse(item.message.isEmpty || item.nextAction.isEmpty)
+                }
+                XCTAssertTrue(diagnostics.first { $0.path == legacy.path }?.nextAction.contains("Finder") == true)
+            }
+            try stack.locked {
+                XCTAssertFalse(stack.cleanupRedmineWork(id: id, creationID: context.creationId))
+            }
+            XCTAssertTrue(folders.allSatisfy { !entryIsMissing($0) })
+            XCTAssertTrue(stack.cleanupRedmineWork(id: id, creationID: context.creationId))
+            XCTAssertTrue(folders.allSatisfy(entryIsMissing))
+            let scratch = try RedmineWork.create(context, kind: .restore, generation: generation.id).url
+            XCTAssertEqual(stack.verifyRedmineGeneration(id: id, generation: generation.id, source: .pending).code, .passed)
+            XCTAssertTrue(entryIsMissing(scratch))
+            XCTAssertEqual(try Data(contentsOf: archive), before)
+            let other = try RedmineWork.create(context, kind: .verify, generation: generation.id).url
+            _ = try stack.saveRedmine(id: id)
+            XCTAssertTrue(entryIsMissing(other))
+            let stale = try RedmineWork.create(context, kind: .save, generation: generation.id).url
+            XCTAssertThrowsError(try stack.restoreRedmine(id: id, generation: UUID(), executable: archive))
+            XCTAssertTrue(entryIsMissing(stale))
+            XCTAssertEqual(try [legacy, full].map(verificationSnapshot), snapshots)
+        }
+    }
+
+    func testTransientCandidateRequiresStoppedUnusedDatabase() throws {
+        try withQuitSaveFixture { stack, context, _ in
+            let candidate: RedmineContext
+            let folder: URL
+            do {
+                let work = try RedmineWork.create(context, kind: .restore, generation: UUID())
+                folder = work.url
+                candidate = try RedmineContext(settings: context.settings, site: context.site, home: context.home,
+                                                workspace: folder.appending(path: "candidate"))
+                try stack.createRedmineWorkspace(candidate, ports: .init(puma: 58471, web: 58472, databaseAdmin: 0),
+                                                 locale: "ja", workspaceCreated: work.recordCandidate)
+                try Self.makeStoppedDatabaseEvidence(candidate, journal: candidate.journal())
+            }
+            func recover() throws {
+                try stack.recoverRedmineRestore(id: context.site.id, executable: URL(fileURLWithPath: "/usr/bin/true"))
+            }
+            let file = candidate.files.record("mariadb")
+            try encode(ServiceRecord(process: XCTUnwrap(identity(getpid()))), to: file)
+            try recover()
+            XCTAssertFalse(entryIsMissing(folder))
+            XCTAssertTrue(try stack.redmineStatus(id: context.site.id).temporaryData?.contains {
+                $0.path == folder.path && $0.reason == "candidate"
+            } == true)
+            try removeRedmineRecord(file)
+            try LocalStack.$databaseFileUnused.withValue({ _ in false }) {
+                try recover()
+                XCTAssertFalse(entryIsMissing(folder))
+            }
+            try stack.withLocalLock(at: candidate.supervisorLock) {
+                XCTAssertFalse(stack.cleanupRedmineWork(id: context.site.id, creationID: context.creationId))
+                XCTAssertFalse(entryIsMissing(folder))
+            }
+            try recover()
+            XCTAssertTrue(entryIsMissing(folder))
+        }
+    }
+
+    func testTransientQuarantineChecksPinnedIdentityAndRestoreReportsFailure() throws {
+        try withFixture(localName: "l") { stack, settings in
+            let (context, _) = try restoreSwitchWorkspace(stack, settings: settings)
+            let store = RedmineGenerationStore(context: context)
+            try store.prepareLocal()
+            let release = try newerRestoreRelease()
+            let (generation, file) = try generationSQLFixture(store, application: "1.1.0", body: "", release: release)
+            try save("#!/bin/sh\nif [ \"$2\" = --help ]; then echo '  --sandbox'; fi\nexit 0\n", to: settings.client)
+            XCTAssertEqual(chmod(settings.client.path, 0o700), 0)
+            let moved = stack.home.appending(path: "moved")
+            let result = try RedmineWork.$checkpoint.withValue({ point, url in
+                guard point == "quarantined" else { return }
+                do {
+                    try fs.moveItem(at: url, to: moved)
+                    try directory(url, privateAccess: true)
+                    try save("foreign", to: url.appending(path: "keep"))
+                } catch { XCTFail("Could not substitute fixture") }
+            }) {
+                try RedmineReleaseSource.$current.withValue(restoreReleaseSource(release, requests: .init())) {
+                    try RestoreTrace.$installFixture.withValue({ try Self.installTransientFixture($0) }) {
+                        try stack.restoreRedmine(id: context.site.id, generation: generation.id, executable: file)
+                    }
+                }
+            }
+            XCTAssertEqual(result.generation.id, generation.id)
+            let name = try XCTUnwrap(fs.contentsOfDirectory(atPath: stack.layout.staging.path).first { $0.hasSuffix(".removing") })
+            let substituted = stack.layout.staging.appending(path: name)
+            XCTAssertTrue(result.warnings.contains { $0.contains(substituted.path) })
+            try stack.recoverRedmineRestore(id: context.site.id, executable: file)
+            XCTAssertEqual(try String(contentsOf: substituted.appending(path: "keep"), encoding: .utf8), "foreign")
+            XCTAssertFalse(entryIsMissing(moved.appending(path: "checked.sql")))
+        }
+    }
+
     func testVerifyGenerationCleanupFailureIsNotPassed() throws {
         try withFixture(markProduct: true) { stack, _ in
             let (context, _) = try workspace(stack, installed: true)
@@ -5261,7 +5694,7 @@ extension RedmineTests {
             }
             XCTAssertTrue(report.checked.contains(.sql))
             XCTAssertEqual(report.code, .internalError)
-            XCTAssertTrue(report.warnings.contains { $0.contains("lrs-verify-") })
+            XCTAssertTrue(report.warnings.contains { $0.contains(".redmine-verify-") })
         }
     }
 
@@ -5286,7 +5719,7 @@ extension RedmineTests {
                 XCTAssertTrue(cancellation.requested)
                 XCTAssertTrue(report.checked.contains(.sql))
                 XCTAssertEqual(report.code, failRemoval ? .internalError : .cancelled)
-                XCTAssertEqual(report.warnings.contains { $0.contains("lrs-verify-") }, failRemoval)
+                XCTAssertEqual(report.warnings.contains { $0.contains(".redmine-verify-") }, failRemoval)
             }
         }
     }
@@ -6093,6 +6526,8 @@ extension RedmineTests {
             let log = try String(contentsOf: context.files.logs.appending(path: "operations.log"), encoding: .utf8)
             XCTAssertTrue(log.contains("staleCleanup"))
             XCTAssertTrue(log.contains("staleCleanupFailed"))
+            XCTAssertTrue(log.contains("workKind"))
+            XCTAssertTrue(log.contains("workIssue"))
             XCTAssertFalse(log.contains(".work-"))
         }
     }

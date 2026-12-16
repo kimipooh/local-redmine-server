@@ -453,12 +453,13 @@ extension LocalStack {
         return lw_database_file_unused(file.path) != 0
     }
 
-    func requireUnusedDatabaseFiles(_ files: Layout, dataDirectory: URL? = nil, socket: URL) throws {
+    func requireUnusedDatabaseFiles(_ files: Layout, dataDirectory: URL? = nil, socket: URL, retiring: Bool = false) throws {
         let data = dataDirectory ?? files.data
         try Endpoint.unix(socket.path).checkUnused(removeStaleSocket: false)
         try requireNoDatabaseLauncher(files, data: data, socket: socket)
         for name in ["aria_log_control", "ibdata1", "mysql/global_priv.frm", "mysql/global_priv.MAI", "mysql/global_priv.MAD"] {
             let file = data.appending(path: name)
+            if retiring && entryIsMissing(file) { continue }
             var info = stat()
             guard lstat(file.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(), info.st_size > 0,
                   databaseFileIsUnused(file) else { throw LocalWebError(StoredMessage("dbAdmin.identity")) }

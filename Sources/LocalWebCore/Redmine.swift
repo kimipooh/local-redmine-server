@@ -353,6 +353,13 @@ func requireRedminePrivate(_ path: URL, mode: mode_t, type: mode_t) throws {
     }
 }
 
+// Never let a directory substituted for a state or runtime file trigger recursive removal.
+func removeRedmineRecord(_ file: URL) throws {
+    if unlink(file.path) != 0, errno != ENOENT {
+        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
+}
+
 // Place newly generated private files with their final permissions before the atomic rename.
 func writeRedminePrivate(_ data: Data, to url: URL, privateParent: Bool = true) throws {
     let parent = url.deletingLastPathComponent()
@@ -441,7 +448,7 @@ extension LocalStack {
             try requireNoSharedRedmineGenerations(context)
             try writeRedminePrivate(Data(), to: context.pendingCreation)
             do { try SiteRegistry.apply(.add(SiteRegistry.registration(for: site)), id: id, in: settings) }
-            catch { try rethrowAfterCleanup(error) { try removeIfPresent(context.pendingCreation) } }
+            catch { try rethrowAfterCleanup(error) { try removeRedmineRecord(context.pendingCreation) } }
         }
     }
 

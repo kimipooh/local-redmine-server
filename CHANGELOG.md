@@ -4,6 +4,7 @@ English · [日本語](CHANGELOG.ja.md)
 
 ## 1.2.0 - Unreleased
 
+- After an interruption, the app and `redmine recover` remove verified, unused temporary data from restores, integrity checks and backups. Site details and `redmine status` show remaining folders and their sizes by site, including folders from earlier versions. Site details hide folders still in use.
 - Start and automatic startup check that the previous services have exited before clearing stale records, including records from earlier versions. Interrupted imports can recover their own temporary database on retry or discard.
 - Quit and periodic backups skip sites confirmed stopped, even after an interrupted restore. The restore record stays in place. Quit still reports a failure if it cannot confirm that a managed database has stopped.
 - LaunchAgent and LaunchDaemon retry recovery for about a minute before recording the error and waiting. After you resolve the cause, **Stop** and **Recover interrupted restore** now work even when records refer to the waiting LaunchAgent itself.

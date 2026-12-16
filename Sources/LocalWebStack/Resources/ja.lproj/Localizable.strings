@@ -727,6 +727,7 @@
 "restore.wait" = "データ量によっては時間がかかります。完了するまでお待ちください。";
 "restore.elapsed" = "経過時間 %1$@";
 "restore.total" = "所要時間 %1$@";
+"redmine.temporary-data" = "一時データ";
 "restore.showInFinder" = "Finder で表示";
 "restore.recovered" = "回復が完了しました。";
 "restore.recoveryFailed" = "回復に失敗しました。%1$@";

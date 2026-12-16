@@ -318,7 +318,12 @@ enum RedmineArchive {
         let output = try newFile(file)
         defer { try? output.close() }
         try readGzip(archive, limit: limit, cancelled: cancelled) { reader in
-            while let data = try reader.next(1_048_576) { try output.write(contentsOf: data) }
+            while let data = try reader.next(1_048_576) {
+                try output.write(contentsOf: data)
+                #if DEBUG
+                RedmineWork.checkpoint?("sql", file)
+                #endif
+            }
         }
         try checkDumpTrailer(file)
     }
@@ -347,6 +352,9 @@ enum RedmineArchive {
             try checkSize(size, limit: limit)
             if cancelled() { throw RedmineBackupCause.cancelled.error }
             try output.write(contentsOf: data)
+            #if DEBUG
+            RedmineWork.checkpoint?("copy", destination)
+            #endif
             trace?.amount(size, of: expected)
         }
         guard size == expected else { throw invalid }

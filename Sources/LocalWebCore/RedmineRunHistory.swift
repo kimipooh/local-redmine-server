@@ -395,7 +395,9 @@ enum RedmineOperationLog {
         let site: String
         let creationID: UUID
         let generationID: UUID?
-        let trigger: RedmineRun.Trigger
+        let trigger: RedmineRun.Trigger?
+        var workKind: RedmineWork.Kind?
+        var workIssue: RedmineWork.Issue?
         let stage: RedmineRun.Stage
         let event: Event
         let elapsed: TimeInterval
@@ -420,10 +422,26 @@ enum RedmineOperationLog {
                           cause: run.cause, causeCode: run.causeCode, cleanupCause: run.cleanupCause,
                           measurement: run.measurement, cleanupMeasurement: run.cleanupMeasurement,
                           recovery: run.recovery, recoveryCause: run.recoveryCause)
+        write(entry, in: context)
+    }
+
+    // Recovery can run without a save. Keep the original operation ID and
+    // allow-listed reason instead of logging a path or inventing a trigger.
+    static func cleanup(_ context: RedmineContext, id: UUID, kind: RedmineWork.Kind, issue: RedmineWork.Issue?) {
+        guard !entryIsMissing(context.files.logs) else { return }
+        let entry = Entry(at: Date(), quitRequestedAt: nil, id: id, site: context.site.id, creationID: context.creationId,
+                          generationID: nil, trigger: nil, workKind: kind, workIssue: issue, stage: .finalization,
+                          event: issue == nil ? .staleCleanup : .staleCleanupFailed, elapsed: 0, result: nil, cause: nil,
+                          causeCode: nil, cleanupCause: nil, measurement: nil, cleanupMeasurement: nil,
+                          recovery: nil, recoveryCause: nil)
+        write(entry, in: context)
+    }
+
+    private static func write(_ entry: Entry, in context: RedmineContext) {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .millisecondsSince1970
         guard var data = try? encoder.encode(entry) else { return }
-        let logger = run.trigger == .quit ? Logger(subsystem: "org.localredmineserver.app", category: "quit")
+        let logger = entry.trigger == .quit ? Logger(subsystem: "org.localredmineserver.app", category: "quit")
             : Logger(subsystem: "org.localredmineserver.core", category: "redmine-backup")
         logger.notice("\(String(decoding: data, as: UTF8.self), privacy: .public)")
         data.append(10)

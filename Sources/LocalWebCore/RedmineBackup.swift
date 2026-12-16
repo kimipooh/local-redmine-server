@@ -4,54 +4,468 @@ import OSLog
 
 struct RedmineAutomaticSaveSkipped: Error {}
 
-// Only saves use this namespace. The site lease and root lock cover the
-// sweep, creation and normal cleanup, including stops during verification.
-private struct RedmineSaveWork: Codable {
-    static let prefix = ".work-save-"
-    static let marker = ".save.json"
-    let id: UUID
-    let creationID: UUID
-    let folder: FolderIdentity
+public struct RedmineTemporaryData: Codable, Sendable {
+    public let path: String
+    public let logicalBytes: UInt64?
+    public let reason: String
+    public let message: String
+    public let nextAction: String
 
-    static func create(_ context: RedmineContext, id: UUID) throws -> (URL, FolderIdentity) {
-        let work = context.files.root.appending(path: prefix + id.uuidString)
-        guard mkdir(work.path, 0o700) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-        let record = Self(id: id, creationID: context.creationId, folder: try FolderIdentity(work))
-        try writeRedminePrivate(JSONEncoder().encode(record), to: work.appending(path: marker))
-        return (work, record.folder)
+    // Retained only in the dashboard's previous status, never in status JSON.
+    fileprivate var measurement: (folder: FolderIdentity, expires: ContinuousClock.Instant)?
+    private enum CodingKeys: String, CodingKey { case path, logicalBytes, reason, message, nextAction }
+}
+
+// Root-locked operations own a directory lease as well. An integrity check
+// releases the root while reading the archive, but keeps this lease throughout.
+final class RedmineWork {
+    enum Kind: String, Codable {
+        case restore, verify, save
+        var prefix: String { self == .save ? ".work-save-" : ".redmine-\(rawValue)-" }
     }
 
-    static func remove(_ work: URL, context: RedmineContext, id: UUID, expected: FolderIdentity? = nil) throws {
-        var info = stat()
-        guard lstat(work.path, &info) == 0, info.st_uid == geteuid(),
-              info.st_mode == (S_IFDIR | 0o700) else { throw CreationMismatch() }
-        let folder = try FolderIdentity(work)
-        if let expected, folder != expected { throw CreationMismatch() }
-        let fd = open(work.appending(path: marker).path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard fd >= 0 else { throw CreationMismatch() }
-        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        defer { try? file.close() }
-        guard fstat(fd, &info) == 0, info.st_uid == geteuid(), info.st_mode == (S_IFREG | 0o600),
-              info.st_nlink == 1, (1...4096).contains(info.st_size),
-              let data = try file.read(upToCount: 4096), data.count == info.st_size else { throw CreationMismatch() }
-        let record = try JSONDecoder().decode(Self.self, from: data)
-        guard record.id == id, record.creationID == context.creationId, record.folder.volumeUUID != nil,
-              record.folder == folder, try FolderIdentity(work) == folder else { throw CreationMismatch() }
-        try fs.removeItem(at: work)
+    private struct Owner: Codable, Equatable {
+        let format: Int
+        let kind: Kind
+        let id: UUID
+        let siteID: String
+        let creationID: UUID
+        let home, parent, folder: FolderIdentity
+        let generationID: UUID
+        let createdAt: Date
+        var candidate: FolderIdentity?
+        var retiring: Bool?
+        var retiringData: FolderIdentity?
     }
 
-    static func sweep(_ context: RedmineContext, run: RedmineRunRecorder) {
-        do {
-            let root = context.files.root
-            for name in try fs.contentsOfDirectory(atPath: root.path) where name.hasPrefix(prefix) {
-                guard let id = UUID(uuidString: String(name.dropFirst(prefix.count))),
-                      name == prefix + id.uuidString, id != run.id else { continue }
-                do {
-                    try remove(root.appending(path: name), context: context, id: id)
-                    run.event(.staleCleanup)
-                } catch { run.event(.staleCleanupFailed) }
+    private struct OtherSite: Error {
+        let siteID: String
+        let creationID: UUID
+        var busy = false
+    }
+
+    enum Issue: String, Error, Codable {
+        case busy, unmarked, invalid, mismatch, otherSite, permissions, candidate, recovery, full, ready, failed
+
+        var message: String { coreText("temporary." + rawValue) }
+        var action: String {
+            switch self {
+            case .unmarked: coreText("temporary.review")
+            case .full: coreText("temporary.fullAction")
+            case .recovery, .ready: coreText("temporary.recover")
+            default: coreText("temporary.retry")
             }
-        } catch { run.event(.staleCleanupFailed) }
+        }
+    }
+
+    #if DEBUG
+    @TaskLocal static var checkpoint: (@Sendable (String, URL) -> Void)?
+    @TaskLocal static var legacyRoot: URL?
+    #endif
+
+    private static let suffix = ".removing"
+    private static let directoryFlags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW
+    private let parentFD, fd: Int32
+    private let context: RedmineContext
+    private let kind: Kind
+    private let id: UUID
+    private let original: URL
+    private(set) var url: URL
+    private var marker = ".owner.json"
+    private var expected: Owner?
+    private let createdHere: Bool
+    private var name: String { url.lastPathComponent }
+    private var parent: URL { original.deletingLastPathComponent() }
+
+    private static func openDirectory(_ url: URL) throws -> Int32 {
+        let path = url.path
+        let physical = path.hasPrefix("/tmp/") || path.hasPrefix("/var/") ? "/private" + path : path
+        let fd = open(physical, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
+        guard fd >= 0 else { throw Issue.permissions }
+        return fd
+    }
+
+    private static func identity(_ directory: URL, _ fd: Int32) throws -> FolderIdentity {
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_uid == geteuid(), info.st_mode == S_IFDIR | 0o700 else {
+            throw Issue.permissions
+        }
+        let identity = try FolderIdentity(directory)
+        guard identity.device == info.st_dev, identity.inode == info.st_ino,
+              identity.birthSeconds == info.st_birthtimespec.tv_sec,
+              identity.birthNanoseconds == info.st_birthtimespec.tv_nsec else { throw Issue.mismatch }
+        return identity
+    }
+
+    private init(_ context: RedmineContext, kind: Kind, id: UUID, quarantined: Bool, create: Bool) throws {
+        self.context = context
+        self.kind = kind
+        self.id = id
+        createdHere = create
+        let parent = kind == .save ? context.files.root : Layout(root: context.home).staging
+        original = parent.appending(path: kind.prefix + id.uuidString)
+        let name = original.lastPathComponent + (quarantined ? Self.suffix : "")
+        url = parent.appending(path: name)
+        let p = try Self.openDirectory(parent)
+        var child: Int32 = -1
+        do {
+            _ = try Self.identity(parent, p)
+            if create, mkdirat(p, name, 0o700) != 0 { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            child = openat(p, name, Self.directoryFlags)
+            guard child >= 0 else { throw Issue.permissions }
+            _ = try Self.identity(url, child)
+        } catch {
+            if child >= 0 { close(child) }
+            close(p)
+            throw error
+        }
+        parentFD = p
+        fd = child
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            // A locked folder may belong to another registered site. Read only
+            // its marker for attribution, never inspect its candidate or tree.
+            if !create {
+                do { _ = try owner() }
+                catch var other as OtherSite { other.busy = true; throw other }
+                catch { /* An incomplete marker is normal while the lease is held. */ }
+            }
+            throw Issue.busy
+        }
+    }
+
+    deinit { close(fd); close(parentFD) }
+
+    static func create(_ context: RedmineContext, kind: Kind, generation: UUID, id: UUID = UUID()) throws -> RedmineWork {
+        let work = try RedmineWork(context, kind: kind, id: id, quarantined: false, create: true)
+        #if DEBUG
+        checkpoint?("beforeOwner", work.url)
+        #endif
+        let owner = try Owner(format: 1, kind: kind, id: id, siteID: context.site.id, creationID: context.creationId,
+                              home: FolderIdentity(context.home), parent: identity(work.parent, work.parentFD),
+                              folder: identity(work.url, work.fd), generationID: generation, createdAt: Date())
+        try work.write(owner)
+        #if DEBUG
+        checkpoint?("owned", work.url)
+        #endif
+        return work
+    }
+
+    private func write(_ record: Owner) throws {
+        guard try Self.identity(url, fd) == record.folder else { throw Issue.mismatch }
+        try writeRedminePrivate(JSONEncoder().encode(record), to: url.appending(path: marker))
+        expected = record
+        _ = try owner()
+    }
+
+    func recordCandidate(_ identity: FolderIdentity) throws {
+        var record = try owner()
+        record.candidate = identity
+        try write(record)
+    }
+
+    private func owner() throws -> Owner {
+        let home = try FolderIdentity(context.home)
+        let parentID = try Self.identity(parent, parentFD)
+        let folder = try Self.identity(url, fd)
+        var info = stat()
+        if kind == .save, fstatat(fd, marker, &info, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT {
+            marker = ".save.json"
+        }
+        let file = openat(fd, marker, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard file >= 0 else { throw errno == ENOENT ? Issue.unmarked : Issue.permissions }
+        let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
+        defer { try? handle.close() }
+        guard fstat(file, &info) == 0, info.st_uid == geteuid(), info.st_mode == S_IFREG | 0o600,
+              info.st_nlink == 1 else { throw Issue.permissions }
+        guard (1...4096).contains(info.st_size), let data = try handle.read(upToCount: 4096),
+              data.count == info.st_size else { throw Issue.invalid }
+        let record: Owner
+        if marker == ".save.json" {
+            // Only the exact previous save schema, inside its verified installation.
+            struct Legacy: Decodable { let id, creationID: UUID; let folder: FolderIdentity }
+            guard let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  Set(fields.keys) == ["id", "creationID", "folder"],
+                  let old = try? JSONDecoder().decode(Legacy.self, from: data) else { throw Issue.invalid }
+            try RedmineContext.readLocalJournal(context.files).verifyLocalWorkspace(context)
+            record = Owner(format: 1, kind: .save, id: old.id, siteID: context.site.id, creationID: old.creationID,
+                           home: home, parent: parentID, folder: old.folder, generationID: id, createdAt: .distantPast)
+        } else {
+            guard let decoded = try? JSONDecoder().decode(Owner.self, from: data), decoded.format == 1 else { throw Issue.invalid }
+            record = decoded
+        }
+        guard record.retiring == nil || (record.retiring == true && record.candidate != nil && url != original),
+              record.candidate == nil || kind == .restore,
+              record.id == id, record.kind == kind, record.home.volumeUUID != nil, record.home == home,
+              record.parent.volumeUUID != nil, record.parent == parentID,
+              record.folder.volumeUUID != nil, record.folder == folder,
+              expected == nil || record == expected else { throw Issue.mismatch }
+        guard record.siteID == context.site.id, record.creationID == context.creationId else {
+            guard matches(record.siteID, #"^[a-z][a-z0-9_-]{0,31}\z"#) else { throw Issue.invalid }
+            throw OtherSite(siteID: record.siteID, creationID: record.creationID)
+        }
+        return record
+    }
+
+    // Always walk through directory descriptors. Preflight the entire tree
+    // before moving it, then repeat the checks while removing each entry.
+    private static func walk(_ fd: Int32, deleting: Bool = false, keeping: String? = nil) throws -> UInt64 {
+        let copy = openat(fd, ".", directoryFlags)
+        guard copy >= 0 else { throw Issue.permissions }
+        guard let stream = fdopendir(copy) else { close(copy); throw Issue.failed }
+        defer { closedir(stream) }
+        var base = stat()
+        guard fstat(fd, &base) == 0, base.st_uid == geteuid() else { throw Issue.permissions }
+        var total: UInt64 = 0
+        while true {
+            errno = 0
+            guard let entry = readdir(stream) else {
+                guard errno == 0 else { throw Issue.failed }
+                return total
+            }
+            let length = Int(entry.pointee.d_namlen)
+            guard let name = withUnsafeBytes(of: entry.pointee.d_name, { String(bytes: $0.prefix(length), encoding: .utf8) })
+            else { throw Issue.invalid }
+            if name == "." || name == ".." || name == keeping { continue }
+            var info = stat()
+            guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_uid == geteuid(),
+                  info.st_dev == base.st_dev else { throw Issue.permissions }
+            let type = info.st_mode & S_IFMT
+            let directory = type == S_IFDIR
+            if keeping != nil, name == "candidate", !directory { throw Issue.mismatch }
+            if directory {
+                let child = openat(fd, name, directoryFlags)
+                guard child >= 0 else { throw Issue.permissions }
+                defer { close(child) }
+                var pinned = stat()
+                guard fstat(child, &pinned) == 0, pinned.st_dev == info.st_dev, pinned.st_ino == info.st_ino else {
+                    throw Issue.mismatch
+                }
+                total += try walk(child, deleting: deleting)
+            } else if type == S_IFREG {
+                total += UInt64(info.st_size)
+            } else if type != S_IFLNK && type != S_IFSOCK {
+                throw Issue.permissions
+            }
+            if deleting {
+                var current = stat()
+                guard fstatat(fd, name, &current, AT_SYMLINK_NOFOLLOW) == 0, current.st_dev == info.st_dev,
+                      current.st_ino == info.st_ino, current.st_mode == info.st_mode else { throw Issue.mismatch }
+                guard unlinkat(fd, name, directory ? AT_REMOVEDIR : 0) == 0 else { throw Issue.failed }
+            }
+        }
+    }
+
+    // An interrupted first placement may still have a live private database.
+    // Never signal it here. Keep the supervisor lock until the tree is gone.
+    private var supervisor: FileHandle?
+
+    private func checkCandidate(_ record: Owner, deleting: Bool) throws {
+        let root = url.appending(path: "candidate")
+        let retiring = record.retiring == true && url != original
+        if entryIsMissing(root) {
+            // A published candidate must be the site itself, not a directory
+            // moved to another name inside the temporary tree.
+            if let placed = record.candidate, !retiring {
+                guard placed.volumeUUID != nil, (try? FolderIdentity(context.files.root)) == placed else { throw Issue.mismatch }
+            }
+            return
+        }
+        guard kind == .restore, let identity = record.candidate, identity.volumeUUID != nil,
+              (try? FolderIdentity(root)) == identity else { throw Issue.mismatch }
+        let stack = LocalStack(home: context.home)
+        do {
+            try requireRedminePrivate(root, mode: 0o700, type: S_IFDIR)
+            let files = Layout(root: root)
+            var site = context.site
+            if !entryIsMissing(files.state.appending(path: "install.json")) {
+                let journal = try RedmineContext.readLocalJournal(files)
+                site.redmine = journal.registration
+                let candidate = try RedmineContext(settings: context.settings, site: site, home: context.home, workspace: root)
+                try journal.verifyLocalWorkspace(candidate)
+                if let data = journal.dataIdentity, !retiring || !entryIsMissing(files.data) {
+                    guard try FolderIdentity(files.data) == data else { throw Issue.mismatch }
+                }
+            } else if !retiring && !entryIsMissing(files.data) { throw Issue.candidate }
+            let candidate = try RedmineContext(settings: context.settings, site: site, home: context.home, workspace: root)
+            if !entryIsMissing(files.run) {
+                try requireRedminePrivate(files.run, mode: 0o700, type: S_IFDIR)
+                if supervisor == nil, !entryIsMissing(candidate.supervisorLock) {
+                    let lock = open(candidate.supervisorLock.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+                    guard lock >= 0 else { throw Issue.candidate }
+                    supervisor = FileHandle(fileDescriptor: lock, closeOnDealloc: true)
+                    guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { throw Issue.busy }
+                }
+                guard RedmineService.allCases.allSatisfy({ redmineChildIsStopped($0, context: candidate) }),
+                      try stack.supervisorProcesses(candidate).isEmpty else { throw Issue.candidate }
+            }
+            // Short socket paths are derived from the original workspace name.
+            let before = try RedmineContext(settings: context.settings, site: site, home: context.home,
+                                             workspace: original.appending(path: "candidate"))
+            if url != original {
+                try Endpoint.unix(before.databaseSocket.path).checkUnused(removeStaleSocket: false)
+                try stack.requireNoDatabaseLauncher(before.files, data: before.files.data, socket: before.databaseSocket)
+            }
+            if !entryIsMissing(files.data) {
+                try requireRedminePrivate(files.data, mode: 0o700, type: S_IFDIR)
+                if retiring {
+                    guard let data = record.retiringData, data.volumeUUID != nil,
+                          try FolderIdentity(files.data) == data else { throw Issue.mismatch }
+                }
+                try stack.requireUnusedDatabaseFiles(files, socket: candidate.databaseSocket, retiring: retiring)
+            } else {
+                try Endpoint.unix(candidate.databaseSocket.path).checkUnused(removeStaleSocket: false)
+                try stack.requireNoDatabaseLauncher(files, data: files.data, socket: candidate.databaseSocket)
+            }
+            if deleting { try before.removeShortSocketDirectory() }
+        } catch let issue as Issue { throw issue }
+        catch { throw Issue.candidate }
+    }
+
+    private func validate(deleting: Bool) throws -> Owner {
+        let record = try owner()
+        // A read-only inspection can run during recovery. Its own newly
+        // created copy is independent of both the site and the transaction.
+        if !createdHere || kind != .verify {
+            guard entryIsMissing(context.restoreJournal),
+                  (try? LocalStack(home: context.home).requireNoBackupRestore(context.site.id)) != nil else { throw Issue.recovery }
+        }
+        try checkCandidate(record, deleting: deleting)
+        return record
+    }
+
+    func remove() throws {
+        var record = try validate(deleting: false)
+        expected = record
+        _ = try Self.walk(fd)
+        if url == original {
+            let isolated = name + Self.suffix
+            #if DEBUG
+            Self.checkpoint?("beforeRename", url)
+            #endif
+            _ = try owner()
+            guard renameatx_np(parentFD, name, parentFD, isolated, UInt32(RENAME_EXCL)) == 0 else { throw Issue.failed }
+            url = parent.appending(path: isolated)
+            #if DEBUG
+            Self.checkpoint?("quarantined", url)
+            #endif
+        }
+        _ = try validate(deleting: true)
+        if record.candidate != nil && !entryIsMissing(url.appending(path: "candidate")) && record.retiring != true {
+            // On retry, some verified DB files and the journal may already be gone.
+            let data = Layout(root: url.appending(path: "candidate")).data
+            record.retiringData = try entryIsMissing(data) ? nil : FolderIdentity(data)
+            record.retiring = true
+            try write(record)
+        }
+        _ = try Self.walk(fd, deleting: true, keeping: marker)
+        #if DEBUG
+        Self.checkpoint?("removing", url)
+        #endif
+        _ = try owner()
+        guard unlinkat(fd, marker, 0) == 0, try Self.identity(url, fd) == record.folder,
+              unlinkat(parentFD, name, AT_REMOVEDIR) == 0 else { throw Issue.failed }
+    }
+
+    func warning(_ error: Error) -> String {
+        coreText("temporary.warning", url.path, ((error as? Issue) ?? .failed).message)
+    }
+
+    // Status observes only. The other callers hold the root lock. Never
+    // recover arbitrary paths from a receipt or guess ownership by age.
+    @discardableResult
+    static func scan(_ context: RedmineContext, cleanup: Bool, run: RedmineRunRecorder? = nil,
+                     previous: [RedmineTemporaryData]? = nil) -> [RedmineTemporaryData] {
+        var items: [RedmineTemporaryData] = []
+        lazy var sites = try? SiteRegistry(context.settings).sites
+        func report(_ url: URL, _ reason: Issue, checkedFD: Int32? = nil, siteID: String? = nil) {
+            var issue = reason
+            var bytes: UInt64?
+            var measurement: (folder: FolderIdentity, expires: ContinuousClock.Instant)?
+            if !cleanup, issue != .busy, let directory = checkedFD ?? (try? openDirectory(url)) {
+                defer { if checkedFD == nil { close(directory) } }
+                let folder = try? identity(url, directory)
+                if let old = previous?.first(where: { $0.path == url.path && $0.reason == issue.rawValue }),
+                   let cached = old.measurement, cached.folder == folder, cached.expires > .now {
+                    bytes = old.logicalBytes
+                    measurement = cached
+                } else {
+                    do {
+                        bytes = try walk(directory)
+                        // Cover two 10-second dashboard refreshes without extending the deadline on a hit.
+                        if let folder { measurement = (folder, .now + .seconds(25)) }
+                    } catch {
+                        if issue == .ready { issue = (error as? Issue) ?? .failed }
+                    }
+                }
+            }
+            items.append(.init(path: url.path, logicalBytes: bytes, reason: issue.rawValue,
+                               message: (siteID.map { $0 + " — " } ?? "") + issue.message, nextAction: issue.action,
+                               measurement: measurement))
+        }
+        let staging = Layout(root: context.home).staging
+        for parent in [staging, context.files.root] where !entryIsMissing(parent) {
+            do {
+                let directory = try openDirectory(parent)
+                defer { close(directory) }
+                _ = try identity(parent, directory)
+                let kinds: [Kind] = parent == staging ? [.restore, .verify] : [.save]
+                for name in try fs.contentsOfDirectory(atPath: parent.path).sorted() {
+                    let url = parent.appending(path: name)
+                    if parent == staging, name.hasPrefix("full-redmine-") {
+                        if !cleanup { report(url, .full) }
+                        continue
+                    }
+                    guard let kind = kinds.first(where: { name.hasPrefix($0.prefix) }) else { continue }
+                    let isolated = name.hasSuffix(suffix)
+                    let token = name.dropFirst(kind.prefix.count).dropLast(isolated ? suffix.count : 0)
+                    guard let id = UUID(uuidString: String(token)), token == id.uuidString else {
+                        report(url, .invalid)
+                        continue
+                    }
+                    var work: RedmineWork?
+                    do {
+                        if kind == .save && run == nil,
+                           try databaseOperationIsActive(context.files.run.appending(path: ".save.lock")) { throw Issue.busy }
+                        let current = try RedmineWork(context, kind: kind, id: id, quarantined: isolated, create: false)
+                        work = current
+                        if cleanup {
+                            try current.remove()
+                            RedmineOperationLog.cleanup(context, id: id, kind: kind, issue: nil)
+                        } else {
+                            _ = try current.validate(deleting: false)
+                            report(url, .ready, checkedFD: current.fd)
+                        }
+                    } catch let other as OtherSite {
+                        if sites?.contains(where: { $0.kind == .redmine && $0.id == other.siteID && $0.creationId == other.creationID }) == true {
+                            continue
+                        }
+                        report(url, other.busy ? .busy : .otherSite, siteID: other.siteID)
+                    } catch {
+                        let issue = (error as? Issue) ?? .failed
+                        report(work?.url ?? url, issue)
+                        if cleanup, issue != .busy, issue != .mismatch || kind == .save {
+                            RedmineOperationLog.cleanup(context, id: id, kind: kind, issue: issue)
+                        }
+                    }
+                }
+            } catch {
+                report(parent, .permissions)
+                run?.event(.staleCleanupFailed)
+            }
+        }
+        if !cleanup {
+            var tmp = URL(fileURLWithPath: "/private/tmp")
+            #if DEBUG
+            tmp = legacyRoot ?? tmp
+            #endif
+            for name in (try? fs.contentsOfDirectory(atPath: tmp.path)) ?? [] where name.hasPrefix("lrs-verify-") {
+                let path = tmp.appending(path: name)
+                var info = stat()
+                guard lstat(path.path, &info) == 0, info.st_uid == geteuid(), info.st_mode & S_IFMT == S_IFDIR else { continue }
+                report(path, .unmarked)
+            }
+        }
+        return items
     }
 }
 
@@ -286,7 +700,7 @@ extension LocalStack {
                       try hasRedmineMarker(context.app, journal: journal),
                       try hasRedmineMarker(context.files.data, journal: journal) else { throw CreationMismatch() }
                 if registered { try journal.verify(context) }
-                RedmineSaveWork.sweep(context, run: run)
+                RedmineWork.scan(context, cleanup: true, run: run)
                 let scope = try requireRedmineMaintenanceAccess(id, forQuitSave: quitting)
                 run.event(scope == .full ? .full : scope == .db ? .db : .stopped)
                 if automatic, scope != .full {
@@ -310,13 +724,15 @@ extension LocalStack {
                 if periodic?.intervalRun == nil { run.checkpoint() }
                 trace?.saving(.saveCheck, running: scope == .full)
                 let history = try store.saveHistory(journal)
-                let (work, workIdentity) = try RedmineSaveWork.create(context, id: run.id)
+                let generationID = UUID()
+                let scratch = try RedmineWork.create(context, kind: .save, generation: generationID, id: run.id)
+                let work = scratch.url
                 var published = false
                 defer {
                     if !published { trace?.preserveFailureLocation() }
                     trace?.saving(.cleanUp)
                     do {
-                        try RedmineSaveWork.remove(work, context: context, id: run.id, expected: workIdentity)
+                        try scratch.remove()
                         run.event(.cleanup)
                     } catch {
                         run.cleanupFailed(error)
@@ -346,7 +762,7 @@ extension LocalStack {
                     let staged = work.appending(path: "staged")
                     for folder in [contents, staged] { try directory(folder, privateAccess: true) }
                     let config = RedmineConfiguration(context: context, journal: journal)
-                    let generation = RedmineGeneration(context, parent: history.parent, backupKind: kind)
+                    let generation = RedmineGeneration(context, parent: history.parent, backupKind: kind, id: generationID)
                     let stoppedInputs = scope == nil ? try? stoppedRedmineInputs(context) : nil
                     captureStarted = clock.now()
                     let (manifest, attachmentFiles) = try captureRedmineSave(config, generation: generation, contents: contents,
@@ -625,7 +1041,7 @@ extension LocalStack {
                 try withLocalLock(at: context.backupLock, wait: false) {
                     for marker in [context.backupReady, context.backupResumeFailure] where !entryIsMissing(marker) {
                         try requireRedminePrivate(marker, mode: 0o600, type: S_IFREG)
-                        try removeIfPresent(marker)
+                        try removeRedmineRecord(marker)
                     }
                     func scopeGeneration() -> UUID? {
                         guard let ack = try? context.scopeRecord(RedmineScopeAcknowledgement.self, at: context.scopeAck),
@@ -645,7 +1061,7 @@ extension LocalStack {
                     }
                     defer {
                         if (try? String(contentsOf: context.backupRequest, encoding: .utf8)) == request {
-                            do { try removeIfPresent(context.backupRequest) }
+                            do { try removeRedmineRecord(context.backupRequest) }
                             catch { run?.cleanupFailed(error) }
                         }
                     }

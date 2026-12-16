@@ -405,6 +405,7 @@ extension LocalStack {
             if !entryIsMissing(context.restoreJournal) {
                 context = try recoverRedmineRestoreLocked(context, executable: executable, trace: trace)
             }
+            RedmineWork.scan(context, cleanup: true)
             if !entryIsMissing(context.journalFile), try RedmineContext.readLocalJournal(context.files).stage == .complete {
                 try recoverStoppedRedmineForMaintenance(context)
             }
@@ -438,9 +439,15 @@ extension LocalStack {
                 source = (try store.read(folder, generation), folder)
             }
             let record = source.record
-            let work = layout.staging.appending(path: ".redmine-restore-\(UUID())")
-            try fs.createDirectory(at: work, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-            defer { try? removeIfPresent(work) }
+            let scratch = try RedmineWork.create(context, kind: .restore, generation: generation)
+            let work = scratch.url
+            var attemptedCleanup = false
+            func cleanup() -> [String] {
+                attemptedCleanup = true
+                do { try scratch.remove(); return [] }
+                catch { return [scratch.warning(error)] }
+            }
+            defer { if !attemptedCleanup { cleanup().forEach(progress) } }
             let copy = store.archive(work, generation)
             try RedmineArchive.copy(store.archive(source.folder, generation), to: copy, trace: trace) { termination.requested }
             if source.folder == store.shared || source.folder == store.legacy {
@@ -463,11 +470,11 @@ extension LocalStack {
                release != .legacy || context.site.redmine?.distribution != release {
                 trace.begin(.prepareRedmine, plan: RestoreStep.placement)
                 let warnings = try restoreGenerationOnNewMac(contents, into: context, release: release, sql: sql,
-                    cipher: cipher, sandbox: sandbox, work: work, archive: archive, gemCache: gemCache,
+                    cipher: cipher, sandbox: sandbox, scratch: scratch, archive: archive, gemCache: gemCache,
                     termination: termination, trace: trace, progress: progress)
                 trace.begin(.cleanUp)
                 return RedmineRestoreResult(generation: record.generation, backup: source.folder,
-                    counts: contents.manifest.counts, warnings: warnings, previousDataAvailable: false)
+                    counts: contents.manifest.counts, warnings: warnings + cleanup(), previousDataAvailable: false)
             }
             let needsInstallation = try registered && (entryIsMissing(context.files.root) || context.journal().stage != .complete)
             if needsInstallation {
@@ -582,7 +589,7 @@ extension LocalStack {
             try switchRedmineGeneration(tx, context: context, candidate: candidate, restored: restored,
                                         executable: executable, termination: termination, trace: trace)
             return RedmineRestoreResult(generation: record.generation, backup: folder,
-                                        counts: contents.manifest.counts, warnings: warnings)
+                                        counts: contents.manifest.counts, warnings: warnings + cleanup())
         }
     }
 
@@ -656,34 +663,30 @@ extension LocalStack {
 
     private func restoreGenerationOnNewMac(_ contents: RedmineBackupContents, into context: RedmineContext,
                                            release: RedmineDistribution, sql: ValidatedRedmineGenerationSQL,
-                                           cipher: RedmineGenerationCipher, sandbox: [String], work: URL, archive: URL?,
+                                           cipher: RedmineGenerationCipher, sandbox: [String], scratch: RedmineWork, archive: URL?,
                                            gemCache: URL?, termination: RedmineTermination, trace: RestoreTrace, progress: (String) -> Void) throws -> [String] {
         guard let previous = context.site.redmine, entryIsMissing(context.agentFile), try !agentLoaded(context),
               try !RedmineLaunchd.live.daemonPresent(context) else { throw CreationMismatch() }
+        let work = scratch.url
         let registration = RedmineRegistration(release)
         var site = context.site
         site.redmine = registration
         let candidate = try RedmineContext(settings: context.settings, site: site, home: context.home,
                                            workspace: work.appending(path: "candidate"))
-        return try Result {
-            try installRedmineLocked(candidate, locale: contents.manifest.locale, ports: nil, archive: archive, gemCache: gemCache,
-                                     termination: termination, preparingImport: true, trace: trace, progress: progress)
-            let (loaded, warnings) = try loadGeneration(contents, sql: sql, into: candidate, cipher: cipher, sandbox: sandbox,
-                                                       work: work, termination: termination, importing: false, trace: trace)
-            var ready = loaded
-            ready.restoredAt = Date()
-            ready.restoredGeneration = contents.manifest.generation.id
-            try writeRedmineJournal(ready, context: candidate)
-            try candidate.removeShortSocketDirectory()
-            guard !termination.requested, entryIsMissing(context.files.root) else { throw CreationMismatch() }
-            try publishFirstRedmineRestore(candidate, into: context, journal: ready, previous: previous, trace: trace)
-            trace.outcome = .unknown
-            return warnings
-        }.finishing {
-            if !entryIsMissing(candidate.files.root) {
-                try discardFullRedmineCandidate(candidate.files.root, settings: candidate.settings)
-            }
-        }
+        try installRedmineLocked(candidate, locale: contents.manifest.locale, ports: nil, archive: archive, gemCache: gemCache,
+                                 termination: termination, preparingImport: true, workspaceCreated: scratch.recordCandidate,
+                                 trace: trace, progress: progress)
+        let (loaded, warnings) = try loadGeneration(contents, sql: sql, into: candidate, cipher: cipher, sandbox: sandbox,
+                                                   work: work, termination: termination, importing: false, trace: trace)
+        var ready = loaded
+        ready.restoredAt = Date()
+        ready.restoredGeneration = contents.manifest.generation.id
+        try writeRedmineJournal(ready, context: candidate)
+        try candidate.removeShortSocketDirectory()
+        guard !termination.requested, entryIsMissing(context.files.root) else { throw CreationMismatch() }
+        try publishFirstRedmineRestore(candidate, into: context, journal: ready, previous: previous, trace: trace)
+        trace.outcome = .unknown
+        return warnings
     }
 
     func publishFirstRedmineRestore(_ candidate: RedmineContext, into context: RedmineContext,
@@ -708,7 +711,7 @@ extension LocalStack {
         let placed = try redmineRestoreShutdownContext(context, original: tx.original, incoming: tx.previousRegistration)
         guard try requireInstalledRedmine(placed) == tx.original else { throw CreationMismatch() }
         let active = try setRedmineRegistration(registration, for: context)
-        try removeIfPresent(active.restoreJournal)
+        try removeRedmineRecord(active.restoreJournal)
         return active
     }
 
@@ -726,11 +729,24 @@ extension LocalStack {
         return journal
     }
 
-    public func recoverRedmineRestore(id: String, executable: URL) throws {
+    public func recoverRedmineRestore(id: String, executable: URL, warning: (String) -> Void = { _ in }) throws {
         try locked {
             let (context, _) = try redmineLocalOrRegisteredContext(id)
-            try recoverRedmineRestoreLocked(context, executable: executable)
+            let active = try recoverRedmineRestoreLocked(context, executable: executable)
+            for item in RedmineWork.scan(active, cleanup: true) {
+                warning(coreText("temporary.warning", item.path, item.message) + " " + item.nextAction)
+            }
         }
+    }
+
+    // Background cleanup and integrity checks never switch a site or restart services.
+    package func cleanupRedmineWork(id: String, creationID: UUID) -> Bool {
+        (try? locked(wait: false) {
+            let (context, _) = try redmineLocalOrRegisteredContext(id)
+            guard context.creationId == creationID, context.site.redmineTrial == nil else { return true }
+            try requireNoRedmineRestore(context)
+            return !RedmineWork.scan(context, cleanup: true).contains { $0.reason == "busy" }
+        }) ?? false
     }
 
     @discardableResult
@@ -778,7 +794,7 @@ extension LocalStack {
                 trace?.begin(.cleanUp)
                 trace?.update(nil)
             }
-            try removeIfPresent(context.restoreJournal)
+            try removeRedmineRecord(context.restoreJournal)
             trace?.outcome = .unknown
             return context
         }
@@ -820,7 +836,7 @@ extension LocalStack {
             trace?.update(.restartOriginal)
             try startRedmineLocked(active, executable: executable)
         }
-        try removeIfPresent(context.restoreJournal)
+        try removeRedmineRecord(context.restoreJournal)
         trace?.outcome = resuming ? .unknown : (reversing ? .rolledBack : (previous ?? .unknown))
         return active
     }
@@ -1024,4 +1040,7 @@ func writeRedmineRestore(_ tx: RedmineRestoreRecord, context: RedmineContext) th
     try RestoreTrace.beforeJournalWrite?(tx.phase)
     #endif
     try writeRedminePrivate(JSONEncoder().encode(tx), to: context.restoreJournal)
+    #if DEBUG
+    RedmineWork.checkpoint?(tx.phase.rawValue, context.restoreJournal)
+    #endif
 }

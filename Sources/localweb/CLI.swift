@@ -584,7 +584,9 @@ struct CLI {
                 }
                 print(String(decoding: try encoder.encode(result), as: UTF8.self))
             default:
-                try stack.recoverRedmineRestore(id: id, executable: executable)
+                try stack.recoverRedmineRestore(id: id, executable: executable) {
+                    FileHandle.standardError.write(Data(($0 + "\n").utf8))
+                }
             }
         case "lan":
             if Array(words) == ["--help"] { print(cliText("redmine.lan-options")); return }

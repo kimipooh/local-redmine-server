@@ -189,6 +189,20 @@ struct RedminePanel: View {
                         componentVersions(components)
                     }
                 }
+                if let items = status?.temporaryData, !items.isEmpty {
+                    DisclosureGroup(appText("redmine.temporary-data") + " (\(items.count))") {
+                        ForEach(items, id: \.path) { item in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(item.path).textSelection(.enabled)
+                                if let bytes = item.logicalBytes { Text(bytes.formatted(.byteCount(style: .file))) }
+                                Text(item.message + " " + item.nextAction)
+                                Button(appText("restore.showInFinder")) {
+                                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)])
+                                }
+                            }.font(.callout)
+                        }
+                    }
+                }
                 if isUninstalled {
                     Text(model.redmineStatusLabel(site)).font(.callout)
                     handoffRestore

@@ -114,7 +114,7 @@ extension LocalStack {
             let terminal: FullRedmineRestore.Phase = rollback ? .aborted : .committed
             if tx.phase != terminal { try checkpoint(terminal) }
             if !entryIsMissing(work) { try removeFullBackupWork(work, settings: context.settings) }
-            try fs.removeItem(at: file)
+            try removeRedmineRecord(file)
             if !rollback { placedSettings(tx.managedDifferences ?? []) }
             return result
         }

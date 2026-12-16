@@ -221,8 +221,7 @@ final class GenerationInspection {
     typealias Code = Report.Code
     private var result: Report
     private let cancellation: RedmineImportCancellation
-    private let work = URL(fileURLWithPath: "/private/tmp/lrs-verify-\(UUID())", isDirectory: true)
-    private var created = false
+    private var scratch: RedmineWork?
 
     #if DEBUG
     @TaskLocal static var availableBytes: (@Sendable (URL) -> UInt64)?
@@ -243,18 +242,19 @@ final class GenerationInspection {
 
     func reserve(_ bytes: UInt64, entries: Int = 1) throws {
         if cancellation.requested { throw Code.cancelled }
+        guard let work = scratch?.url else { throw Code.internalError }
         let available: UInt64
         #if DEBUG
         if let injected = Self.availableBytes { available = injected(work) }
-        else { available = try freeBytes() }
+        else { available = try freeBytes(work) }
         #else
-        available = try freeBytes()
+        available = try freeBytes(work)
         #endif
         // Both terms are bounded by the archive reader (16 GiB and 250,000 entries).
         guard available >= bytes + UInt64(entries) * 8192 + 16 * 1024 * 1024 else { throw Code.insufficientSpace }
     }
 
-    private func freeBytes() throws -> UInt64 {
+    private func freeBytes(_ work: URL) throws -> UInt64 {
         guard let bytes = try fs.attributesOfFileSystem(forPath: work.path)[.systemFreeSize] as? NSNumber else {
             throw Code.internalError
         }
@@ -306,6 +306,10 @@ final class GenerationInspection {
         do {
             if cancellation.requested { throw Code.cancelled }
             let initial = try store()
+            let stack = LocalStack(home: initial.context.home)
+            if entryIsMissing(initial.context.restoreJournal) {
+                _ = stack.cleanupRedmineWork(id: result.site, creationID: initial.context.creationId)
+            }
             complete(.registration, next: .receipt)
             let id = result.generation, source = result.source
             let snapshot = try VerificationSnapshot(initial, id: id, source: source) {
@@ -320,11 +324,10 @@ final class GenerationInspection {
                       let fresh = try? VerificationSnapshot(current, id: id, source: source) else { return false }
                 return snapshot.matches(fresh)
             }
-            guard ![initial.context.home, initial.context.settings.sharedRoot].contains(where: { mampFoldersOverlap(work, $0) })
-                else { throw Code.internalError }
-            guard mkdir(work.path, 0o700) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-            created = true
-            try requireRedminePrivate(work, mode: 0o700, type: S_IFDIR)
+            guard !mampFoldersOverlap(stack.layout.staging, initial.context.settings.sharedRoot) else { throw Code.internalError }
+            let lease = try RedmineWork.create(initial.context, kind: .verify, generation: id)
+            scratch = lease
+            let work = lease.url
             trace.begin(.verifyBackup)
             try reserve(record.archive.size)
             let copy = work.appending(path: "generation.tar.gz")
@@ -350,19 +353,18 @@ final class GenerationInspection {
             if !unchanged() { result.code = .changed }
         } catch { result.code = classify(error) }
         if cancellation.requested { result.code = .cancelled }
-        if created {
+        if let scratch {
             if result.code != .passed { trace.preserveFailureLocation() }
             trace.begin(.cleanUp)
             do {
                 #if DEBUG
-                try Self.beforeRemoval?(work)
+                try Self.beforeRemoval?(scratch.url)
                 #endif
-                try fs.removeItem(at: work)
-                guard entryIsMissing(work) else { throw Code.internalError }
+                try scratch.remove()
                 if cancellation.requested { result.code = .cancelled }
             } catch {
                 result.code = .internalError
-                result.warnings.append(coreText("verify.cleanup", work.path))
+                result.warnings.append(scratch.warning(error))
             }
         }
         trace.finish(result.code == .passed ? nil : .verification)
