@@ -226,7 +226,13 @@ class MigrationRegistrationTests(unittest.TestCase):
         expected = [new, new + "/post", inputs[2], f"[本文]({new})。", f"<a href='{new}'>", f"url('{new}')", *inputs[6:]]
         script = """
             Phar::loadPhar(realpath($argv[1]), 'wp-cli.phar');
-            require 'phar://wp-cli.phar/vendor/wp-cli/search-replace-command/src/WP_CLI/SearchReplacer.php';
+            $base = 'phar://wp-cli.phar/vendor/wp-cli/';
+            // WP-CLI 3 uses the command's JSON helper and the hook API inside SearchReplacer.
+            foreach (['wp-cli/php/class-wp-cli.php', 'wp-cli/php/class-wp-cli-command.php',
+                      'search-replace-command/src/Search_Replace_Command.php'] as $file) {
+                if (is_file($base . $file)) { require_once $base . $file; }
+            }
+            require $base . 'search-replace-command/src/WP_CLI/SearchReplacer.php';
             $values = json_decode(stream_get_contents(STDIN), true);
             $replacer = new WP_CLI\\SearchReplacer($argv[2], $argv[3], false, true, '', chr(1));
             echo $replacer->run(serialize($values));
