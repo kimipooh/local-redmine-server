@@ -384,6 +384,7 @@ enum RedmineOperationLog {
     enum Event: String, Codable {
         case begin, end, selected, lockWait, timeout, quitRequested, interruption
         case full, db, stopped, pauseRequested, paused, pauseFailed, resumeRequested, responding, recoveryFailed
+        case prepareConfiguration, configurationPrepared, checkConfiguration, dump, counts, copyAttachments, attachmentsCopied
         case database, attachments, archive, verification, cleanup, cleanupFailed
         case staleCleanup, staleCleanupFailed
     }

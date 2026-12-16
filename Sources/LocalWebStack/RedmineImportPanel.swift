@@ -145,7 +145,12 @@ struct RedmineImportPanel: View {
                         .disabled(steps?.importState == .unknown)
                 }
             case .complete:
-                EmptyView()
+                if let progress, steps == nil || steps?.succeeded == true {
+                    Button(appText("redmine.save")) {
+                        model.panel = nil
+                        model.saveRedmine(progress.site)
+                    }.disabled(model.busy || running)
+                }
             case .awaitingCheck, .rejected, .ready:
                 Button(appText("redmine.import.check")) { start(retry: false, checkOnly: true) }
                     .disabled(folder == nil || id.isEmpty || model.busy)

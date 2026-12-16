@@ -303,6 +303,7 @@
 "redmine.restart" = "再起動";
 "redmine.recover" = "中断した復元を回復";
 "redmine.recovery-required" = "中断した Redmine の復元に回復が必要です。";
+"redmine.first-backup" = "まだバックアップされていません。初回は %1$@ の予定です。";
 "redmine.save" = "今すぐバックアップ";
 "redmine.saved-and-published" = "ローカルに保存し、共有フォルダへ発行しました。";
 "redmine.saved-locally" = "ローカルに保存しました。共有への発行は保留中です。%1$@";

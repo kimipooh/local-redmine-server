@@ -389,6 +389,7 @@ final class DashboardModel: ObservableObject {
         let failure: String?
 
         var retryNumber = 0
+        var firstSince: Date?
 
         var retryLabel: String? {
             guard retrying, (1...3).contains(retryNumber), let next else { return nil }
@@ -831,7 +832,9 @@ final class DashboardModel: ObservableObject {
                             if calendar {
                                 next = retryDelay.map { clock.now() + $0 } ?? snapshot.decisions[site]?.next
                             } else {
-                                deadlines[id, default: .init()].observe(success: status.lastSuccessAt)
+                                if let timing = snapshot.sites[site]?.timing {
+                                    deadlines[id, default: .init()].observe(origin: timing.origin)
+                                }
                                 next = deadlines[id]?.next(schedule, launchedAt: launchedAt)
                             }
                             let fallback = preflightFailures[id]
@@ -846,14 +849,15 @@ final class DashboardModel: ObservableObject {
                             return (site, RedmineBackupTimes(creationID: id, retrying: retrying, deferred: deferred,
                                 success: status.lastSuccessAt, next: next.map { max($0, waiting[site] ?? .distantPast) },
                                 failureDate: useFallback ? fallback?.0 : status.lastFailureAt,
-                                failure: useFallback ? fallback?.1 : status.lastFailureReason, retryNumber: retryNumber))
+                                failure: useFallback ? fallback?.1 : status.lastFailureReason, retryNumber: retryNumber,
+                                firstSince: snapshot.sites[site]?.timing?.firstSince))
                         }
                         let bySite = Dictionary(uniqueKeysWithValues: times)
                         if redmineBackupTimes != bySite { redmineBackupTimes = bySite }
                         let now = clock.now()
                         let elapsed = clock.elapsed()
                         let due = bySite.filter { site, time in
-                            guard waiting[site] == nil else { return false }
+                            guard waiting[site] == nil, snapshot.sites[site]?.timing != nil else { return false }
                             guard calendar else { return (time.next ?? .distantFuture) <= now }
                             return delay.due(time.creationID, at: elapsed)
                         }.min { ($0.value.next ?? .distantFuture, $0.key) < ($1.value.next ?? .distantFuture, $1.key) }
@@ -865,7 +869,7 @@ final class DashboardModel: ObservableObject {
                             let result = await runScheduledSave(id, creation: creation) { token, reporter in
                                 try stack.saveRedminePeriodically(id: id, creationID: creation, lastSuccess: status.lastSuccessAt,
                                     fullGeneration: runtime.fullGeneration, ticket: snapshot.decisions[id]?.ticket,
-                                    retry: retry, clock: clock, started: started, cancellation: token, reporter: reporter)
+                                    timing: runtime.timing, retry: retry, clock: clock, started: started, cancellation: token, reporter: reporter)
                             }
                             let now = clock.now()
                             if calendar { delay.record(result, for: creation, at: clock.elapsed()) }

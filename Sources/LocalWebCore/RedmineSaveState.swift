@@ -38,6 +38,38 @@ extension RedmineBackupManifest {
     }
 }
 
+// Ephemeral only. Never include secret digests in the archive, status or operation log.
+struct RedmineRuntimeFingerprint: Equatable {
+    private var entries: [String: String] = [:]
+
+    init(_ config: RedmineConfiguration, termination: RedmineTermination) throws {
+        let context = config.context
+        try requireRealDirectory(context.app)
+        try requireRealDirectory(context.secrets, mayBeMissing: true)
+        var roots = [context.app.appending(path: "config"), context.app.appending(path: "plugins"),
+                     config.bundleConfig, context.cipherKey, context.restoredOptions,
+                     context.secrets.appending(path: "app"), context.secrets.appending(path: "rails")]
+        let names = try fs.contentsOfDirectory(atPath: context.app.path)
+        roots += names.filter { $0.hasPrefix("Gemfile") }.map { context.app.appending(path: $0) }
+        while let file = roots.popLast() {
+            try termination.checkSave()
+            var info = stat()
+            guard lstat(file.path, &info) == 0 else {
+                if errno == ENOENT { continue }
+                throw CreationMismatch()
+            }
+            switch info.st_mode & S_IFMT {
+            case S_IFDIR:
+                entries[file.path] = "directory"
+                roots += try fs.contentsOfDirectory(at: file, includingPropertiesForKeys: nil)
+            case S_IFREG:
+                entries[file.path] = try fileDigest(file, cancelled: { termination.requested }).sha256
+            default: throw CreationMismatch()
+            }
+        }
+    }
+}
+
 struct RedmineStoppedFingerprint {
     private struct FileStamp: Encodable {
         let path: String

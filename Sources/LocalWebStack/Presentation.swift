@@ -265,6 +265,16 @@ struct RedmineBackupActivity {
     var lastAttempt: Date? { history?.lastAttemptAt }
     var lastLocal: Date? { history?.lastLocalAt }
     var lastPublished: Date? { history?.lastPublishedAt }
+
+    func firstLabel(local: Date?) -> String? {
+        guard let since = times?.firstSince, pendingCount == 0,
+              max(lastLocal ?? .distantPast, local ?? .distantPast) <= since else { return nil }
+        switch next {
+        case .scheduled(let date), .waiting(.grace, let date?):
+            return appText("redmine.first-backup", RedmineNextBackup.scheduled(date).label)
+        default: return nil
+        }
+    }
 }
 
 enum RedmineNextBackup: Equatable {

@@ -303,6 +303,7 @@
 "redmine.restart" = "Restart";
 "redmine.recover" = "Recover interrupted restore";
 "redmine.recovery-required" = "An interrupted Redmine restore needs recovery.";
+"redmine.first-backup" = "This site has no backup yet. The first backup is scheduled for %1$@.";
 "redmine.save" = "Back Up Now";
 "redmine.saved-and-published" = "Saved locally and published to the shared folder.";
 "redmine.saved-locally" = "Saved locally. Publishing is pending. %1$@";

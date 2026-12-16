@@ -1491,7 +1491,7 @@ extension LocalStack {
             }
             if let failure = try redmineStartupFailure(context) { throw LocalWebError(failure) }
             if backupRequest == nil, directChild == nil, try !agentLoaded(context, launchd: launchd), try supervisorProcesses(context).isEmpty { break }
-            Thread.sleep(forTimeInterval: 0.25)
+            Thread.sleep(forTimeInterval: backupRequest == nil ? 0.25 : 0.1)
         } while ContinuousClock.now < deadline
         if backupRequest != nil { throw LocalWebError(StoredMessage("redmine.backup-response-timeout")) }
         throw LocalWebError(StoredMessage("redmine.startup-not-ready", context.files.logs.path))

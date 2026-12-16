@@ -240,6 +240,7 @@ package struct RedmineCalendarDecision: Sendable {
 package struct RedminePeriodicSite: Sendable {
     package let status: RedmineSaveStatus
     package let fullGeneration: UUID
+    package var timing: RedminePeriodicTiming?
 }
 
 package struct RedmineBackupStartupGrace {
@@ -287,43 +288,64 @@ extension LocalStack {
         guard !entryIsMissing(layout.settings) else { return snapshot }
         do {
             try locked(deadline: .now) {
-                guard try redmineBackupSchedule().revision == schedule.revision else { return }
+                guard try redmineBackupSchedule() == schedule else { return }
                 for site in try redmineQuitCandidates() {
                     guard let context = try? redmineShutdownContext(site.id) else { continue }
                     do {
                         let busy = try databaseOperationIsActive(context.files.run.appending(path: ".save.lock"))
                         let now = clock.now()
                         let calendarState = Result { try RedmineCalendarState.read(context) }
+                        let generation = redmineBackupFullGeneration(context)
                         if busy {
                             snapshot.busySites.insert(context.creationId)
-                        } else {
-                            try? RedmineRunHistory.reconcile(context, state: try? calendarState.get(), now: now)
-                        }
-                        // Preserve the observed generation (and its startup grace)
-                        // while another owner has the site lease.
-                        guard !busy, schedule.calendar != nil, let revision = schedule.revision else {
-                            if let generation = redmineBackupFullGeneration(context) {
+                            // Preserve startup grace without changing the baseline under another lease.
+                            if let generation {
                                 let status = (try? RedmineSaveStatus.read(context)) ?? RedmineSaveStatus(creationID: context.creationId)
                                 snapshot.sites[site.id] = RedminePeriodicSite(status: status, fullGeneration: generation)
                             }
                             continue
                         }
+                        try? RedmineRunHistory.reconcile(context, state: try? calendarState.get(), now: now)
                         let journal = try RedmineContext.readLocalJournal(context.files)
                         guard journal.stage == .complete, journal.testSite != true,
                               entryIsMissing(context.restoreJournal) else { continue }
                         let status = try RedmineSaveStatus.read(context)
+                        let changed = journal.dataChangedAt
+                        let success = status.lastSuccessAt.flatMap { $0 > changed && $0 <= now ? $0 : nil }
+                        let future = status.lastSuccessAt.flatMap { $0 > now ? $0 : nil }
+                        var baseline: RedmineBackupBaseline?
+                        if let generation {
+                            if let future {
+                                snapshot.futureStates.insert(context.creationId)
+                                snapshot.warnings[site.id] = coreText("redmine.calendar-future",
+                                    RedmineCalendarRule.day(future, in: RedmineCalendarRule.localCalendar(clock.zone())))
+                            }
+                            if success == nil {
+                                baseline = try RedmineBackupBaseline.confirm(context, changed: changed, now: now,
+                                    futureSuccess: future, warning: &snapshot.warnings[site.id])
+                            }
+                            guard let origin = success ?? baseline?.firstConfirmedAt else { continue }
+                            let timing = RedminePeriodicTiming(intervalSeconds: schedule.intervalSeconds,
+                                revision: schedule.revision, dataChangedAt: changed, baseline: baseline, origin: origin)
+                            snapshot.sites[site.id] = RedminePeriodicSite(status: status, fullGeneration: generation, timing: timing)
+                        }
+                        guard schedule.calendar != nil, let revision = schedule.revision else { continue }
                         let previous = try calendarState.get()
-                        let generation = redmineBackupFullGeneration(context)
-                        // Observe stopped sites too, so a later return to full can catch up.
+                        // Stopped installations can have pending slots, but cannot establish a first run.
                         var state = previous ?? RedmineCalendarState(creationID: context.creationId,
-                                                                     revision: revision, lowerBound: now)
-                        if journal.dataChangedAt > state.lowerBound {
-                            state.lowerBound = journal.dataChangedAt
+                            revision: revision, lowerBound: baseline?.firstConfirmedAt ?? now)
+                        // A persisted attempt from before baselines were introduced is already
+                        // in progress, not a missed slot. Keep its retry budget across upgrades.
+                        if changed > state.lowerBound && baseline?.firstConfirmedAt != state.lowerBound {
+                            state.lowerBound = changed
                             state.phase = .idle
+                        }
+                        if let baseline, state.phase == .idle || state.revision != revision {
+                            state.lowerBound = baseline.firstConfirmedAt
                         }
                         let decision = state.evaluate(schedule, now: now, zone: clock.zone(),
                             elapsed: clock.elapsed() - started, full: generation != nil,
-                            successStarted: status.lastSuccessStartedAt, successEnded: status.lastSuccessAt)
+                            successStarted: success == nil ? nil : status.lastSuccessStartedAt, successEnded: success)
                         if previous != state { try state.write(context) }
                         if let ticket = decision.equivalent {
                             RedmineRunRecorder(context, trigger: .periodic, clock: clock, ticket: ticket)
@@ -333,11 +355,9 @@ extension LocalStack {
                             snapshot.futureStates.insert(context.creationId)
                             snapshot.warnings[site.id] = coreText("redmine.calendar-future", day)
                         }
-                        if let generation {
-                            snapshot.sites[site.id] = RedminePeriodicSite(status: status, fullGeneration: generation)
-                            snapshot.decisions[site.id] = decision
-                        }
+                        if generation != nil { snapshot.decisions[site.id] = decision }
                     } catch {
+                        snapshot.sites[site.id] = nil
                         snapshot.invalidStates.insert(context.creationId)
                         snapshot.warnings[site.id] = coreText("redmine.calendar-state-error", redacted(error.localizedDescription))
                     }

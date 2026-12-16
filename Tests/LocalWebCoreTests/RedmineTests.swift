@@ -3901,6 +3901,333 @@ extension RedmineTests {
         }
     }
 
+    func testFirstBackupAcrossCreationImportsAndRestores() throws {
+        enum Source: CaseIterable { case newSite, hyperV, localWebStack, sameMac, anotherMac, noHistory }
+        let start = try Date("2026-12-14T01:00:00Z", strategy: .iso8601)
+        for source in Source.allCases {
+            try withQuitSaveFixture(running: true) { stack, context, _ in
+                let id = context.site.id
+                var journal = try context.journal()
+                if source != .noHistory { journal.installedAt = start - 7200 }
+                if source == .sameMac || source == .anotherMac {
+                    journal.restoredGeneration = UUID()
+                    journal.restoredAt = start - 60
+                }
+                try writeRedmineJournal(journal, context: context)
+                if source == .sameMac {
+                    try RedmineSaveStatus(lastSuccessAt: start - 120, creationID: context.creationId).write(context)
+                }
+                if source == .sameMac || source == .localWebStack {
+                    // Same UUID after restore, new UUID after importing an older installation.
+                    let stale = RedmineBackupBaseline(schema: 1, creationID: source == .sameMac ? context.creationId : UUID(),
+                        dataChangedAt: start - 7200, firstConfirmedAt: start - 7000)
+                    try writeRedminePrivate(JSONEncoder().encode(stale), to: RedmineBackupBaseline.url(context))
+                }
+                func poll(_ seconds: TimeInterval) throws -> RedminePeriodicSnapshot {
+                    let clock = RedmineScheduleClock(now: { start + seconds }, zone: { .gmt }, elapsed: { 300 + seconds })
+                    return try LocalStack(home: stack.home, redmineOnly: true).redminePeriodicSnapshot(clock: clock, started: 0)
+                }
+                let first = try poll(0)
+                let timing = try XCTUnwrap(first.sites[id]?.timing)
+                XCTAssertEqual(timing.origin, start, "\(source)")
+                XCTAssertEqual(timing.firstSince, journal.dataChangedAt)
+                var deadline = RedmineBackupDeadline()
+                deadline.observe(origin: timing.origin)
+                XCTAssertEqual(deadline.next(first.schedule, launchedAt: start), start + 86400)
+                try RedmineSaveStatus.read(context).write(context) // Older supervisor rewrites status.
+                XCTAssertEqual(try poll(60).sites[id]?.timing, timing)
+                try stack.updateRedmineBackupSchedule(now: { start + 120 }) {
+                    $0.calendar = try RedmineCalendarRule(time: "02:00", weekdays: RedmineCalendarRule.daily)
+                }
+                XCTAssertEqual(try poll(3599).decisions[id]?.next, start + 3600)
+                XCTAssertNil(try poll(3599).decisions[id]?.ticket)
+                XCTAssertEqual(try poll(3600).decisions[id]?.ticket?.occurrence.date, start + 3600)
+                XCTAssertTrue(try RedmineRunHistory.read(context).runs.isEmpty)
+                XCTAssertEqual(try RedmineSaveStatus.read(context).lastSuccessAt, source == .sameMac ? start - 120 : nil)
+            }
+        }
+    }
+
+    func testFirstBackupSettingChangesAndLockedRecheck() throws {
+        let start = try Date("2026-12-14T01:00:00Z", strategy: .iso8601)
+        try withQuitSaveFixture(running: true) { stack, context, probe in
+            let id = context.site.id
+            func clock(_ seconds: TimeInterval) -> RedmineScheduleClock {
+                .init(now: { start + seconds }, zone: { .gmt }, elapsed: { 300 + seconds })
+            }
+            func poll(_ seconds: TimeInterval) throws -> RedminePeriodicSnapshot {
+                try stack.redminePeriodicSnapshot(clock: clock(seconds), started: 0)
+            }
+            var deadline = RedmineBackupDeadline()
+            func next(_ seconds: TimeInterval) throws -> Date? {
+                let snapshot = try poll(seconds)
+                let timing = try XCTUnwrap(snapshot.sites[id]?.timing)
+                deadline.observe(origin: timing.origin)
+                return deadline.next(snapshot.schedule, launchedAt: start)
+            }
+            try stack.updateRedmineBackupSchedule(now: { start }) { $0.enabled = false }
+            XCTAssertNil(try next(0))
+            try stack.updateRedmineBackupSchedule(now: { start + 60 }) { $0.enabled = true }
+            XCTAssertEqual(try next(60), start + 86400)
+            try stack.updateRedmineBackupSchedule { $0.intervalSeconds = 1800 }
+            XCTAssertEqual(try next(1799), start + 1800)
+            let due = try XCTUnwrap(poll(1800).sites[id])
+            func staleSave() throws -> RedmineSaveResult? {
+                try stack.saveRedminePeriodically(id: id, creationID: context.creationId, lastSuccess: nil,
+                    fullGeneration: due.fullGeneration, timing: XCTUnwrap(due.timing), clock: clock(1801))
+            }
+            try stack.updateRedmineBackupSchedule { $0.intervalSeconds = 7200 }
+            XCTAssertNil(try staleSave())
+            XCTAssertEqual(try next(1801), start + 7200)
+            try stack.updateRedmineBackupSchedule { $0.intervalSeconds = 1800 }
+            let file = RedmineBackupBaseline.url(context)
+            let original = try Data(contentsOf: file)
+            try removeRedmineRecord(file)
+            XCTAssertNil(try staleSave())
+            XCTAssertTrue(probe.captures.isEmpty)
+            try writeRedminePrivate(original, to: file)
+            try stack.updateRedmineBackupSchedule(now: { start + 1802 }) {
+                $0.calendar = try RedmineCalendarRule(time: "02:00", weekdays: RedmineCalendarRule.daily)
+            }
+            XCTAssertEqual(try poll(1802).decisions[id]?.next, start + 3600)
+            try stack.updateRedmineBackupSchedule(now: { start + 1803 }) { $0.enabled = false }
+            XCTAssertNil(try poll(3600).decisions[id]?.next)
+            try stack.updateRedmineBackupSchedule(now: { start + 3601 }) { $0.enabled = true }
+            XCTAssertEqual(try poll(3601).decisions[id]?.next, start + 90000)
+            try stack.updateRedmineBackupSchedule(now: { start + 3602 }) {
+                $0.calendar = nil
+                $0.intervalSeconds = 7200
+            }
+            XCTAssertEqual(try next(3602), start + 7200)
+        }
+    }
+
+    func testFirstBackupRestartRecoveryAndExistingSuccess() throws {
+        let due = try Date("2026-12-14T02:00:00Z", strategy: .iso8601)
+        for calendar in [false, true] {
+            try withQuitSaveFixture(running: true) { stack, context, _ in
+                let id = context.site.id
+                let schedule = try stack.updateRedmineBackupSchedule(now: { due - 7200 }) {
+                    if calendar { $0.calendar = try RedmineCalendarRule(time: "02:00", weekdays: RedmineCalendarRule.daily) }
+                    else { $0.intervalSeconds = 3600 }
+                }
+                var grace = RedmineBackupStartupGrace()
+                func check(_ offset: TimeInterval, launch: TimeInterval, expected: TimeInterval) throws {
+                    let clock = RedmineScheduleClock(now: { due + offset }, zone: { .gmt }, elapsed: { 7200 + offset })
+                    let snapshot = try LocalStack(home: stack.home, redmineOnly: true)
+                        .redminePeriodicSnapshot(clock: clock, started: 7200 + launch)
+                    let site = try XCTUnwrap(snapshot.sites[id])
+                    let waiting = grace.observe(snapshot.sites, clock: clock)[id]
+                    var deadline = RedmineBackupDeadline()
+                    deadline.observe(origin: site.timing?.origin)
+                    let next = calendar ? snapshot.decisions[id]?.next : deadline.next(schedule, launchedAt: due + launch)
+                    XCTAssertEqual(max(try XCTUnwrap(next), waiting ?? .distantPast, clock.now()), due + expected)
+                    if offset == expected, calendar {
+                        XCTAssertEqual(snapshot.decisions[id]?.ticket?.occurrence.date, due)
+                    }
+                }
+                try check(-3600, launch: -3600, expected: 0)
+                grace = RedmineBackupStartupGrace() // GUI restart, same service generation
+                try check(-120, launch: -120, expected: 0)
+                let ack = try XCTUnwrap(context.scopeRecord(RedmineScopeAcknowledgement.self, at: context.scopeAck))
+                for offset in [-30.0, 10] { // Service restart, then automatic recovery between polls.
+                    try context.publishScope(.init(site: id, creationId: context.creationId, generation: UUID(),
+                        scope: .full, supervisor: ack.supervisor, database: ack.database))
+                    try check(offset, launch: -120, expected: offset + 60)
+                }
+                try check(70, launch: -120, expected: 70)
+                try RedmineSaveStatus(lastSuccessAt: due - 86400, creationID: context.creationId).write(context)
+                grace = RedmineBackupStartupGrace()
+                try check(100, launch: 100, expected: 160)
+                try check(160, launch: 100, expected: 160)
+                if !calendar {
+                    try RedmineSaveStatus(lastSuccessAt: due - 10, creationID: context.creationId).write(context)
+                    try check(170, launch: 100, expected: 3590)
+                }
+            }
+        }
+    }
+
+    func testFirstBackupRejectsFutureAndDamagedState() throws {
+        try withQuitSaveFixture(running: true) { stack, context, _ in
+            let now = Date(timeIntervalSince1970: 1700000000)
+            let id = context.site.id
+            func poll(_ offset: TimeInterval) throws -> RedminePeriodicSnapshot {
+                try stack.redminePeriodicSnapshot(clock: .init(now: { now + offset }), started: 0)
+            }
+            let file = RedmineBackupBaseline.url(context)
+            XCTAssertTrue(try poll(300).warnings.isEmpty)
+            XCTAssertNotNil(try poll(0).warnings[id])
+            XCTAssertEqual(try poll(1).sites[id]?.timing?.origin, now)
+            try writeRedminePrivate(Data("broken".utf8), to: file)
+            XCTAssertNotNil(try poll(2).warnings[id])
+            XCTAssertEqual(try poll(3).sites[id]?.timing?.origin, now + 2)
+            try RedmineSaveStatus(lastSuccessAt: now + 500, creationID: context.creationId).write(context)
+            XCTAssertNotNil(try poll(4).warnings[id])
+            XCTAssertEqual(try poll(5).sites[id]?.timing?.origin, now + 4)
+            XCTAssertEqual(try RedmineSaveStatus.read(context).lastSuccessAt, now + 500)
+            try removeRedmineRecord(file)
+            try directory(file, privateAccess: true)
+            for offset in [6.0, 7] {
+                let blocked = try poll(offset)
+                XCTAssertNil(blocked.sites[id])
+                XCTAssertNotNil(blocked.warnings[id])
+            }
+        }
+    }
+
+    func testFirstBackupAfterStoppedImportSkipsPastCalendarSlot() throws {
+        let due = try Date("2026-12-14T02:00:00Z", strategy: .iso8601)
+        try withQuitSaveFixture { stack, context, _ in
+            try stack.updateRedmineBackupSchedule(now: { due - 120 }) {
+                $0.calendar = try RedmineCalendarRule(time: "02:00", weekdays: RedmineCalendarRule.daily)
+            }
+            let file = context.files.state.appending(path: "backup-baseline.json")
+            func poll(_ time: Date) throws -> RedminePeriodicSnapshot {
+                try stack.redminePeriodicSnapshot(clock: .init(now: { time }, zone: { .gmt }, elapsed: { 300 }), started: 0)
+            }
+            XCTAssertTrue(try poll(due - 90).sites.isEmpty)
+            XCTAssertTrue(entryIsMissing(file))
+            let supervisor = try runFixtureSupervisor(context)
+            defer { stopFixtureSupervisor(supervisor) }
+            try recordRunningQuitSaveFixture(supervisor, context: context)
+            for time in [due + 1, due + 61] {
+                let decision = try XCTUnwrap(poll(time).decisions[context.site.id])
+                XCTAssertNil(decision.ticket)
+                XCTAssertEqual(decision.next, due + 86400)
+            }
+            XCTAssertNoThrow(try requireRedminePrivate(file, mode: 0o600, type: S_IFREG))
+            XCTAssertNil(try RedmineSaveStatus.read(context).lastSuccessAt)
+            XCTAssertTrue(try RedmineRunHistory.read(context).runs.isEmpty)
+        }
+    }
+
+    private func prepareBackupTools(_ context: RedmineContext) throws {
+        let ruby = RedmineSoftware(settings: context.settings).ruby
+        let dump = context.settings.maria.appending(path: "bin/mariadb-dump")
+        for tool in [ruby, dump] { try directory(tool.deletingLastPathComponent(), privateAccess: true) }
+        try save("""
+            #!/bin/sh
+            if [ "$1" = "-v" ]; then echo 'ruby 4.0.10'; exit; fi
+            if [ "$2" = "--version" ]; then echo 'Bundler version 4.0.0'; exit; fi
+            echo 'LOCALREDMINE_BACKUP={"options":{"production":{"sudo_mode":false}},"plugins":{},"requiresKey":false}'
+            """, to: ruby)
+        try save("#!/bin/sh\n[ \"$1\" = --no-defaults ] && [ \"$2\" = --version ]\n", to: dump)
+        for tool in [ruby, dump] { XCTAssertEqual(chmod(tool.path, 0o700), 0) }
+    }
+
+    func testBackupPreparationRechecksEveryRuntimeInput() throws {
+        try withQuitSaveFixture { _, context, _ in
+            try prepareBackupTools(context)
+            let config = try RedmineConfiguration(context: context, journal: context.journal())
+            let termination = RedmineTermination(handleSignals: false)
+            let inputs = [context.app.appending(path: "config/initializers/example.rb"),
+                          context.app.appending(path: "plugins/example/init.rb"),
+                          context.app.appending(path: "Gemfile"), context.app.appending(path: "Gemfile.lock"),
+                          context.cipherKey, context.restoredOptions, context.secrets.appending(path: "rails"),
+                          context.secrets.appending(path: "app"), config.bundleConfig.appending(path: "config")]
+            for input in inputs {
+                try directory(input.deletingLastPathComponent(), privateAccess: true)
+                try writeRedminePrivate(Data("one".utf8), to: input)
+            }
+            func prepare() throws -> RedmineBackupPreparation {
+                try RedmineBackupPreparation(config, termination: termination)
+            }
+            let prepared = try prepare()
+            XCTAssertEqual(prepared.versions.ruby, "4.0.10")
+            XCTAssertEqual(prepared.versions.bundler, "4.0.0")
+            var loads = 0
+            func resolve(_ value: RedmineBackupPreparation) throws -> RedmineRuntimeConfiguration {
+                try value.resolve(config, termination: termination) {
+                    loads += 1
+                    return .init(options: .init(production: ["sudo_mode": true]), plugins: ["new": "1"], requiresKey: true)
+                }
+            }
+            XCTAssertFalse(try resolve(prepared).requiresKey)
+            XCTAssertEqual(loads, 0)
+            for input in inputs {
+                let before = try prepare()
+                try writeRedminePrivate(Data("two".utf8), to: input)
+                XCTAssertTrue(try resolve(before).requiresKey, input.lastPathComponent)
+            }
+            XCTAssertEqual(loads, inputs.count)
+            let beforeLink = try prepare()
+            try fs.createSymbolicLink(at: context.app.appending(path: "Gemfile.local"), withDestinationURL: inputs[2])
+            XCTAssertTrue(try resolve(beforeLink).requiresKey)
+            XCTAssertTrue(try resolve(prepare()).requiresKey)
+            XCTAssertEqual(loads, inputs.count + 2)
+        }
+    }
+
+    func testBackupPreparationPreservesContentDigestAndManifest() throws {
+        try withQuitSaveFixture { _, context, _ in
+            try prepareBackupTools(context)
+            let config = try RedmineConfiguration(context: context, journal: context.journal())
+            let termination = RedmineTermination(handleSignals: false)
+            let prepared = try RedmineBackupPreparation(config, termination: termination)
+            let generation = RedmineGeneration(context, parent: nil)
+            let work = context.files.root
+            let sql = work.appending(path: "dump.sql"), rows = work.appending(path: "rows")
+            try save("SELECT 1;\n-- Dump completed on 2026-12-14 02:00:00\n", to: sql)
+            let hash = try RedminePayload(context.attachments.appending(path: "example.bin")).sha256
+            try save("6578616D706C652E62696E\t3\t\(hash)\n", to: rows)
+            let archive = work.appending(path: "fixed.tar.gz")
+            try RedmineArchive.pack(["."], in: context.attachments, to: archive)
+            func finish(_ preparation: RedmineBackupPreparation?) throws -> RedmineBackupManifest {
+                let contents = work.appending(path: UUID().uuidString)
+                try directory(contents, privateAccess: true)
+                try fs.copyItem(at: archive, to: contents.appending(path: "files.tar.gz"))
+                let snapshot = RedmineAttachmentSnapshot(root: contents.appending(path: "replay"),
+                                                          paths: ["example.bin"], packed: true)
+                let runtime = try preparation?.resolve(config, termination: termination) {
+                    XCTFail("Unchanged inputs should reuse the prepared settings")
+                    throw CreationMismatch()
+                } ?? redmineRuntimeConfiguration(config, termination: termination)
+                let capture = RedmineCapture(sql: sql, rows: rows, counts: ["attachments": 1], runtime: runtime,
+                    attachments: snapshot, versions: .init(redmine: config.journal.version,
+                        ruby: preparation?.versions.ruby ?? "4.0.10", mariaDB: "11.8.10",
+                        bundler: preparation?.versions.bundler ?? "4.0.0", application: LocalStack.version),
+                    charset: "utf8mb4", collation: "utf8mb4_unicode_ci", distributionSHA256: try XCTUnwrap(config.journal.distribution).sha256)
+                return try capture.finish(config, generation: generation, contents: contents, termination: termination).0
+            }
+            let original = try finish(nil), optimized = try finish(prepared)
+            XCTAssertNotNil(original.contentDigest)
+            XCTAssertEqual(original.contentDigest, optimized.contentDigest)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            XCTAssertEqual(try encoder.encode(original), try encoder.encode(optimized))
+        }
+    }
+
+    func testBackupPreparationFailureNeverEntersPauseWindow() throws {
+        try withQuitSaveFixture(running: true) { fixture, context, _ in
+            var stack = fixture
+            stack.redmineSaveCapture = nil
+            // A sentinel and an unusable request path catch entry into the pause window without a timeout.
+            try writeRedminePrivate(Data("old".utf8), to: context.backupReady)
+            try directory(context.backupRequest, privateAccess: true)
+            func check(_ reason: String) {
+                XCTAssertThrowsError(try stack.saveRedmine(id: context.site.id)) {
+                    XCTAssertEqual($0.localizedDescription, coreText(reason))
+                }
+                XCTAssertEqual(try Data(contentsOf: context.backupReady), Data("old".utf8))
+                XCTAssertNotNil(stack.redmineBackupFullGeneration(context))
+            }
+            check("redmine.backup-versions-unavailable")
+            try prepareBackupTools(context)
+            let dump = context.settings.maria.appending(path: "bin/mariadb-dump")
+            try save("#!/bin/sh\nexit 1\n", to: dump)
+            XCTAssertEqual(chmod(dump.path, 0o700), 0)
+            check("redmine.database-dump-failed")
+            try prepareBackupTools(context)
+            let ruby = RedmineSoftware(settings: context.settings).ruby
+            let script = try String(contentsOf: ruby, encoding: .utf8)
+            try save(script.replacingOccurrences(of: "LOCALREDMINE_BACKUP=", with: "INVALID="), to: ruby)
+            XCTAssertEqual(chmod(ruby.path, 0o700), 0)
+            check("redmine.backup-configuration-unavailable")
+        }
+    }
+
     func testPeriodicStartupGracePreservesOverdueIntervalAndCalendar() throws {
         let due = try Date("2026-12-14T02:00:00Z", strategy: .iso8601)
         for calendar in [false, true] {
@@ -3917,7 +4244,7 @@ extension RedmineTests {
                 // Observe the calendar before the occurrence, with the app grace already over.
                 _ = try stack.redminePeriodicSnapshot(clock: clock(-1), started: 0)
                 var grace = RedmineBackupStartupGrace()
-                let deadline = RedmineBackupDeadline()
+                var deadline = RedmineBackupDeadline()
                 var original: RedmineCalendarTicket?
                 for offset: TimeInterval in [0, 3, 59.9, 60] {
                     let time = clock(offset)
@@ -3929,7 +4256,8 @@ extension RedmineTests {
                         XCTAssertEqual(ticket, original)
                         XCTAssertEqual(ticket?.occurrence.date, due)
                     } else {
-                        XCTAssertEqual(deadline.next(schedule, launchedAt: due - 300), due - 240)
+                        deadline.observe(origin: site.timing?.origin)
+                        XCTAssertEqual(deadline.next(schedule, launchedAt: due - 300), due + 59)
                     }
                     let waiting = grace.observe(snapshot.sites, clock: time)
                     if offset < 60 {
@@ -4003,6 +4331,7 @@ extension RedmineTests {
         for calendar in [false, true] {
             try withQuitSaveFixture(running: true) { fixture, context, _ in
                 var stack = fixture
+                try prepareBackupTools(context)
                 stack.redmineSaveCapture = nil // Exercise the actual request path with a synthetic supervisor.
                 let id = context.site.id
                 try stack.updateRedmineBackupSchedule(now: { due - 120 }) {
@@ -4198,11 +4527,11 @@ extension RedmineTests {
             XCTAssertNil(try stack.saveRedminePeriodically(id: id, creationID: context.creationId,
                 lastSuccess: due + 300, fullGeneration: generation, ticket: stale, clock: clock(due + 86402)))
             XCTAssertNil(try ticket(due + 86402))
-            XCTAssertEqual(try RedmineCalendarState.read(context)?.lowerBound, journal.restoredAt)
+            XCTAssertEqual(try RedmineCalendarState.read(context)?.lowerBound, due + 86402)
             journal.installedAt = due + 172801
             try writeRedmineJournal(journal, context: context)
             XCTAssertNil(try ticket(due + 172802))
-            XCTAssertEqual(try RedmineCalendarState.read(context)?.lowerBound, journal.installedAt)
+            XCTAssertEqual(try RedmineCalendarState.read(context)?.lowerBound, due + 172802)
             XCTAssertEqual(probe.captures, [.full, .full])
         }
     }
@@ -4269,11 +4598,11 @@ extension RedmineTests {
         let start = Date(timeIntervalSince1970: 1000)
         var schedule = RedmineBackupSchedule()
         var clock = RedmineBackupDeadline()
-        XCTAssertEqual(clock.next(schedule, launchedAt: start), start + 60)
-        clock.observe(success: start - 30)
+        XCTAssertNil(clock.next(schedule, launchedAt: start))
+        clock.observe(origin: start - 30)
         XCTAssertEqual(clock.next(schedule, launchedAt: start), start + 86_370)
         schedule.intervalSeconds = 3600
-        clock.observe(success: start - 3600)
+        clock.observe(origin: start - 3600)
         XCTAssertEqual(clock.next(schedule, launchedAt: start), start + 60)
         clock.deferUntil(start + 70)
         XCTAssertEqual(clock.next(schedule, launchedAt: start), start + 70)
@@ -4281,7 +4610,7 @@ extension RedmineTests {
             clock.recordFailure(at: start + seconds)
             XCTAssertEqual(clock.next(schedule, launchedAt: start), start + seconds + (seconds == 970 ? 3600 : 300))
         }
-        clock.observe(success: start + 980)
+        clock.observe(origin: start + 980)
         XCTAssertEqual(clock.next(schedule, launchedAt: start), start + 4580)
         var disabled = schedule
         disabled.enabled = false
@@ -6343,6 +6672,7 @@ extension RedmineTests {
                 let generation = try XCTUnwrap(fixture.redmineBackupFullGeneration(context))
                 let token = RedmineSaveCancellation()
                 var stack = fixture
+                try prepareBackupTools(context)
                 stack.redmineSaveCapture = nil
                 let request = context.backupRequest, ready = context.backupReady
                 DispatchQueue.global().async {

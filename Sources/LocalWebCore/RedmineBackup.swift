@@ -577,13 +577,13 @@ extension LocalStack {
     }
 
     package func saveRedminePeriodically(id: String, creationID: UUID, lastSuccess: Date?, fullGeneration: UUID,
-                                          ticket: RedmineCalendarTicket? = nil, retry: Int = 0,
+                                          ticket: RedmineCalendarTicket? = nil, timing: RedminePeriodicTiming? = nil, retry: Int = 0,
                                           clock: RedmineScheduleClock = .init(), started: TimeInterval = 0,
                                           cancellation: RedmineSaveCancellation? = nil,
                                           reporter: RedmineRestoreReporter? = nil) throws -> RedmineSaveResult? {
         do {
             return try saveRedmine(id: id, quitting: false, scheduled: (creationID, lastSuccess, fullGeneration, ticket),
-                                   clock: clock, started: started, retry: retry, cancellation: cancellation, reporter: reporter)
+                                   timing: timing, clock: clock, started: started, retry: retry, cancellation: cancellation, reporter: reporter)
         } catch is LocalLockTimeout {
             redmineScheduleLog.notice("Deferred periodic save for \(id, privacy: .public): save or root lock busy")
             return nil
@@ -595,6 +595,7 @@ extension LocalStack {
     func saveRedmine(id: String, handoffFrom expectedCreationID: UUID? = nil, quitting: Bool,
                      quitRequestedAt: Date? = nil,
                      scheduled: (creationID: UUID, lastSuccess: Date?, fullGeneration: UUID, ticket: RedmineCalendarTicket?)? = nil,
+                     timing: RedminePeriodicTiming? = nil,
                      clock: RedmineScheduleClock = .init(), started: TimeInterval = 0, retry: Int = 0,
                      cancellation: RedmineSaveCancellation? = nil, reporter: RedmineRestoreReporter? = nil,
                      progress: (RedmineSaveProgress) -> Void = { _ in }) throws -> RedmineSaveResult {
@@ -620,7 +621,7 @@ extension LocalStack {
                 throw LocalWebError(StoredMessage("redmine.trial.unavailable"))
             }
             var status: RedmineSaveStatus
-            if scheduled?.ticket != nil {
+            if scheduled != nil {
                 status = try RedmineSaveStatus.read(context)
             } else {
                 status = (try? RedmineSaveStatus.read(context)) ?? RedmineSaveStatus(creationID: context.creationId)
@@ -649,6 +650,7 @@ extension LocalStack {
                 let schedule = try redmineBackupSchedule()
                 guard !Task.isCancelled, context.creationId == scheduled.creationID,
                       status.lastSuccessAt == scheduled.lastSuccess, schedule.enabled,
+                      try timing?.matches(context, schedule: schedule, now: clock.now()) != false,
                       redmineBackupFullGeneration(context) == scheduled.fullGeneration,
                       (schedule.calendar != nil) == (scheduled.ticket != nil) else {
                     throw RedmineAutomaticSaveSkipped()
@@ -657,12 +659,12 @@ extension LocalStack {
                     guard schedule.revision == ticket.revision,
                           var state = try RedmineCalendarState.read(context),
                           state.revision == ticket.revision,
-                          try RedmineContext.readLocalJournal(context.files).dataChangedAt <= state.lowerBound
+                          try timing != nil || RedmineContext.readLocalJournal(context.files).dataChangedAt <= state.lowerBound
                     else { throw RedmineAutomaticSaveSkipped() }
                     let now = clock.now()
                     let decision = state.evaluate(schedule, now: now, zone: clock.zone(), elapsed: clock.elapsed() - started,
-                                                  full: true, successStarted: status.lastSuccessStartedAt,
-                                                  successEnded: status.lastSuccessAt)
+                                                  full: true, successStarted: timing?.baseline == nil ? status.lastSuccessStartedAt : nil,
+                                                  successEnded: timing?.baseline == nil ? status.lastSuccessAt : nil)
                     guard decision.ticket == ticket, !Task.isCancelled else { throw RedmineAutomaticSaveSkipped() }
                     state.begin(ticket, now: now, runID: run.id)
                     try state.write(context)
@@ -893,13 +895,21 @@ extension LocalStack {
             return try redmineSaveCapture(config, generation, contents, work, scope)
         }
         #endif
+        let prepared: RedmineBackupPreparation?
+        if scope == .full {
+            run.event(.prepareConfiguration)
+            prepared = try RedmineBackupPreparation(config, termination: termination)
+            run.event(.configurationPrepared)
+        } else {
+            prepared = nil
+        }
         let snapshot: RedmineCapture = try withRedmineBackupWindow(config, termination: termination, requireRunning: requireRunning,
                                                     scope: scope, periodic: periodic, run: run, lease: lease) {
             #if DEBUG
             if let capture = RedmineBackupProbe.capture { return try capture(config, contents, work, termination) }
             #endif
             return try withRedmineReadLock(config, termination: termination) {
-                try captureRedmineBackup(config, into: contents, work: work, termination: termination, run: run)
+                try captureRedmineBackup(config, into: contents, work: work, prepared: prepared, termination: termination, run: run)
             }
         }
         try termination.checkSave()
@@ -1219,7 +1229,65 @@ struct RedmineAttachmentSnapshot {
     }
 }
 
+private func redmineBackupToolVersions(_ config: RedmineConfiguration, termination: RedmineTermination) throws
+    -> (ruby: String, bundler: String) {
+    var versionFailure: CommandResult?
+    let readVersion: (URL, [String]) -> CommandResult = { executable, arguments in
+        let result = command(executable, arguments, cancelled: { termination.requested })
+        if !result.ok { versionFailure = result }
+        return result
+    }
+    let bundler = BinaryVersion.read(config.software.ruby, arguments: [config.software.bundle.path, "--version"],
+                                     pattern: #"^(?:Bundler version )?([0-9]+(?:\.[0-9]+){2}(?:[-+][a-zA-Z0-9.-]+)?)\s*\z"#, run: readVersion)
+    try versionFailure?.checkBackupInterruption()
+    let ruby = config.software.version("ruby", run: readVersion)
+    try versionFailure?.checkBackupInterruption()
+    guard case let .installed(bundleVersion) = bundler, case let .installed(rubyVersion) = ruby else {
+        throw LocalWebError(StoredMessage("redmine.backup-versions-unavailable"))
+    }
+    return (rubyVersion, bundleVersion)
+}
+
+// Without an output file this is only an executable check. --version does not connect.
+private func redmineBackupDump(_ config: RedmineConfiguration, sql: URL?, termination: RedmineTermination) throws {
+    let context = config.context
+    let executable = context.settings.maria.appending(path: "bin/mariadb-dump")
+    let arguments = sql == nil ? ["--no-defaults", "--version"] : [
+        "--no-defaults", "--protocol=socket", "--socket=\(context.databaseSocket.path)", "--user=\(NSUserName())",
+        "--single-transaction", "--quick", "--skip-triggers", "--hex-blob",
+        "--skip-add-locks", "--skip-lock-tables", "--no-tablespaces",
+        "--ignore-table=\(context.database)._localweb_install", context.database
+    ]
+    try command(executable, arguments, environment: config.environment, timeout: sql == nil ? 5 : 3600,
+                outputFile: sql, cancelled: { termination.requested }).checkBackupCommand(.dump)
+}
+
+struct RedmineBackupPreparation {
+    let versions: (ruby: String, bundler: String)
+    private let runtime: RedmineRuntimeConfiguration?
+    private let fingerprint: RedmineRuntimeFingerprint?
+
+    init(_ config: RedmineConfiguration, termination: RedmineTermination) throws {
+        versions = try redmineBackupToolVersions(config, termination: termination)
+        try redmineBackupDump(config, sql: nil, termination: termination)
+        fingerprint = try? RedmineRuntimeFingerprint(config, termination: termination)
+        try termination.checkSave()
+        runtime = fingerprint == nil ? nil : try redmineRuntimeConfiguration(config, termination: termination)
+    }
+
+    func resolve(_ config: RedmineConfiguration, termination: RedmineTermination,
+                 reload: () throws -> RedmineRuntimeConfiguration) throws -> RedmineRuntimeConfiguration {
+        if let runtime, let fingerprint,
+           let current = try? RedmineRuntimeFingerprint(config, termination: termination), fingerprint == current {
+            return runtime
+        }
+        try termination.checkSave()
+        return try reload()
+    }
+}
+
 private func captureRedmineBackup(_ config: RedmineConfiguration, into contents: URL, work: URL,
+                                  prepared: RedmineBackupPreparation?,
                                   termination: RedmineTermination, run: RedmineRunRecorder) throws -> RedmineCapture {
     run.event(.database)
     let context = config.context
@@ -1241,48 +1309,38 @@ private func captureRedmineBackup(_ config: RedmineConfiguration, into contents:
         """)
     try schema.checkBackupInterruption()
     let attributes = schema.text.trimmingCharacters(in: .newlines).components(separatedBy: "\t")
-    var versionFailure: CommandResult?
-    let readVersion: (URL, [String]) -> CommandResult = { executable, arguments in
-        let result = command(executable, arguments, cancelled: { termination.requested })
-        if !result.ok { versionFailure = result }
-        return result
-    }
-    let bundler = BinaryVersion.read(config.software.ruby, arguments: [config.software.bundle.path, "--version"],
-                                     pattern: #"^(?:Bundler version )?([0-9]+(?:\.[0-9]+){2}(?:[-+][a-zA-Z0-9.-]+)?)\s*\z"#, run: readVersion)
-    try versionFailure?.checkBackupInterruption()
-    let ruby = config.software.version("ruby", run: readVersion)
-    try versionFailure?.checkBackupInterruption()
-    guard schema.ok, attributes.count == 3, case let .installed(bundleVersion) = bundler,
-          case let .installed(rubyVersion) = ruby,
+    run.event(.checkConfiguration)
+    let tools = try prepared?.versions ?? redmineBackupToolVersions(config, termination: termination)
+    guard schema.ok, attributes.count == 3,
           let mariaVersion = attributes[2].components(separatedBy: "-").first else {
         throw LocalWebError(StoredMessage("redmine.backup-versions-unavailable"))
     }
-    let runtime = try redmineRuntimeConfiguration(config, termination: termination)
+    func load() throws -> RedmineRuntimeConfiguration {
+        try redmineRuntimeConfiguration(config, termination: termination)
+    }
+    let runtime = try prepared?.resolve(config, termination: termination, reload: load) ?? load()
+    run.event(.dump)
     let sql = work.appending(path: "dump.sql")
-    let dump = command(context.settings.maria.appending(path: "bin/mariadb-dump"),
-                       ["--no-defaults", "--protocol=socket", "--socket=\(context.databaseSocket.path)", "--user=\(NSUserName())",
-                        "--single-transaction", "--quick", "--skip-triggers", "--hex-blob",
-                        "--skip-add-locks", "--skip-lock-tables", "--no-tablespaces",
-                        "--ignore-table=\(context.database)._localweb_install", context.database],
-                       environment: config.environment, timeout: 3600, outputFile: sql,
-                       cancelled: { termination.requested })
-    try dump.checkBackupCommand(.dump)
+    try redmineBackupDump(config, sql: sql, termination: termination)
     do {
         _ = try RedmineArchive.regularSize(sql)
         try checkDumpTrailer(sql)
     } catch where RedmineBackupCause.classify(error) == .unknown {
         throw LocalWebError(.localized("redmine.database-dump-detail", [StoredMessage(error)]))
     }
+    run.event(.counts)
     let counts = try redmineCounts(db)
     run.trace?.saving(.collectFiles)
     run.event(.attachments)
     let rows = work.appending(path: "attachment-index")
     try captureRedmineAttachmentIndex(db, rows: rows)
+    run.event(.copyAttachments)
     let attachments = try RedmineAttachmentSnapshot.capture(context.attachments, work: work,
         archive: contents.appending(path: "files.tar.gz"), termination: termination)
+    run.event(.attachmentsCopied)
     guard let distribution = config.journal.distribution else { throw CreationMismatch() }
-    let versions = RedmineBackupManifest.Versions(redmine: distribution.version, ruby: rubyVersion, mariaDB: mariaVersion,
-                                                  bundler: bundleVersion, application: LocalStack.version)
+    let versions = RedmineBackupManifest.Versions(redmine: distribution.version, ruby: tools.ruby, mariaDB: mariaVersion,
+                                                  bundler: tools.bundler, application: LocalStack.version)
     return RedmineCapture(sql: sql, rows: rows, counts: counts, runtime: runtime, attachments: attachments,
                           versions: versions, charset: attributes[0], collation: attributes[1], distributionSHA256: distribution.sha256)
 }

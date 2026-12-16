@@ -517,6 +517,8 @@ struct RedminePanel: View {
                 .disabled(model.busy || status?.restoreRecoveryRequired == true)
         } else if progress.complete {
             Text(appText("redmine.install-done"))
+            Button(appText("redmine.save")) { model.saveRedmine(site.id) }
+                .disabled(status.map { !availability($0).canManage } ?? true)
         } else {
             ProgressView(progress.currentStage)
         }
@@ -699,7 +701,11 @@ struct RedminePanel: View {
         if activity.lastPublished == nil, let first = status.lastPublishedAt {
             LabeledContent(appText("redmine.run.first"), value: date(first))
         }
-        LabeledContent(appText("redmine.periodic-next"), value: activity.times?.retryLabel ?? activity.next.label)
+        if let first = activity.firstLabel(local: status.lastLocalSaveAt) {
+            Text(first)
+        } else {
+            LabeledContent(appText("redmine.periodic-next"), value: activity.times?.retryLabel ?? activity.next.label)
+        }
         LabeledContent(appText("redmine.pending"), value: String(activity.pendingCount))
         if activity.pendingCount > 0 {
             Text(appText("redmine.run.pending", site.id)).font(.callout).textSelection(.enabled)
@@ -1170,7 +1176,7 @@ struct RestoreProgressPanel: View {
             RestoreProgressView(progress: progress, service: service, locations: locations,
                 recoveryRequired: model.busy ? nil : status?.restoreRecoveryRequired,
                 start: canStart ? { if let site { model.controlRedmineSite(site, action: .start) } } : nil,
-                open: openAction, recover: recoveryAction, close: {
+                open: openAction, recover: recoveryAction, backup: backupAction, close: {
                     model.closeRestore(progress.id)
                     if inSheet { model.panel = nil }
                 })
@@ -1228,6 +1234,16 @@ struct RestoreProgressPanel: View {
         return { NSWorkspace.shared.open(url) }
     }
 
+    private var backupAction: (() -> Void)? {
+        guard progress.succeeded, let site, let status, status.installed, !model.busy,
+              status.unregistration == nil, !status.restoreRecoveryRequired else { return nil }
+        return {
+            model.closeRestore(progress.id)
+            if inSheet { model.panel = nil }
+            model.saveRedmine(site.id)
+        }
+    }
+
     private var recoveryAction: (() -> Void)? {
         guard !progress.importing, let site, !model.busy, status?.restoreRecoveryRequired == true else { return nil }
         return {
@@ -1245,6 +1261,7 @@ struct RestoreProgressView: View {
     var start: (() -> Void)?
     var open: (() -> Void)?
     var recover: (() -> Void)?
+    var backup: (() -> Void)?
     var embedded = false
     let close: () -> Void
     @State var expanded = false
@@ -1386,6 +1403,7 @@ struct RestoreProgressView: View {
             ForEach(progress.warnings, id: \.self) { warning in
                 Label(warning, systemImage: "exclamationmark.triangle").font(.callout)
             }
+            if let backup { Button(appText("redmine.save"), action: backup) }
             if let start { Button(appText("redmine.start"), action: start) }
             if let open { Button(appText("dashboardView.open-site"), action: open) }
         }

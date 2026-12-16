@@ -157,6 +157,22 @@ final class RedminePresentationTests: XCTestCase {
         XCTAssertEqual(RedmineImportStage.allCases.map(\.step), RestoreStep.hyperV)
     }
 
+    func testFirstBackupLabelExcludesLocalAndPendingBackups() {
+        let date = Date(timeIntervalSince1970: 1000)
+        let times = DashboardModel.RedmineBackupTimes(creationID: UUID(), retrying: false, deferred: false,
+            success: nil, next: date, failureDate: nil, failure: nil, firstSince: date - 300)
+        func activity(_ pending: Int) -> RedmineBackupActivity {
+            .init(history: nil, pendingCount: pending, next: .scheduled(date), times: times)
+        }
+        for language in ["ja", "en"] {
+            Localization.$languageOverride.withValue(language) {
+                XCTAssertTrue(activity(0).firstLabel(local: nil)?.contains(language == "ja" ? "初回" : "first") == true)
+                XCTAssertNil(activity(1).firstLabel(local: nil))
+                XCTAssertNil(activity(0).firstLabel(local: date - 30))
+            }
+        }
+    }
+
     func testNextBackupReasonsAndSchedule() {
         let date = Date()
         XCTAssertEqual(RedmineNextBackup.resolve(service: .running, next: date), .scheduled(date))

@@ -30,7 +30,7 @@ class DatabaseAccessTests(unittest.TestCase):
             ("Database.swift", "dump"), ("Database.swift", "replace"),
             ("Database.swift", "deleteWithRecovery"), ("LocalStack.swift", "startDatabase"),
             ("RedmineInstall.swift", "query"), ("RedmineServices.swift", "startRedmineDB"),
-            ("RedmineBackup.swift", "withRedmineReadLock"), ("RedmineBackup.swift", "captureRedmineBackup"),
+            ("RedmineBackup.swift", "withRedmineReadLock"), ("RedmineBackup.swift", "redmineBackupDump"),
             ("RedmineRestore.swift", "redmineSQLSandboxArguments"), ("RedmineRestore.swift", "importRedmineSQL"),
             ("SiteBackupRedmine.swift", "captureFullRedmine"),
         })
@@ -81,6 +81,10 @@ class DatabaseAccessTests(unittest.TestCase):
         self.assertRegex(redmine_source("Backup"),
                          r"(?s)func withRedmineReadLock.*?guard .*?ownsSchema\(\).*?client.executableURL")
         self.assertIn('withRedmineReadLock(config, termination: termination)', redmine_source("Backup"))
+        dump = redmine_source("Backup").split("private func redmineBackupDump(", 1)[1].split("\n}", 1)[0]
+        self.assertEqual(dump.count("command("), 1)
+        self.assertIn('sql == nil ? ["--no-defaults", "--version"] : [', dump)
+        self.assertIn("outputFile: sql", dump)
         restore = redmine_source("Restore")
         sandbox_probe = restore.split("func redmineSQLSandboxArguments(", 1)[1].split("\n}", 1)[0]
         self.assertEqual(sandbox_probe.count("command("), 1)
