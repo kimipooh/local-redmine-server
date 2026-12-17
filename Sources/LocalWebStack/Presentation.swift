@@ -511,6 +511,10 @@ struct RedmineServiceObservation: Equatable {
     static func withServiceGuidance(_ reason: String) -> String {
         // Core diagnostics and persisted startup failures can already direct users to this menu.
         if reason.localizedCaseInsensitiveContains(appText("redmine.logs")) { return reason }
+        // This diagnostic also appears inside parentheses in saved errors. Punctuate it only here.
+        if Localization.language == "ja", reason.hasSuffix(Localization.text("model.creation-id-does-not-match-or-origin", arguments: [])) {
+            return appText("redmine.state-check-guidance", reason + "。")
+        }
         return appText("redmine.state-check-guidance", reason)
     }
 

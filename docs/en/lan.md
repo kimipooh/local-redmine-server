@@ -17,7 +17,7 @@ On the Mac running Redmine, use **Open Site** or `http://localhost:<port>`. The 
 
 For a new site, if the saved settings enable LAN publishing and the startup check cannot confirm that the initial administrator password has changed, Redmine runs on this Mac only. Change the password, choose **Recheck LAN Publishing** and restart.
 
-If sign-in fails both locally and over the LAN, check backup progress in site details. If the site shows **Paused for backup**, wait for Redmine to resume and reconnect.
+If sign-in fails both locally and over the LAN, check backup progress in site details. If the site shows **Paused for backup**, wait for Redmine to resume and reconnect. The pause depends on the amount of data and the environment.
 
 ## Firewall and connection checks
 

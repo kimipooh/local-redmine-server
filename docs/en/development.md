@@ -20,13 +20,18 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s Tests/ReleaseScriptsTe
 
 Swift service tests use local sockets and need a short temporary path. The Python suite inspects release binaries and must use the release build’s root. With a writable output directory in `LOCALREDMINE_SCREENSHOTS_DIR`, the Swift screenshot tests render both GUI languages and help, including the dark appearance of help.
 
-Run these tests to regenerate English and Japanese screenshots with synthetic data. The first renders the schedule, run history with an unpublished generation, integrity report, dashboard and mock 7.0.999 trial result. The second includes a backup in progress, a failed backup, a quit backup and a Hyper-V import in progress. Review the images and copy only the guide PNGs into `docs/screenshots/`.
+Render the schedule, history, dashboard, integrity report, mock trial, operations and help with synthetic data. Inspect both languages, including light and dark help and all five diagrams. Check the fixed actions and scrollable details at 800 × 520. Copy only the guide PNGs to `docs/screenshots/`. For first launch and Add Site, use a disposable Redmine-only app with separate preferences and a sample folder name. Check every image for private paths, clipped text and overlap.
 
 ```sh
 export LOCALREDMINE_SCREENSHOTS_DIR="$(mktemp -d /tmp/lrs-shots.XXXXXXXX)"
 scripts/swiftpm.sh test --no-parallel --filter DashboardScreenshotsTests.testRenderBackupScreenshots
 scripts/swiftpm.sh test --no-parallel --filter DashboardScreenshotsTests.testRenderOperationScreenshots
+scripts/swiftpm.sh test --no-parallel --filter DashboardScreenshotsTests.testRenderHelpScreenshots
 ```
+
+For the guide, frame the dashboard at 1040 × 755 and the Hyper-V progress view on its own at 660 × 575 to show all ten steps. In the app, scroll the step list to see the rest.
+
+When testing recovery, interrupt only disposable operations. Compare `temporaryData` before and after `redmine recover`. Verify that unmarked folders and recovery data remain intact. Before signalling a process the app checks the PID, start time and executable. macOS can still reuse a PID between that check and the signal.
 
 For GUI integration tests, use a disposable app, an empty Data Folder, and a short path for the Local Environment Folder. Launch with `open -n --env LOCALREDMINE_HOME=<runtime> --env LOCALREDMINE_PREFERENCES_FILE=<preferences> <app>`. Use unused ports. See [CLI and folders](setup.md#cli) and `scripts/verify-redmine.sh` for Redmine integration tests. Use the official Redmine archive and gems, or pass `--archive` and `--gem-cache` with compatible local inputs where supported.
 
@@ -59,9 +64,9 @@ The stable package is ad-hoc signed. The verifier extracts it and checks app ide
 The packager also places the ZIP and its `<zip>.sha256` file in the repository according to the release metadata. Run `shasum -a 256 -c <zip>.sha256` in the destination directory, substituting the ZIP filename for `<zip>`.
 
 - **Stable** — keep official artifacts directly in `releases/`. To change the build number without changing the version or ZIP name, pass `--build-revision N` and set `LOCALREDMINE_BUILD_REVISION=N` when running the verifier separately.
-- **Verify** — use `--channel verify --verify-number N`. These artifacts go in `releases/tests/`. Never mix the two channels or attach verify artifacts to a GitHub Release. For 1.2.0, `--verify-number 1` produces build `5.2.1` in `LocalRedmineServer-1.2.0-macos-arm64-test-5.2.1.zip`.
+- **Verify** — use `--channel verify --verify-number N`. These artifacts go in `releases/tests/`. Never mix the two channels or attach verify artifacts to a GitHub Release.
 
-Packaging stops if the destination ZIP or checksum already exists. Never delete earlier artifacts without the maintainer’s instruction. When replacing an official build, move the previous ZIP and checksum together to `releases/superseded/<version>-<first 8 hex of SHA-256>/` using the previous ZIP’s digest, as for 1.0.0.
+Packaging stops if the ZIP or checksum already exists. Preserve both files and follow the maintainer’s instructions before replacing an official build.
 
 If placement fails, the release is incomplete and the verified ZIP remains in `dist/`. Resolve the destination conflict without deleting earlier artifacts, then repackage with a new `--output-dir` under `dist/` — never run `place` manually on an unverified ZIP.
 

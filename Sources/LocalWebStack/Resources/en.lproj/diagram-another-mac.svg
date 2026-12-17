@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 704 352" width="100%" lang="en">
   <title>Move a site to another Mac</title>
-  <desc>Stop Apache and Puma, choose Save to the Shared Folder and check publication. Wait for the entire Data Folder to finish copying or syncing before restoring. After handoff use the site only on the destination Mac.</desc>
+  <desc>Stop Apache and Puma, choose Create Handoff Backup and check publication. Wait for the entire Data Folder to finish copying or syncing before restoring. After handoff use the site only on the destination Mac.</desc>
   <style>
     text { font: 16px -apple-system, system-ui, sans-serif; fill: #192e43; text-anchor: middle }
     .heading { font-size: 18px; font-weight: 700 }
@@ -22,8 +22,8 @@
   <text x="95" y="62">Stop Apache</text>
   <text x="95" y="82">and Puma</text>
   <path d="M95 89V101m-6-7 6 7 6-7"/>
-  <text class="heading" x="95" y="123">Save to the</text>
-  <text class="heading" x="95" y="145">Shared Folder</text>
+  <text class="heading" x="95" y="123">Create Handoff</text>
+  <text class="heading" x="95" y="145">Backup</text>
   <text x="95" y="174">Check publication</text>
   <text x="95" y="201">After handoff,</text>
   <text x="95" y="221">stop using this site</text>
@@ -47,7 +47,7 @@
   <text x="592" y="81">required software</text>
   <text x="592" y="107">Choose that Data Folder</text>
   <text x="592" y="129">Reload</text>
-  <text class="heading" x="592" y="156">Restore on this Mac</text>
+  <text class="heading" x="592" y="156">Restore on This Mac</text>
   <text x="592" y="181">Watch progress</text>
   <text x="592" y="213">Start → Check the site</text>
 

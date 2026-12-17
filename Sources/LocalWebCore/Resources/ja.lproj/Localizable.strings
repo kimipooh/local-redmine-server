@@ -506,7 +506,7 @@
 "cli.help.email" = "メール";
 "cli.help.language-code" = "言語コード";
 "cli.help.mamp-folder" = "MAMP サイトフォルダ";
-"cli.help.minimum-version" = "共有先を利用するすべての Mac を 0.7.1 以降にしてから使ってください。旧版との同時書き込みは対象外です。";
+"cli.help.minimum-version" = "サイトは一度に 1 台の Mac で運用します。発行後、データ保存フォルダ全体の同期が終わってから引き継いでください。";
 "cli.help.output-language" = "CLI の出力言語は macOS の優先言語設定に従います。";
 "cli.help.relative-path" = "相対パス";
 "cli.help.resume-deletion" = "一覧に表示された、この Mac の中断した削除を完了します。";
@@ -996,7 +996,11 @@
 "redmine.save-publication-failed" = "ローカルに保存済み。データ保存フォルダへの発行に失敗：%1$@";
 
 "cli.backup-schedule-usage" = "localredmine backup schedule show [--site <id>]、backup schedule set [--enabled true|false] [--interval-seconds <seconds> | --at HH:mm [--days daily|mon,tue,...]] [--keep <count>]、または backup schedule set --site <id> --keep <count> を使用してください。";
-"cli.help.backup-schedule" = "毎日なら --at 02:00、平日ならさらに --days mon,tue,wed,thu,fri を指定します。GUI アプリを開いたまま通常サイトを稼働させてください。";
+"cli.help.status" = "status で localVerifiedGenerations と、残っていれば temporaryData を確認できます。表示だけで削除はしません。";
+"cli.help.save" = "今すぐ保存し、データ保存フォルダへの発行を試みます。クラウド同期の完了は別途確認してください。";
+"cli.help.backup-schedule" = "GUI アプリを開いたまま通常サイトを稼働させます。初回は通常稼働を初めて確認してから設定間隔後（既定 24 時間）、--at 02:00 なら次の 02:00 です。平日だけなら --days mon,tue,wed,thu,fri を加えます。";
+"cli.help.restore" = "データ保存フォルダや sites.json がないときは、導入済みサイトを停止し、status で対応するローカル世代を選びます。復元するとローカルデータが置き換わります。";
+"cli.help.recover" = "中断した復元を復旧し、所有者と未使用を確認できた作業フォルダを片付けます。手動削除の前に temporaryData の内容を確認してください。";
 "redmine.invalid-schedule-file" = "定期バックアップの設定が不足しているか不正です。redmine-backup-schedule.json を確認してください。";
 "redmine.invalid-calendar-time" = "現地時刻を 00:00〜23:59 の範囲で半角数字とコロン（HH:mm）で入力してください。";
 "redmine.invalid-calendar-days" = "曜日を重複せずに 1 つ以上選択してください。";

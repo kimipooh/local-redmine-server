@@ -506,12 +506,12 @@
 "cli.help.email" = "email";
 "cli.help.language-code" = "language-code";
 "cli.help.mamp-folder" = "MAMP-site-folder";
-"cli.help.minimum-version" = "Upgrade every Mac using the shared folder to version 0.7.1 or later. Concurrent writes from older versions are unsupported.";
+"cli.help.minimum-version" = "Use the site on one Mac at a time. After publication, wait for the entire Data Folder to finish syncing before handoff.";
 "cli.help.output-language" = "The CLI output language follows your macOS language preferences.";
 "cli.help.relative-path" = "relative-path";
 "cli.help.resume-deletion" = "Finish a listed interrupted deletion on this Mac.";
 "cli.help.series" = "series";
-"cli.help.shared-root" = "Use --shared-root to specify the data folder on this Mac.";
+"cli.help.shared-root" = "Use --shared-root to specify the Data Folder on this Mac.";
 "cli.help.username" = "username";
 "cli.home-required" = "--home requires a path";
 "cli.htdocs-usage" = "Use htdocs start [--php <series>]";
@@ -996,7 +996,11 @@
 "redmine.save-publication-failed" = "Saved locally. Publishing to the Data Folder failed: %1$@";
 
 "cli.backup-schedule-usage" = "Use localredmine backup schedule show [--site <id>], backup schedule set [--enabled true|false] [--interval-seconds <seconds> | --at HH:mm [--days daily|mon,tue,...]] [--keep <count>], or backup schedule set --site <id> --keep <count>.";
-"cli.help.backup-schedule" = "Use --at 02:00 for daily backups or add --days mon,tue,wed,thu,fri for weekdays. Keep the GUI open and the regular site running.";
+"cli.help.status" = "Status lists localVerifiedGenerations and any temporaryData. It does not clean up files.";
+"cli.help.save" = "Save now and try to publish to the Data Folder. Check cloud sync separately.";
+"cli.help.backup-schedule" = "Keep the GUI open and the regular site running. The first interval (default 24 hours) starts at first confirmed normal operation. With --at 02:00 the first backup is at the next 02:00. Add --days mon,tue,wed,thu,fri for weekdays.";
+"cli.help.restore" = "If the Data Folder or sites.json is missing, stop the installed site and choose a matching local generation from status. Restore replaces local data.";
+"cli.help.recover" = "Recover an interrupted restore and clean up verified unused work folders. Check remaining temporaryData before any manual deletion.";
 "redmine.invalid-schedule-file" = "The backup schedule is incomplete or invalid. Check redmine-backup-schedule.json.";
 "redmine.invalid-calendar-time" = "Enter a local time from 00:00 to 23:59 using two digits for each part (HH:mm).";
 "redmine.invalid-calendar-days" = "Select at least one weekday. Each day can appear only once.";

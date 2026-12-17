@@ -4,35 +4,24 @@ English · [日本語](CHANGELOG.ja.md)
 
 ## 1.2.0 - Unreleased
 
-- Choose **Use Only on This Mac** to create a dedicated Data Folder beside the Local Environment Folder. If the Data Folder or its registry is missing, you can check local backups and restore a stopped installation. Permission and registration errors are shown separately.
-- You can stop a running site when its local identity is verified and the registry is unavailable. A read-only Data Folder still allows startup and local backups.
-- Progress and actions stay visible at 800 × 520 while details scroll. Help opens in a resizable window. The app distinguishes local saves, publication to the Data Folder and cloud sync.
-- The app quits without a confirmation dialog once all required backups, publication, service recovery and cleanup have succeeded. It reports unverified service states and shows saved generations and next steps if anything needs attention. The quit log records why sites were skipped.
-- After a stop failure, **Retry** backs up running sites again unless you chose **Quit Without Saving**. If checks fail before services pause, you can confirm that you want to skip the backup. If publication and service recovery succeeded and only workspace cleanup failed, you can quit anyway.
-- A verified database-only LaunchDaemon keeps MariaDB running when the app quits. **Stop** is available while a LaunchAgent retries automatic startup. Before sending a signal, the app checks the PID, process start time and executable. macOS can still reuse a PID between the check and the signal.
-- The first periodic backup now uses the first confirmed normal run after creation, import or restore. Interval backups wait one full interval. Time-of-day backups skip earlier slots. You can also choose **Back Up Now** on completion.
-- Running sites now check backup tools and Rails settings before pausing Redmine. If the configuration inputs change, the backup reads the settings again while paused. The app checks for a response more frequently on resume.
-- After an interruption, the app and `redmine recover` remove verified, unused temporary data from restores, integrity checks and backups. Site details and `redmine status` show remaining folders and their sizes by site, including folders from earlier versions. Site details hide folders still in use.
-- Start and automatic startup check that the previous services have exited before clearing stale records, including records from earlier versions. Interrupted imports can recover their own temporary database on retry or discard.
-- Quit and periodic backups skip sites confirmed stopped, even after an interrupted restore. The restore record stays in place. Quit still reports a failure if it cannot confirm that a managed database has stopped.
-- LaunchAgent and LaunchDaemon retry recovery for about a minute before recording the error and waiting. After you resolve the cause, **Stop** and **Recover interrupted restore** now work even when records refer to the waiting LaunchAgent itself.
-- Fixed manual backup after interruption and local restore from the CLI when the Data Folder is missing. Cancellation after the shared receipt is in place now lets verification finish.
-- You can cancel waits for publication and cleanup in the shared folder. After choosing **Quit Without Saving…**, you can cancel quitting until service shutdown starts.
-- Recent runs and periodic backup warnings follow execution order even if the clock moves back. Only missing runs recovered after an interruption are inserted by time.
+### Set up and schedule backups
 
-- When only a local receipt remains, republication checks the registered destination, generation, size, SHA-256 and archive format. Recovery now checks stale supervisor and database records and places interrupted backups in chronological order.
-- Quit shows what a backup is waiting for and lets you cancel the wait or a Hyper-V inspection or import. Recovery warnings no longer imply early backup success. Quit errors after skipping a backup show the current failure.
+- **Use Only on This Mac** creates a dedicated Data Folder beside the Local Environment Folder. Help opens in a separate, resizable window.
+- Schedule periodic backups by interval or local time, daily or on selected days. The first interval starts when the app first confirms normal operation. The default can leave you without a backup for 24 hours. Choose **Back Up Now** after creation, import or restore to save immediately.
+- While the app is open and the regular site is running, a time-of-day schedule catches up only the latest missed time. Failed backups retry up to three times at five-minute intervals.
 
-- Schedule periodic backups at a fixed local time every day or on selected days. A 24-hour interval still counts from the last success. Version 1.1.0 treats a time-of-day schedule as a 24-hour interval.
-- While the GUI app and a regular site are running, time-of-day backups catch up only the latest missed time. Failed backups, including preflight failures, retry up to three times at five-minute intervals. The retry count and deadline survive a restart. A newer scheduled time takes priority.
-- **Save and restore** shows recent runs on this Mac, the last attempt, the last successful local save and publication, unpublished generations and the date, weekday and time of the next backup or the reason for waiting. The site list flags failed or interrupted periodic backups.
-- Check one generation at a specific location with **Check Integrity** in **Save and restore** or `redmine verify-generation` in the CLI. You can check copies missing from the restore list without changing the site. If temporary files cannot be removed, the check fails and the CLI exits with code 1.
-- Both periodic schedules wait 60 seconds after the app detects a fully running site. Web access, including sign-in, now pauses only for the database dump and attachment capture. Compression, verification and publication normally follow resumption. Capture can take longer if the volume cannot clone attachments.
-- Manual, periodic and quit backups, publication, integrity checks and Hyper-V imports show steps, elapsed time, measured progress where available and results. **Cancel Backup** is available while quitting, including while waiting for a periodic backup.
-- Check local save, service recovery and shared folder publication separately. Failure messages and recent runs give cause-specific instructions, with recovery first if it also failed. Match the operation ID in **Show Details** to the site’s `logs/operations.log`.
-- After an unexpected exit, the app marks unfinished backups as interrupted once it confirms that no save holds the lock. Earlier good generations remain available.
-- Start checks for stale service records after a power loss. Stop can shut down verified services that outlived their supervisor. The next backup removes verified temporary folders from interrupted saves. Run history now records recovery immediately, and diagnostics identify database dump failures and the time of the quit request.
-- Site ID suggestions for saved generations and Hyper-V folders now load in the background. Changing the selection discards earlier suggestions and errors, and typing an ID preserves it.
+### Follow a backup or import
+
+- **Backup and Restore** shows recent runs on this Mac, the next backup and unpublished generations. Check local save, service recovery and publication separately. **Check Integrity** or `redmine verify-generation` checks a specific copy before restore.
+- Backup checks begin before Redmine pauses. Web access pauses during database and attachment capture. Compression, verification and publication normally follow resumption.
+- Backups, publication, integrity checks and Hyper-V imports show the current step, elapsed time and results. Scroll for details while controls stay visible. Import suggests a site ID in the background and keeps any ID you enter.
+
+### Quit and recover
+
+- The app quits automatically when required backups, publication, recovery and cleanup succeed or there is nothing to back up and checks pass. If anything needs attention, review saved generations and next steps. You can cancel a backup or a Hyper-V inspection or import while quitting.
+- If the Data Folder or its registry is missing, check and restore local generations on a stopped installation in the app or CLI. You can stop verified services when the registry is inaccessible. Read-only access still allows startup and local saves.
+- After an interruption, startup checks stale service records. You can stop a LaunchAgent during retries. A verified database-only LaunchDaemon can keep MariaDB running after quit.
+- The app and `redmine recover` clean up verified unused work folders. Site details and `redmine status` identify remaining temporary data, including older folders requiring manual review.
 
 ## 1.1.0 - 2026-12-13
 

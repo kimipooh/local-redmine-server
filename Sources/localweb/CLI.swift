@@ -754,8 +754,11 @@ struct CLI {
           redmine trial-backups --site <id>
           redmine try-update --site <id> --generation <uuid> [--version <version>] [--cipher-key-file <path>]
               [--archive <tar.gz>] [--gem-cache <directory>]
-          redmine <start|stop|restart|status|agent-register|agent-unregister> --site <id>
+          redmine <start|restart|agent-register|agent-unregister> --site <id>
+          redmine <stop|status> --site <id> [--json]
+            \(cliText("help.status"))
           redmine save --site <id>
+            \(cliText("help.save"))
           backup schedule show [--site <id>]
           backup schedule set [--enabled true|false] [--interval-seconds <seconds> | --at HH:mm [--days daily|mon,tue,...]] [--keep <count>]
           backup schedule set --site <id> --keep <count>
@@ -764,7 +767,9 @@ struct CLI {
           redmine verify-generation --site <id> --generation <uuid> --source pending|retained|shared|legacy [--json]
             \(cliText("help.verify-generation"))
           redmine restore --site <id> --generation <uuid> [--archive <file>] [--gem-cache <folder>] [--cipher-key-file <file> | --without-cipher-key]
+            \(cliText("help.restore"))
           redmine recover --site <id>
+            \(cliText("help.recover"))
           redmine lan --site <id> [--auto [--interface <name|default>] | --address <ip> --port <port> --allow <ip-or-cidr,...>]
               [--enable | --off]
           redmine lan-candidates --site <id> [--json]

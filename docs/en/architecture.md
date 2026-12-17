@@ -4,7 +4,7 @@
 
 Redmine is a website for tracking projects and issues. Local Redmine Server sets up and manages that website on your Mac. Use the dashboard to run a site and your browser to work on it. Initially only this Mac can connect. You can allow other devices on your local network (LAN).
 
-The live site stays in the Local Environment Folder. Your chosen Data Folder holds registrations and backups. Once installed, you can work locally offline. Connect to the internet to create sites, check for updates and fetch missing software during restore.
+The live site stays in the Local Environment Folder. The Data Folder holds registrations and backups. Once installed, you can work locally offline. Connect to the internet to create sites, check for updates and fetch missing software during restore.
 
 ## Opening a page and starting the site
 
@@ -24,9 +24,11 @@ When you open an issue, your browser asks this Mac for a page. When you click **
 
 - **App**. You can replace the app in Applications. It contains the tools and help. Your site data stays in the two folders below.
 - **Local Environment Folder**. This Mac runs each site from `redmine/<site ID>/` here. It holds Redmine, Ruby libraries called gems, live MariaDB files, attachments, settings, service secrets and logs. The default is `~/Documents/LocalRedmine`. Never share or sync this folder. If Documents syncs, choose an unsynced location in **Settings → Choose Local Environment Folder…** and reopen the app before creating a site.
-- **Data Folder**. The folder you choose holds site registrations in `sites.json` and saved versions of each site, called **generations**. A registration lets the app list a site even before its data is restored on this Mac.
+- **Data Folder**. This holds site registrations in `sites.json` and saved versions of each site, called **generations**. A registration lets the app list a site even before its data is restored on this Mac.
 
-The Local Environment Folder holds the schedule in `config/redmine-backup-schedule.json`. Under `redmine/<site ID>/state/`, each site keeps its run history in `backup-runs.json` and tracks processed dates and retries for time-of-day backups in `backup-calendar.json`. These files stay on this Mac and are excluded from saved generations.
+**Saving** creates or reuses a verified generation on this Mac. **Publishing** writes and verifies a copy in the Data Folder, even when that folder is local. **Syncing** transfers files between devices through a separate service. Check that service before using the generation on another Mac.
+
+The Local Environment Folder holds the schedule in `config/redmine-backup-schedule.json`. Under `redmine/<site ID>/state/`, each site keeps its run history in `backup-runs.json`, its first confirmed run in `backup-baseline.json` and time-of-day attempts and retries in `backup-calendar.json`. These files stay on this Mac and are excluded from generations.
 
 Each site keeps a local backup and publication log in `logs/operations.log`. Each entry identifies the operation, site and generation when known. It records the time, trigger, step, elapsed time, pause, recovery and cleanup results, and cause codes. If a size or count limit is exceeded, it also records the measurement and limit. It excludes command output, raw error messages, SQL, attachment names, issue text, cookies, passwords, tokens and absolute paths.
 

@@ -8,43 +8,51 @@ A generation is a saved point in the site’s history. It includes a database ex
 
 ## Manual, periodic, and quit backups
 
-- **Manual**. In **Save and restore**, click **Back Up Now** before a change you may want to undo. A stopped site can use a temporary database process. Unchanged data may reuse a verified generation.
-- **Periodic**. Choose a schedule in Settings → Periodic Backups and click Apply Schedule. Check the last result and next backup for each site in Save and restore.
+- **Manual**. In **Backup and Restore**, click **Back Up Now** before a change you may want to undo. A stopped site can use a temporary database process. Unchanged data may reuse a verified generation.
+- **Periodic**. Choose a schedule in Settings → Periodic Backups and click Apply Schedule. Check the last result and next backup for each site in Backup and Restore.
 - **On quit**. Closing the window or choosing **Quit Local Redmine Server** triggers a separate backup even with periodic backups off. Both automatic modes cover running regular sites only. They skip stopped sites, database-only operation and test sites. If saving fails on quit, retry or cancel quitting to investigate before leaving without a backup.
 
 ### Backup progress and web access
 
 Select the site to follow a manual or periodic backup. On quit, the app saves one site at a time. Look for the step marked **In progress** and check the elapsed time. The overall bar counts completed steps. Steps vary in duration, so the bar cannot predict the time remaining. The bar for the current step shows how much work is done when the total is known.
 
-- **Manual, periodic and quit backups**. Checking before saving → Pausing Redmine → Saving the database → Collecting attachments → Resuming Redmine → Creating backup files → Verifying the backup → Saving to the shared folder → Cleaning up. Stopped sites skip the pause and resume steps. Reusing a generation also skips any unnecessary steps.
-- **Publish**. Checking before saving → Saving to the shared folder.
+- **Manual, periodic and quit backups**. Checking before saving → Pausing Redmine → Saving the database → Collecting attachments → Resuming Redmine → Creating backup files → Verifying the backup → Publishing to the Data Folder → Cleaning up. Stopped sites skip the pause and resume steps. Reusing a generation also skips any unnecessary steps.
+- **Publish to Data Folder**. Checking before saving → Publishing to the Data Folder.
 - **Check Integrity**. Checking registration and receipt → Checking the backup file → Unpacking the backup → Checking the data → Cleaning up. Review the report for checks performed and checks still outstanding.
 
 ![Step 7 of a manual backup. Redmine has resumed and the app has verified 28 MB of 90 MB.](../screenshots/backup-progress-en.png)
 
-**If you cannot sign in, wait for Redmine to resume.** On a running site, Puma pauses only while the app dumps the database and collects attachments. During **Paused for backup**, Redmine cannot handle requests, including sign-ins, on this Mac or over the LAN. You may see HTTP 503. Once **Resuming after backup** ends and the site is running, you can use it again.
+**If you cannot sign in, wait for Redmine to resume.** On a running site, the app checks backup tools and Rails settings before pausing Puma for the database dump and attachment capture. If settings change, it checks them again during the pause. During **Paused for backup**, Redmine cannot handle requests, including sign-ins, on this Mac or over the LAN. You may see HTTP 503. Once **Resuming after backup** ends and the site is running, you can use it again.
 
 Normally the app clones the attachments, then compresses, verifies and publishes the backup after Redmine resumes. On a volume that cannot clone the files, the app creates the attachment archive during capture. This can extend the pause. Its duration depends on the data and the environment.
 
 ### While waiting to quit
 
-With a large site, a quit backup can take more than a minute. **Do not force quit during a backup**, even if the app seems unresponsive. Watch the site name, current step and measured progress, or click **Cancel Backup**. You can also cancel a running periodic backup or stop waiting for another backup or operation to finish. Wait for the recovery attempt and cleanup, then choose **Retry**, **Cancel Quit** or **Quit Without Saving…** when prompted.
+Closing the window starts the quit process. The app quits without a dialog when required backups, publication, service recovery and cleanup succeed, or when there are no eligible sites and all checks pass. If the app cannot verify a service state, it asks you to review it. Running Redmine sites can stay online.
+
+**Do not force quit.** Follow the current step and scroll for details. Use **Cancel Backup** to stop a backup or cancel a wait, including a wait for a periodic backup. Allow recovery and cleanup to finish.
+
+If prompted, check each saved generation, publication and service status. Use **Open Logs** to investigate. Choose **Retry** to try again or **Cancel Quit** to return to the app. If offered, **Quit Without Saving…** skips the backup after confirmation. **Quit Anyway** is for a published backup with a remaining service recovery or workspace cleanup problem. Resolve that problem before relying on the site. If shutdown checks fail, you cannot skip them.
 
 If you quit during a Hyper-V inspection or import, wait for it to finish or choose **Cancel inspection or import**. The quit backup follows. Inspection alone creates no import record. Cancelling before registration removes the temporary site and its import record. If the import fails after a record is created, the record remains for retry or discard. If cleanup fails, the record and part of the temporary site may remain. Check the error, resolve the cause and retry or discard the import. Leave the source folder intact.
 
-You can cancel while waiting for publication or cleanup to finish in the shared folder. After choosing **Quit Without Saving…**, use **Cancel Quit** to return to the app while it waits for a lock. Once service shutdown begins, wait for it to finish.
+You can cancel while waiting for publication or cleanup to finish in the Data Folder. After choosing **Quit Without Saving…**, use **Cancel Quit** to return to the app while it waits for a lock. Once service shutdown begins, wait for it to finish.
 
 ![Quit backup creating backup files, with the step list and Cancel Backup button visible](../screenshots/backup-quit-en.png)
 
 ### Schedule periodic backups
 
-Backup interval counts from the last successful save. New setups start enabled at 24 hours. Choose 30 minutes or 1, 3, 6, 12 or 24 hours. The app also preserves custom CLI intervals such as 73 seconds. Changing only the interval or retention count in a 1.1.0 schedule keeps its three-key format (`enabled`, `intervalSeconds`, `keep`).
+**Need a backup now?** Choose **Back Up Now** on completion or in **Backup and Restore**. Until the first scheduled backup, you may have no backup for a full interval (24 hours by default).
 
-Time of day uses one local time (HH:mm) on this Mac, every day or on one or more selected days. Settings shows the next date, weekday and time. A daily 02:00 backup stays at 02:00 even if yesterday’s backup ran late. If daylight saving time skips that time, the backup runs at the first valid time afterward. If the time repeats, only the first occurrence counts.
+In **Settings → Periodic Backups**, select **Enable periodic backups**, choose a schedule and click **Apply Schedule**. The default is enabled. Keep the app open and the regular site running. If either is closed or stopped, the wait can be longer.
+
+**Backup interval** starts when the app first confirms normal operation after creation, import or restore. For example, if it first confirms this at 10:00 on Monday, the first 24-hour backup is due at 10:00 on Tuesday. Restarting the app keeps that starting time. Later intervals count from the last successful backup. Choose 30 minutes or 1, 3, 6, 12 or 24 hours. Custom CLI intervals are preserved.
+
+**Time of day** uses the next selected local time after the first confirmation. Earlier times are skipped. Choose one time (HH:mm) every day or on selected days. At 02:00 daily, a late backup does not shift tomorrow’s 02:00 backup. If the clock skips that time, the first valid time afterward applies. If it repeats, only the first occurrence counts.
 
 Both schedules require the GUI to be open and a regular site to be fully running. Closing the window or quitting the app stops periodic backups. The supervisor or a LaunchAgent can keep the site running. Sites managed by a LaunchAgent stop at logout.
 
-After the app detects full operation, it waits 60 seconds before starting any periodic backup, including one already due. Stopped sites, database-only operation and test sites are excluded. Choose a quiet time for backups.
+After the app detects full operation, it waits one minute before starting any periodic backup, including one already due. Stopped sites, database-only operation and test sites are excluded. Choose a quiet time for backups.
 
 After sleep or a restart, a time-of-day schedule catches up at most once, for the latest missed time. It skips times before activation, while disabled, before the app first saw the site in this mode or before a restore. A successful backup that began capturing data at or after the scheduled time counts, including a manual or quit backup. Publication must also succeed when configured. If the Mac’s clock moves back, the app warns you and ignores future backup timestamps when checking for an equivalent save. When a scheduled backup starts after the clock is corrected, the app discards attempts recorded for a date still in the future, allowing up to four fresh attempts when that date arrives.
 
@@ -69,25 +77,25 @@ To return to a 24-hour interval, run `localredmine backup schedule set --interva
 
 ### Check backup results
 
-**Check the local save, service recovery and publication separately.** Once capture succeeds, saving and publication continue even if the app cannot confirm that Redmine has resumed. A successful backup can leave the site unavailable. A failed publication can still leave a valid local save.
+**Check the local save, service recovery and publication separately.** Once capture succeeds, saving and publication continue even if the app cannot confirm that Redmine has resumed. Even after a successful backup, confirm the site is available. A failed publication can still leave a valid local save.
 
 On failure, read **Cause**, **Service recovery** and **Next step**. If recovery also failed, check the service logs and site status first. Start Redmine if stopped, then address the backup problem. Use **Show Details** for the operation ID, step times and any error or cleanup information. Click **Open Log** and look for the same ID.
 
 ![Periodic backup with insufficient space and failed recovery. The next step lists service checks before freeing disk space.](../screenshots/backup-failure-en.png)
 
-In **Save and restore**, check the last attempt, last successful local save and last successful publication separately. Reusing a verified generation counts as a local save. Publication confirms that the shared folder contains a verified copy. Cloud sync to another Mac may still be in progress. A failed step leaves its previous success time intact. Earlier versions have no attempt time.
+In **Backup and Restore**, check the last attempt, last successful local save and last successful publication separately. Reusing a verified generation counts as a local save. Publication confirms that the Data Folder contains a verified copy. Cloud sync to another Mac may still be in progress. A failed step leaves its previous success time intact. Earlier versions have no attempt time.
 
-The app shows the date, weekday and time of the next backup or explains why the site is excluded or waiting. A warning in the site list flags a failed or interrupted periodic backup, even after a restart. Select the site and check the failed step in **Save and restore**. If generations are unpublished, check shared folder access and free space, then click **Publish** or run `localredmine redmine publish --site <id>` on the original Mac. Publishing alone leaves the backup interval unchanged.
+The app shows the date, weekday and time of the next backup or explains why the site is excluded or waiting. A warning in the site list flags a failed or interrupted periodic backup, even after a restart. Select the site and check the failed step in **Backup and Restore**. If generations are unpublished, check Data Folder access and free space, then click **Publish to Data Folder** or run `localredmine redmine publish --site <id>` on the original Mac. Publishing alone leaves the backup interval unchanged.
 
 Expand **Recent runs on this Mac** for the trigger, start time, duration, result, short generation ID, source Mac, compressed size and whether the generation was new or reused. A missing source name appears as Unknown. Each site keeps up to 50 entries (128 KiB) locally. Removing old entries leaves saved generations, last success times and scheduling state intact. The app preserves a damaged history file before starting a new one.
 
-![Save and restore showing the last attempt, save and publication times, an unpublished generation and expanded recent runs](../screenshots/backup-en.png)
+![Backup and Restore showing the last attempt, save and publication times, an unpublished generation and expanded recent runs](../screenshots/backup-en.png)
 
 If you see **The previous backup was interrupted**, follow the [recovery checks](troubleshooting.md#if-the-app-seems-unresponsive-during-backup). See [what the site records](architecture.md) in `logs/operations.log`.
 
 ## Keep generations and open the destination
 
-**Open Backup Folder** opens `redmine-backups/<site ID>/` in Finder. Publication means the app has written the generation to the Data Folder. A pending local save is still on this Mac. **Change…** under **Periodic Backups** selects the Data Folder for registrations and backups together. This setting applies to all sites and does not move existing backups. The app refuses to switch while the old folder exists or local site workspaces remain. To use a different Data Folder, choose a separate Local Environment Folder in Settings and reopen the app.
+**Open Backup Folder** opens `redmine-backups/<site ID>/` in Finder. Publication means the app has written and verified the generation in the Data Folder. A pending local save is still on this Mac. **Change…** under **Periodic Backups** selects the Data Folder for registrations and backups together. This setting applies to all sites and does not move existing backups. The app refuses to switch while the old folder exists or local site workspaces remain. To use a different Data Folder, choose a separate Local Environment Folder in Settings and reopen the app.
 
 **Generations to keep** overrides the default of 7 for a site (range 1–30). After a successful save, verification and publication, cleanup removes the oldest eligible archives in the Data Folder first. Changing the number alone deletes nothing. The latest generation in each branch, the restore source and pending saves are protected, so more may remain.
 
@@ -97,7 +105,7 @@ Verified older generations in `db-dumps/.redmine/<site ID>/` remain available as
 
 ## Check a copy before restoring
 
-In **Save and restore → Check Integrity**, match the generation UUID and location, then click **Check Integrity** on that row. **Needs review** includes copies missing from the restore list. This screen offers no restore or publication actions. The check never switches to another copy with the same UUID.
+In **Backup and Restore → Check Integrity**, match the generation UUID and location, then click **Check Integrity** on that row. **Needs review** includes copies missing from the restore list. This screen offers no restore or publication actions. The check never switches to another copy with the same UUID.
 
 - `pending` is an unpublished save on this Mac. `retained` is a local copy kept after publication.
 - `shared` is in `redmine-backups/<site ID>/` in the Data Folder. `legacy` is in the older `db-dumps/.redmine/<site ID>/` location.
@@ -106,7 +114,7 @@ For regular v1 generations, the check covers the receipt and cleanup marker, arc
 
 If the app cannot remove the temporary folder, verification fails (CLI exit code 1). Check the path in the warning for private data. The result lists completed and outstanding checks. Verification skips attachment references, row counts, cipher key validation and database replay. Passing does not guarantee a successful restore or a valid key. Restore verifies the data again. If the copy changed during verification, check whether a save or copy is still running before retrying.
 
-![Passing integrity report for a shared generation listing unchecked references, counts, cipher key and restore](../screenshots/integrity-en.png)
+![Passing integrity report for a generation in the Data Folder listing unchecked references, counts, cipher key and restore](../screenshots/integrity-en.png)
 
 For the CLI, substitute your site ID, generation UUID and location.
 
@@ -122,19 +130,23 @@ Restore uses the Redmine version and distribution SHA-256 checksum recorded at b
 
 ### When the Data Folder is missing
 
-The app cannot open the site list without the Data Folder. Use the CLI to restore an installed site from a local generation of the same Redmine version. Restore replaces the database and attachments with the saved copies. Back up any changes you want to keep first.
+If the Data Folder or `sites.json` is missing, you can restore a verified local generation to an installed regular site. Restore replaces the local database and attachments. Preserve any changes you need first. A publication receipt alone cannot restore data.
+
+**In the app**, select the installed site and stop it. Confirm that Web and DB are stopped. If shown, complete **Recover Interrupted Restore** first. In **Backup and Restore**, compare the dates and IDs under “Saved Locally, Not Published” or “Published, Kept on This Mac”. Use **Check Integrity**, then **Restore** beside the generation you want. Confirm the replacement. Wait for the original folder and registration to return before starting the site.
+
+**In the CLI**, use the same Local Environment Folder and follow these steps.
 
 1. Check that the CLI uses the site’s Local Environment Folder. Run `localredmine redmine status --site <id>`, replacing `<id>` with the site ID. Under `localVerifiedGenerations`, check `createdAt` and copy the desired generation’s `id` (UUID).
 2. Under `components`, check that `state` is `stopped` for `apache`, `puma` and `mariaDB`. Confirm that `services` is empty, `supervisorPID` is absent and `agentLoaded` is `false`. Stop here if you cannot confirm shutdown or find the desired generation.
 3. Run `localredmine redmine restore --site <id> --generation <uuid>`, replacing `<uuid>` with the generation ID you copied.
 4. If interrupted, run `localredmine redmine recover --site <id>`. Repeat the status command from step 1 and check that `restoreRecoveryRequired` is `false`.
-5. The app checks the identity of the Data Folder when it is present. Once the original folder is back, choose **Start** in the app, sign in and check issues and attachments.
+5. Once the original Data Folder and registration are back, reload the site list, choose **Start**, sign in and check issues and attachments.
 
 ### Before you confirm
 
 1. Finish editing and back up any changes you want to keep. Restore replaces the selected site’s local database and attachments with the saved versions. Later edits will be absent. The app retains the previous data locally for recovery and disables LAN access on the restored site.
 2. Allow free space for the archive copy, unpacked files, rebuilt site and previous data. Have internet access for release checks and downloads. If required, select the original key for encrypted database values with **Choose database cipher key file**. Continuing without it can make encrypted values such as two-factor authentication data unusable.
-3. Select the site. In **Save and restore → Choose a generation to restore**, compare the date, ID and source Mac if shown. Click **Restore** beside a verified generation stored locally or in the Data Folder. On a Mac without the site installed, choose **Restore on this Mac** for the intended history instead. Check the destination and confirm.
+3. Select the site. In **Backup and Restore → Choose a generation to restore**, compare the date, ID and source Mac if shown. Click **Restore** beside a verified generation stored locally or in the Data Folder. On a Mac without the site installed, choose **Restore on This Mac** for the intended history instead. Check the destination and confirm.
 
 Choose a generation in the app. Restore selects an available copy by generation ID. In this Data Folder example, the same generation ID (a UUID) names both the receipt with verification information and the compressed archive.
 
@@ -163,13 +175,15 @@ At first you may see only the step number. Once the plan is known, **Step N of M
 
 After **Restore completed**, check the destination, generation and site status. A first restore leaves the site stopped. Click **Start** if stopped, then **Open Site** once it responds. Sign in with an account from the backup, compare recent issues and open an attachment. Review settings before enabling LAN access again.
 
-On failure, check the failed step and recovery status at the top. Open **Show Details** for times, the error summary and any available logs or records. A startup failure can happen after the data has switched. Do not assume the old data is active. If offered, choose **Recover interrupted restore** and check the recovery result and current service status separately. Close the result to return to site details. Keep the recovery folder and check **Service logs** for startup errors.
+**Need a backup now?** Choose **Back Up Now** on completion or in **Backup and Restore**. Until the first scheduled backup, you may have no backup for a full interval (24 hours by default).
+
+On failure, check the failed step and recovery status at the top. Open **Show Details** for times, the error summary and any available logs or records. A startup failure can happen after the data has switched. Do not assume the old data is active. If offered, choose **Recover Interrupted Restore** and check the recovery result and current service status separately. Close the result to return to site details. Keep the recovery folder and check **Service logs** for startup errors.
 
 See [Troubleshooting](troubleshooting.md). The CLI’s full-site backup is a separate format. A full-site restore to the same site also restores customizations such as `config/settings.yml`.
 
 ## Restore on another Mac
 
-Stop the source site, end database administration and wait for Apache and Puma to stop. Choose **Save to the Shared Folder** and verify publication. Wait for the entire Data Folder to finish copying or syncing before restoring. Do not use the site on the source Mac after handoff. Follow [Move to another Mac](another-mac.md) to restore and resume there. See [Migration](migration.md) for older formats.
+Stop the source site, end database administration and wait for Apache and Puma to stop. Choose **Create Handoff Backup** and verify publication. Wait for the entire Data Folder to finish copying or syncing before restoring. Do not use the site on the source Mac after handoff. Follow [Move to another Mac](another-mac.md) to restore and resume there. See [Migration](migration.md) for older formats.
 
 ## Generations that require a cipher key
 

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 704 352" width="100%" lang="ja">
   <title>別の Mac にサイトを移す</title>
-  <desc>Apache と Puma を停止して「共有フォルダへ保存」を押し、発行を確認します。データ保存フォルダ全体のコピーや同期が完了してから復元します。引き継ぎ後は移行先の Mac だけで使います。</desc>
+  <desc>Apache と Puma を停止して「引き継ぎ用バックアップを作成」を押し、発行を確認します。データ保存フォルダ全体のコピーや同期が完了してから復元します。引き継ぎ後は移行先の Mac だけで使います。</desc>
   <style>
     text { font: 16px -apple-system, system-ui, sans-serif; fill: #192e43; text-anchor: middle }
     .heading { font-size: 18px; font-weight: 700 }
@@ -22,8 +22,9 @@
   <text x="95" y="67">Apache と Puma</text>
   <text x="95" y="88">を停止</text>
   <path d="M95 95V109m-6-7 6 7 6-7"/>
-  <text class="heading" x="95" y="136">共有フォルダへ保存</text>
-  <text x="95" y="169">発行を確認</text>
+  <text class="heading" x="95" y="129">引き継ぎ用</text>
+  <text class="heading" x="95" y="150">バックアップを作成</text>
+  <text x="95" y="174">発行を確認</text>
   <text x="95" y="199">引き継ぎ後は</text>
   <text x="95" y="220">このサイトを使わない</text>
   <path d="M184 114H212m-8-6 8 6-8 6"/>

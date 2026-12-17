@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 348" width="100%" lang="en">
   <title>Where your data lives</title>
-  <desc>Replace the app separately. Keep live files on this Mac. A generation in the Data Folder supplies the data for a rebuilt site. Run history and schedule state stay on this Mac.</desc>
+  <desc>Replace the app separately. Keep live files on this Mac. Publish a local backup to the Data Folder. Check sync separately. Run history and schedule state stay on this Mac.</desc>
   <style>
     text { font: 16px -apple-system, system-ui, sans-serif; fill: #192e43; text-anchor: middle }
     .heading { font-size: 18px; font-weight: 700 }
@@ -25,7 +25,7 @@
   <text x="141" y="163">Live MariaDB data · Attachments</text>
   <text x="141" y="185">Logs · Run history · Schedule state</text>
   <text class="heading" x="141" y="209">This Mac only · Never sync</text>
-  <text class="heading" x="340" y="135">Back up</text>
+  <text class="heading" x="340" y="135">Publish</text>
   <path d="M276 148H400m-8-6 8 6-8 6"/>
   <rect class="accent" x="404" y="68" width="270" height="152" rx="12"/>
   <text class="heading" x="539" y="94">Data Folder</text>
@@ -38,7 +38,7 @@
   <text class="heading" x="478" y="248">Restore</text>
   <path d="M141 264V224m-6 8 6-8 6 8"/>
   <rect class="note" x="6" y="264" width="668" height="80" rx="12"/>
-  <text class="heading" x="340" y="288">Restore on this Mac</text>
+  <text class="heading" x="340" y="288">Restore on This Mac</text>
   <text x="340" y="311">Rebuild the MariaDB data directory and generate new service secrets.</text>
   <text x="340" y="333">Install or reuse the recorded Redmine version and its gems.</text>
 </svg>

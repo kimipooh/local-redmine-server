@@ -2,11 +2,11 @@
 
 [日本語](../ja/migration.md) · [README](../../README.md)
 
-Use **Add Site… → Import from backup** to create a new registration from either source below. Choose an unused site ID. To replace the data in an existing registration, use [Backup and restore](backup.md#restore-on-the-same-mac). For a transfer between two Macs using this app, see [Move to another Mac](another-mac.md).
+Use **Add Site… → Import from Backup** to create a new registration from either source below. Choose an unused site ID. To replace the data in an existing registration, use [Backup and restore](backup.md#restore-on-the-same-mac). For a transfer between two Macs using this app, see [Move to another Mac](another-mac.md).
 
 The verified migration procedure uses Redmine 7.0.4 on the destination and source data compatible with 7.0.4. Each section describes what was tested with version 1.0.0.
 
-![Import from backup showing the backup format choices and the original database cipher key field](../screenshots/import-en.png)
+![Import from Backup showing the backup format choices and the original database cipher key field](../screenshots/import-en.png)
 
 The app checks for an available site ID in the background. You can type an ID or change your selection while it checks. The app keeps the ID you enter. Wait for the check to finish before starting validation or import.
 
@@ -49,4 +49,6 @@ The overall bar counts finished steps. Within a step, the app measures copying, 
 
 Hyper-V import checks the local login page. A saved-generation import shows [restore progress](backup.md#read-the-progress-display) and skips the HTTP check. Both register a stopped site with its own ports, DB credentials and Rails secret. LAN access and automatic startup are off. Choose **Start**, then **Open Site** and sign in with a migrated account. Review email, webhooks and repository auto-fetch before enabling them.
 
-For an interrupted Hyper-V import, use **Unfinished imports** to retry the attempt or discard it. For CLI checks, run `localredmine redmine import --from <folder> --site <id> --check-only` or `localredmine redmine import-generation --from <archive> --site <id> --check-only`. The saved-generation command also accepts `--cipher-key-file <file>` or `--without-cipher-key`. Decryption is checked during the actual import.
+**Need a backup now?** Choose **Back Up Now** on completion or in **Backup and Restore**. Until the first scheduled backup, you may have no backup for a full interval (24 hours by default). An import alone does not start the schedule. Keep the app open and start the site for [periodic backups](backup.md#schedule-periodic-backups).
+
+For an interrupted Hyper-V import, use **Unfinished Imports** to retry the attempt or discard it. For CLI checks, run `localredmine redmine import --from <folder> --site <id> --check-only` or `localredmine redmine import-generation --from <archive> --site <id> --check-only`. The saved-generation command also accepts `--cipher-key-file <file>` or `--without-cipher-key`. Decryption is checked during the actual import.

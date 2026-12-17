@@ -37,9 +37,11 @@ At startup, the app checks the installed Ruby and Bundler, then uses them to lau
 
 ## Choose the folders
 
-![First launch with the Choose Data Folder… button in the middle of the dashboard](../screenshots/first-launch-en.png)
+![First launch with Use Only on This Mac and Choose Data Folder…](../screenshots/first-launch-en.png)
 
-Click **Choose Data Folder…** in the dashboard and pick a dedicated folder. The app initializes an empty folder and stores site registrations and backups there. For use on one Mac, a local folder is sufficient. See [where data lives](architecture.md) and [how to move to another Mac](another-mac.md).
+For a new setup on one Mac, choose **Use Only on This Mac**. The app creates a dedicated Data Folder beside the Local Environment Folder by adding `-Data` to its name. If that folder already contains files, leave them in place and use **Choose Data Folder…** to select an empty folder.
+
+To [move a site from another Mac](another-mac.md), choose **Choose Data Folder…** and select the transferred folder containing `sites.json`. See [where data lives](architecture.md).
 
 The **Local Environment Folder** holds this Mac’s live databases, logs, sockets, and runtime configuration. It defaults to `~/Documents/LocalRedmine`. Keep it outside synced storage and separate from the Data Folder. To change it, use **Settings → Choose Local Environment Folder…**. Stop services and reopen the app to apply the pending switch.
 
@@ -51,6 +53,8 @@ The **Local Environment Folder** holds this Mac’s live databases, logs, socket
 2. Click **Create**. The details show the download, verification, installation, and HTTP check. If a stage fails, review the reason and choose **Retry**.
 3. Use the site’s **Start** button if stopped, then click **Open Site**. For a new site, sign in as the initial administrator `admin` and change the initial password. For a restored or imported site, use an account from the backup.
 4. To stop the site, use its **Stop Redmine “&lt;site name&gt;”** button. Back up first if you want to save the latest changes. See [Backup and restore](backup.md) and [LAN access](lan.md).
+
+**Need a backup now?** Choose **Back Up Now** on completion or in **Backup and Restore**. Until the first scheduled backup, you may have no backup for a full interval (24 hours by default). Check the next backup in [site details](backup.md#schedule-periodic-backups).
 
 ### Check for Redmine updates
 
@@ -72,7 +76,7 @@ While stopped, a site can register a LaunchAgent for your login session. It can 
 
 ### Logs and troubleshooting
 
-See [Troubleshooting](troubleshooting.md) for log locations and checks by symptom. Open **Help** for the built-in guide. Choose English or Japanese in macOS Language & Region settings.
+See [Troubleshooting](troubleshooting.md) for log locations and checks by symptom. Open **Help** in its own resizable window. Choose English or Japanese in macOS Language & Region settings.
 
 ### Unregister on this Mac
 
@@ -93,7 +97,9 @@ localredmine redmine check-updates --site tracker
 localredmine redmine logs --site tracker
 ```
 
-Use the [schedule examples](backup.md#schedule-periodic-backups) to set a time of day or an interval. Use `--site` only to check or change the number of generations to keep.
+Run `localredmine redmine save --site tracker` for an immediate backup. In status output, look for `localVerifiedGenerations` and any `temporaryData`. See [local restore](backup.md#when-the-data-folder-is-missing) and [cleanup](troubleshooting.md#temporary-data-after-an-interruption).
+
+Use the [schedule examples](backup.md#schedule-periodic-backups) to set a time of day or an interval. For schedule commands, use `--site` only to check or change the number of generations to keep.
 
 ```text
 localredmine backup schedule show [--site <id>]
