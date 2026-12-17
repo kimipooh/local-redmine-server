@@ -1003,7 +1003,7 @@
 "cli.help.save" = "今すぐ保存し、データ保存フォルダへの発行を試みます。クラウド同期の完了は別途確認してください。";
 "cli.help.backup-schedule" = "GUI アプリを開いたまま通常サイトを稼働させます。初回は通常稼働を初めて確認してから設定間隔後（既定 24 時間）、--at 02:00 なら次の 02:00 です。平日だけなら --days mon,tue,wed,thu,fri を加えます。";
 "cli.help.restore" = "データ保存フォルダや sites.json がないときは、導入済みサイトを停止し、status で対応するローカル世代を選びます。復元するとローカルデータが置き換わります。";
-"cli.help.recover" = "中断した復元を復旧し、所有者と未使用を確認できた作業フォルダを片付けます。手動削除の前に temporaryData の内容を確認してください。";
+"cli.help.recover" = "中断した復元を復旧し、管理情報を確認して一時作業フォルダを片付けます。手動削除の前に temporaryData の内容を確認してください。";
 "redmine.invalid-schedule-file" = "定期バックアップの設定が不足しているか不正です。redmine-backup-schedule.json を確認してください。";
 "redmine.invalid-calendar-time" = "現地時刻を 00:00〜23:59 の範囲で半角数字とコロン（HH:mm）で入力してください。";
 "redmine.invalid-calendar-days" = "曜日を重複せずに 1 つ以上選択してください。";
@@ -1087,7 +1087,7 @@
 "temporary.candidate" = "復元候補のデータベースが停止済みで未使用であることを確認できません。";
 "temporary.recovery" = "中断した復元を先に復旧する必要があります。";
 "temporary.full" = "試験更新や取り込みなどの専用作業フォルダです。";
-"temporary.ready" = "未使用の一時データが残っています。";
+"temporary.ready" = "作業フォルダに一時データが残っています。";
 "temporary.failed" = "フォルダを確認または削除できませんでした。";
 "temporary.review" = "Finder で表示し、処理中でないことを確認してから、不要なフォルダを手動で削除してください。";
 "temporary.fullAction" = "試験更新や取り込みの状態を確認し、該当の操作を再開してください。";

@@ -18,7 +18,7 @@ Use macOS 13 or later and Homebrew. Install `httpd` (with `mod_proxy_http`), `ma
 
 ## Install and use
 
-1. Once 1.2.0 is released, download the Apple silicon ZIP and its matching SHA-256 file from **Releases** in the GitHub repository. Follow the [setup guide](docs/en/setup.md#download-and-open) to verify the checksum and open the app. The app is ad-hoc signed and has no Apple notarization. Check the source and checksum before opening it.
+1. Download the Apple silicon ZIP and its matching SHA-256 file from **Releases** in the GitHub repository. Follow the [setup guide](docs/en/setup.md#download-and-open) to verify the checksum and open the app. The app is ad-hoc signed and has no Apple notarization. Check the source and checksum before opening it.
 2. Choose **Use Only on This Mac** for a new local setup or **Choose Data Folder…** to select a dedicated folder. Run **Check Required Software…**. Choose **Add Site… → Create New**, enter an ID and the initial language code and click **Create**. Internet access is required to fetch the latest stable Redmine in the supported 7.0 series.
 3. Click **Start** if stopped, then **Open Site**. Sign in as `admin` on the new site and change the initial password. Closing the app leaves Redmine running. Use **Stop Redmine “&lt;site name&gt;”** to stop it.
 
@@ -28,7 +28,7 @@ In site details, [check for a Redmine patch update](docs/en/setup.md#check-for-r
 
 **Choose Backup and Restore → Back Up Now** after creating, importing or restoring a site if you need a backup right away. With the default schedule, you may have **no backup for the first 24 hours**.
 
-- In [Settings → Periodic Backups](docs/en/backup.md#schedule-periodic-backups), choose an interval or a local time on specified days. The first interval starts when the app first confirms normal operation. The interval includes time asleep. A time-of-day schedule starts with the next selected time. Keep the app open and the site running.
+- In [Settings → Periodic Backups](docs/en/backup.md#schedule-periodic-backups), choose an interval or a local time every day or on selected days. The first interval starts when the app first confirms normal operation. The interval includes time asleep. A time-of-day schedule starts with the next selected time. Keep the app open and the site running.
 - Web access pauses briefly during capture. The duration depends on your data and environment. [Review recent runs](docs/en/backup.md#check-backup-results) to check the local save, service recovery and publication to the Data Folder. Check cloud sync separately.
 - Closing the window triggers a [quit backup](docs/en/backup.md#while-waiting-to-quit) for running regular sites. The app quits automatically when all checks pass. If a running site is missing from the registry or its ID now belongs to another installation, the app warns you, continues backing up other sites and asks before quitting. If prompted, review the results before retrying or cancelling quit. Periodic backups stop while the app is closed.
 - If the Data Folder or `sites.json` is missing, [check and restore a local generation](docs/en/backup.md#when-the-data-folder-is-missing) on the installed, stopped site in the app or CLI. Restore replaces the database and attachments. See [Troubleshooting](docs/en/troubleshooting.md) for permission errors and cleanup after interruptions.

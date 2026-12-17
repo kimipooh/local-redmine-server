@@ -2,13 +2,13 @@
 
 English · [日本語](CHANGELOG.ja.md)
 
-## 1.2.0 - Unreleased
+## 1.2.0 - 2026-12-17
 
 ### Set up and schedule backups
 
 - **Use Only on This Mac** creates a dedicated Data Folder beside the Local Environment Folder. Help opens in a separate, resizable window.
 - Schedule periodic backups by interval or local time, daily or on selected days. The first interval starts when the app first confirms normal operation. The default can leave you without a backup for 24 hours. Choose **Back Up Now** after creation, import or restore to save immediately.
-- While the app is open and the regular site is running, a time-of-day schedule catches up only the latest missed time. Failed backups retry up to three times at five-minute intervals.
+- Scheduled backups run only while the app is open and the regular site is running. A time-of-day schedule catches up only the latest missed time. Failed backups retry up to three times at five-minute intervals.
 
 ### Follow a backup or import
 
@@ -20,12 +20,11 @@ English · [日本語](CHANGELOG.ja.md)
 
 - If a running site is missing from the registry or its ID now belongs to another installation, the app warns you, continues backing up other sites and asks before quitting.
 - An interrupted single-Mac setup can resume with its own unchanged Data Folder. Backup intervals and retry delays use elapsed time across the app and CLI until the Mac restarts. A published backup still counts as successful if the app cannot save the next schedule’s starting time. Time asleep counts toward the interval. If a backup falls due during sleep, the app runs it once after the Mac wakes and the app confirms normal operation.
-- Even if the Data Folder changes, you can stop verified local services. Cleanup keeps replacement folders when the candidate database changes during verification.
-
+- Even if the Data Folder changes, you can stop verified local services. Cleanup stops if the app detects that the restore candidate’s database folder was replaced during verification.
 - The app quits automatically when required backups, publication, recovery and cleanup succeed or there is nothing to back up and checks pass. If anything needs attention, review saved generations and next steps. You can cancel a backup or a Hyper-V inspection or import while quitting.
 - If the Data Folder or its registry is missing, check and restore local generations on a stopped installation in the app or CLI. You can stop verified services when the registry is inaccessible. Read-only access still allows startup and local saves.
 - After an interruption, startup checks stale service records. You can stop a LaunchAgent during retries. A verified database-only LaunchDaemon can keep MariaDB running after quit.
-- The app and `redmine recover` clean up verified unused work folders. Site details and `redmine status` identify remaining temporary data, including older folders requiring manual review.
+- The app and `redmine recover` check ownership records before cleaning up temporary work folders. Site details and `redmine status` identify remaining temporary data, including older folders requiring manual review.
 
 ## 1.1.0 - 2026-12-13
 

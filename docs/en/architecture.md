@@ -28,7 +28,7 @@ When you open an issue, your browser asks this Mac for a page. When you click **
 
 **Saving** creates or reuses a verified generation on this Mac. **Publishing** writes and verifies a copy in the Data Folder, even when that folder is local. **Syncing** transfers files between devices through a separate service. Check that service before using the generation on another Mac.
 
-The Local Environment Folder holds the schedule in `config/redmine-backup-schedule.json`. Under `redmine/<site ID>/state/`, each site keeps its run history in `backup-runs.json`, its first confirmed run in `backup-baseline.json` and time-of-day attempts and retries in `backup-calendar.json`. These files stay on this Mac and are excluded from generations.
+The Local Environment Folder holds the schedule in `config/redmine-backup-schedule.json`. Under `redmine/<site ID>/state/`, each site keeps its run history in `backup-runs.json`, the starting time for its backup interval in `backup-baseline.json` and time-of-day attempts and retries in `backup-calendar.json`. These files stay on this Mac and are excluded from generations.
 
 Each site keeps a local backup and publication log in `logs/operations.log`. Each entry identifies the operation, site and generation when known. It records the time, trigger, step, elapsed time, pause, recovery and cleanup results, and cause codes. If a size or count limit is exceeded, it also records the measurement and limit. It excludes command output, raw error messages, SQL, attachment names, issue text, cookies, passwords, tokens and absolute paths.
 

@@ -4,7 +4,7 @@
 
 ## Download and open
 
-Once 1.2.0 is released, download `LocalRedmineServer-1.2.0-macos-arm64.zip` and `LocalRedmineServer-1.2.0-macos-arm64.zip.sha256` from **Releases** in the GitHub repository. Open Terminal in the download folder and run:
+Download `LocalRedmineServer-1.2.0-macos-arm64.zip` and `LocalRedmineServer-1.2.0-macos-arm64.zip.sha256` from **Releases** in the GitHub repository. Open Terminal in the download folder and run:
 
 ```sh
 shasum -a 256 -c LocalRedmineServer-1.2.0-macos-arm64.zip.sha256
