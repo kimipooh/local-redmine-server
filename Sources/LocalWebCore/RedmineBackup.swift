@@ -1,3 +1,4 @@
+import CLocalWeb
 import Darwin
 import Foundation
 import OSLog
@@ -234,11 +235,39 @@ final class RedmineWork {
     private var candidatePin: Pin?
     private var dataPin: Pin?
 
+    private struct Level {
+        let name: String
+        let pin: Pin?
+    }
+
+    private func walkWork(_ record: Owner, deleting: Bool = false, checkFile: ((ino_t) throws -> Void)? = nil) throws {
+        let levels = [Level(name: "candidate", pin: candidatePin), Level(name: "mariadb", pin: dataPin)]
+        let recorded = [record.candidate, record.retiringData].compactMap { $0?.inode }
+        _ = try Self.walk(fd, deleting: deleting, keeping: marker, protected: levels[...], recorded: recorded,
+                          checkFile: checkFile)
+    }
+
+    // proc_listpidspath takes a path. Resolve the open parent, and bind that path
+    // to the descriptor-relative entry before and after the open-file check.
+    private static func checkUnused(_ fd: Int32, name: String, info: stat) throws {
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(fd, F_GETPATH, &path) == 0 else { throw Issue.permissions }
+        let file = URL(fileURLWithPath: String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self))
+            .appending(path: name)
+        var item = stat()
+        func matches() -> Bool {
+            lstat(file.path, &item) == 0 && item.st_dev == info.st_dev && item.st_ino == info.st_ino
+        }
+        guard matches(), LocalStack.databaseFileIsUnused(file), matches() else { throw Issue.candidate }
+    }
+
     private static func walk(_ fd: Int32, deleting: Bool = false, keeping: String? = nil,
-                             protected: ArraySlice<(String, Pin?)> = []) throws -> UInt64 {
+                             protected: ArraySlice<Level> = [], recorded: [ino_t] = [],
+                             database: Bool = false, checkFile: ((ino_t) throws -> Void)? = nil) throws -> UInt64 {
         // Check before visiting siblings too. The entry may have disappeared
         // since preflight or been renamed elsewhere within the same tree.
-        if let (name, expected) = protected.first {
+        if let level = protected.first {
+            let (name, expected) = (level.name, level.pin)
             var entry = stat()
             if fstatat(fd, name, &entry, AT_SYMLINK_NOFOLLOW) == 0 {
                 guard expected?.matches(entry) == true else { throw Issue.mismatch }
@@ -266,8 +295,12 @@ final class RedmineWork {
                   info.st_dev == base.st_dev else { throw Issue.permissions }
             let type = info.st_mode & S_IFMT
             let directory = type == S_IFDIR
-            let guarded = protected.first?.0.caseInsensitiveCompare(name) == .orderedSame
-            if guarded && !directory { throw Issue.mismatch }
+            let guarded = protected.first?.name == name
+            // The walk stays on one device. On retry either recorded directory
+            // may have moved anywhere in this tree, even below an unrelated sibling.
+            if guarded {
+                guard directory else { throw Issue.mismatch }
+            } else if recorded.contains(info.st_ino) { throw Issue.mismatch }
             if directory {
                 let child = openat(fd, name, directoryFlags)
                 guard child >= 0 else { throw Issue.permissions }
@@ -276,17 +309,36 @@ final class RedmineWork {
                 guard fstat(child, &pinned) == 0, pinned.st_dev == info.st_dev, pinned.st_ino == info.st_ino else {
                     throw Issue.mismatch
                 }
-                if guarded, protected.first?.1?.matches(pinned) != true { throw Issue.mismatch }
-                total += try walk(child, deleting: deleting, protected: guarded ? protected.dropFirst() : [])
+                if guarded, protected.first?.pin?.matches(pinned) != true { throw Issue.mismatch }
+                total += try walk(child, deleting: deleting, protected: guarded ? protected.dropFirst() : [],
+                                  recorded: recorded, database: database || (guarded && name == "mariadb"),
+                                  checkFile: checkFile)
             } else if type == S_IFREG {
                 total += UInt64(info.st_size)
             } else if type != S_IFLNK && type != S_IFSOCK {
                 throw Issue.permissions
             }
+            if database && !directory {
+                guard type == S_IFREG else { throw Issue.candidate }
+                try checkFile?(info.st_ino)
+            }
             if deleting {
-                var current = stat()
-                guard fstatat(fd, name, &current, AT_SYMLINK_NOFOLLOW) == 0, current.st_dev == info.st_dev,
-                      current.st_ino == info.st_ino, current.st_mode == info.st_mode else { throw Issue.mismatch }
+                // A program running as the same user can still change this private
+                // folder between the final check and unlinkat. There is no unlink by fd.
+                func verifyEntry() throws {
+                    var current = stat()
+                    guard fstatat(fd, name, &current, AT_SYMLINK_NOFOLLOW) == 0, current.st_dev == info.st_dev,
+                          current.st_ino == info.st_ino, current.st_mode == info.st_mode else { throw Issue.mismatch }
+                }
+                try verifyEntry()
+                if database && !directory {
+                    // A checked inode may have been opened since the batch scan.
+                    if unlinkat(fd, name, AT_NODELETEBUSY) == 0 { continue }
+                    guard errno == EINVAL || errno == ENOTSUP else { throw Issue.candidate }
+                    // Older kernels may not support AT_NODELETEBUSY.
+                    try checkUnused(fd, name: name, info: info)
+                    try verifyEntry()
+                }
                 guard unlinkat(fd, name, directory ? AT_REMOVEDIR : 0) == 0 else { throw Issue.failed }
             }
         }
@@ -380,14 +432,15 @@ final class RedmineWork {
                   (try? LocalStack(home: context.home).requireNoBackupRestore(context.site.id)) != nil else { throw Issue.recovery }
         }
         try checkCandidate(record, deleting: deleting)
+        if !deleting && url != original { try walkWork(record) }
         return record
     }
 
     func remove() throws {
         var record = try validate(deleting: false)
         expected = record
-        _ = try Self.walk(fd)
         if url == original {
+            _ = try Self.walk(fd)
             let isolated = name + Self.suffix
             #if DEBUG
             Self.checkpoint?("beforeRename", url)
@@ -409,12 +462,24 @@ final class RedmineWork {
         #if DEBUG
         if record.retiring == true { Self.checkpoint?("retiring", url) }
         #endif
-        _ = try Self.walk(fd, deleting: true, keeping: marker,
-                          protected: [("candidate", candidatePin), ("mariadb", dataPin)])
+        // Reject an open replacement anywhere in the DB before deleting its siblings.
+        var files = Set<ino_t>()
+        try walkWork(record) { files.insert($0) }
+        if let dataPin {
+            let inodes = files.sorted()
+            guard lw_database_files_unused(dataPin.identity.device, inodes, inodes.count) != 0 else { throw Issue.candidate }
+        }
+        #if DEBUG
+        if dataPin != nil { Self.checkpoint?("scannedData", url) }
+        #endif
+        try walkWork(record, deleting: true) { inode in
+            guard files.contains(inode) else { throw Issue.mismatch }
+        }
         #if DEBUG
         Self.checkpoint?("removing", url)
         #endif
         _ = try owner()
+        guard try fs.contentsOfDirectory(atPath: url.path) == [marker] else { throw Issue.mismatch }
         guard unlinkat(fd, marker, 0) == 0, try Self.identity(url, fd) == record.folder,
               unlinkat(parentFD, name, AT_REMOVEDIR) == 0 else { throw Issue.failed }
     }
@@ -675,7 +740,8 @@ extension LocalStack {
             // Reading the shared registration is part of the counted preflight.
             let initial = try scheduled?.ticket == nil ? redmineLocalOrRegisteredContext(id) : nil
             guard let context = try initial?.context ?? redmineShutdownContext(id) else { throw RedmineAutomaticSaveSkipped() }
-            if context.site.redmineTrial != nil || (try? RedmineContext.readLocalJournal(context.files).testSite) == true {
+            let local = try? RedmineContext.readLocalJournal(context.files)
+            if local?.testSite == true || (context.site.redmineTrial != nil && local?.creationId == context.creationId) {
                 if automatic { throw RedmineAutomaticSaveSkipped(reason: .skippedTrial) }
                 throw LocalWebError(StoredMessage("redmine.trial.unavailable"))
             }
@@ -911,7 +977,14 @@ extension LocalStack {
                     status.lastFailureReason = coreText("redmine.save-publication-failed", publicationError)
                 } else {
                     let completed = clock.now()
-                    try RedmineBackupBaseline.saved(context, journal: journal, at: completed, id: run.id, elapsed: clock.elapsed())
+                    let baseline = RedmineBackupBaseline.saved(context, journal: journal, at: completed, id: run.id, elapsed: clock.elapsed())
+                    do {
+                        try baseline.write(context)
+                        status.pendingBaseline = nil
+                    } catch {
+                        status.pendingBaseline = baseline
+                        redmineScheduleLog.notice("Published backup succeeded. Could not write its baseline. Will retry from save status.")
+                    }
                     status.lastSuccessAt = completed
                     status.lastSuccessStartedAt = captureStarted
                 }

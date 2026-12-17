@@ -111,6 +111,9 @@ struct FolderIdentity: Codable, Equatable, Sendable {
     let birthSeconds: Int
     let birthNanoseconds: Int
     let volumeUUID: UUID?
+    #if DEBUG
+    @TaskLocal static var missingVolumeUUID = false
+    #endif
 
     init(_ url: URL) throws {
         var info = stat()
@@ -136,6 +139,9 @@ struct FolderIdentity: Codable, Equatable, Sendable {
 }
 
 func verifiedVolumeUUID(at url: URL, for info: stat) -> UUID? {
+    #if DEBUG
+    if FolderIdentity.missingVolumeUUID { return nil }
+    #endif
     // A fresh URL avoids cached resource values from an earlier mount.
     let path = URL(fileURLWithPath: url.path)
     guard let values = try? path.resourceValues(forKeys: [.volumeUUIDStringKey]),

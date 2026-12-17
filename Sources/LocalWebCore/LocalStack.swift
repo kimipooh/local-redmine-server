@@ -167,6 +167,10 @@ public struct LocalStack: Sendable {
                       (try? verify(target, saved)) != nil else { throw occupied }
                 return saved
             }
+            // The sibling must support the same volume identity as the final folder.
+            guard (try? FolderIdentity(target.deletingLastPathComponent())) != nil else {
+                throw LocalWebError(StoredMessage("stack.single-mac-volume"))
+            }
             let temporary = target.deletingLastPathComponent().appending(path: ".redmine-setup-\(UUID())")
             guard mkdir(temporary.path, 0o700) == 0 else { throw occupied }
             let identity = try FolderIdentity(temporary)
@@ -214,7 +218,20 @@ public struct LocalStack: Sendable {
         #endif
         try verify(target, identity)
         try encode(settings, to: layout.settings)
-        try removeRedmineRecord(receipt)
+        finishSingleMacSetup()
+    }
+
+    private func finishSingleMacSetup() {
+        let receipt = layout.state.appending(path: "single-mac-setup.json")
+        guard !entryIsMissing(receipt) else { return }
+        do {
+            try requireRealDirectory(layout.state)
+            try requireRedminePrivate(receipt, mode: 0o600, type: S_IFREG)
+            try removeRedmineRecord(receipt)
+        } catch {
+            Logger(subsystem: "org.localredmineserver.app", category: "setup")
+                .notice("Settings saved. Will retry removing the single-Mac setup record on next launch.")
+        }
     }
 
     public func addSite(id: String, path: String, kind: SiteKind, php: String?, database: Bool,
@@ -1049,7 +1066,11 @@ public extension LocalStack {
         try validateProductHome(allowingEmpty: true)
         guard fs.fileExists(atPath: layout.settings.path) else { return nil }
         return try locked {
-            if redmineOnly { return try readRedmineDashboard() }
+            if redmineOnly {
+                let dashboard = try readRedmineDashboard()
+                if dashboard.sharedRoot == singleMacFolder { finishSingleMacSetup() }
+                return dashboard
+            }
             let settings = try settings()
             let active = try publicationState()
             let interrupted = try interruptedRestores()
@@ -1404,8 +1425,16 @@ extension LocalStack {
         var matchesFolder = false
         for id in try fs.contentsOfDirectory(atPath: parent.path) where !id.hasPrefix(".") {
             let files = Layout(root: parent.appending(path: id))
-            guard let journal = try? RedmineContext.readLocalJournal(files), journal.stage == .complete,
-                  journal.site == id, journal.workspace == (try? FolderIdentity(files.root)) else { continue }
+            var info = stat()
+            if lstat(files.root.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG { continue }
+            guard !entryIsMissing(files.state.appending(path: "install.json")) else { continue }
+            guard let journal = try? RedmineContext.readLocalJournal(files),
+                  (try? journal.verifyLocalRecord(files, siteID: id)) != nil else {
+                if id == siteID { throw CreationMismatch() }
+                hasInstallation = true
+                continue
+            }
+            guard journal.stage == .complete else { continue }
             let matches = journal.sharedRoot == settings.sharedRoot && journal.sharedIdentity == identity
             if id == siteID {
                 guard matches else { throw CreationMismatch() }

@@ -446,7 +446,7 @@ extension LocalStack {
     @TaskLocal static var databaseFileUnused: (@Sendable (URL) -> Bool)?
     #endif
 
-    private func databaseFileIsUnused(_ file: URL) -> Bool {
+    static func databaseFileIsUnused(_ file: URL) -> Bool {
         #if DEBUG
         if let check = Self.databaseFileUnused { return check(file) }
         #endif
@@ -462,7 +462,7 @@ extension LocalStack {
             if retiring && entryIsMissing(file) { continue }
             var info = stat()
             guard lstat(file.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(), info.st_size > 0,
-                  databaseFileIsUnused(file) else { throw LocalWebError(StoredMessage("dbAdmin.identity")) }
+                  Self.databaseFileIsUnused(file) else { throw LocalWebError(StoredMessage("dbAdmin.identity")) }
         }
     }
 

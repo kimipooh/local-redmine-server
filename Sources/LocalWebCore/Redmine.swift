@@ -202,11 +202,16 @@ struct RedmineJournal: Codable, Equatable {
         distributionSHA256 = release.sha256
     }
 
-    func verifyLocalWorkspace(_ context: RedmineContext, alternate: RedmineDistribution? = nil) throws {
-        guard format == 1, site == context.site.id, creationId == context.creationId, database == context.database,
-              validDatabase(database), workspace == (try FolderIdentity(context.files.root)),
-              let distribution, distribution == context.site.redmine?.distribution || distribution == alternate,
+    func verifyLocalRecord(_ files: Layout, siteID: String) throws {
+        guard format == 1, site == siteID, validDatabase(database), distribution != nil,
+              workspace == (try FolderIdentity(files.root)),
               matches(token, #"^[0-9a-f]{64}\z"#) else { throw CreationMismatch() }
+    }
+
+    func verifyLocalWorkspace(_ context: RedmineContext, alternate: RedmineDistribution? = nil) throws {
+        try verifyLocalRecord(context.files, siteID: context.site.id)
+        guard creationId == context.creationId, database == context.database,
+              distribution == context.site.redmine?.distribution || distribution == alternate else { throw CreationMismatch() }
     }
 
     mutating func selectLocale(_ requested: String?, beforeDatabaseAt data: URL) throws {

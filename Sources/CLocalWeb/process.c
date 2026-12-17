@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <libproc.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -140,6 +141,98 @@ int lw_database_file_unused(const char *path) {
     pid_t holder;
     return proc_listpidspath(PROC_UID_ONLY, geteuid(), path, PROC_LISTPIDSPATH_EXCLUDE_EVTONLY,
                              &holder, sizeof(holder)) == 0;
+}
+
+static int compare_inode(const void *a, const void *b) {
+    ino_t left = *(const ino_t *)a, right = *(const ino_t *)b;
+    return (left > right) - (left < right);
+}
+
+// Like proc_listpidspath, skip vanished descriptors and inaccessible processes.
+// Other inspection errors must not count as evidence that a file is unused.
+static int unavailable_reference(void) {
+    return errno == ESRCH || errno == EBADF || errno == ENOENT || errno == EPERM || errno == EACCES;
+}
+
+// Match the regular-file cases of proc_listpidspath in one pass over the
+// current user's processes. Directory references cannot match DB files.
+static int database_files_open(pid_t pid, dev_t device, const ino_t *inodes, size_t count) {
+    errno = 0;
+    int size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, NULL, 0);
+    if (size <= 0 && errno && !unavailable_reference()) return 1;
+    while (size > 0) {
+        if (size > INT_MAX / 2) return 1;
+        size *= 2;
+        struct proc_fdinfo *fds = malloc(size);
+        if (!fds) return 1;
+        errno = 0;
+        int used = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds, size);
+        if (used <= 0 && errno && !unavailable_reference()) {
+            free(fds);
+            return 1;
+        }
+        if (used >= size - (int)sizeof(*fds)) {
+            free(fds);
+            continue;
+        }
+        for (int i = 0; i < used / (int)sizeof(*fds); ++i) {
+            if (fds[i].proc_fdtype != PROX_FDTYPE_VNODE) continue;
+            struct vnode_fdinfo fd;
+            int result = proc_pidfdinfo(pid, fds[i].proc_fd, PROC_PIDFDVNODEINFO, &fd, sizeof(fd));
+            if (result != sizeof(fd)) {
+                if (result <= 0 && unavailable_reference()) continue;
+                free(fds);
+                return 1;
+            }
+            const struct vinfo_stat *file = &fd.pvi.vi_stat;
+            if (!(fd.pfi.fi_openflags & O_EVTONLY) && file->vst_dev == (uint32_t)device &&
+                bsearch(&file->vst_ino, inodes, count, sizeof(*inodes), compare_inode)) {
+                free(fds);
+                return 1;
+            }
+        }
+        free(fds);
+        break;
+    }
+    // A mapping can outlive its descriptor.
+    struct proc_regionwithpathinfo region;
+    uint64_t address = 0;
+    for (;;) {
+        int result = proc_pidinfo(pid, PROC_PIDREGIONPATHINFO, address, &region, sizeof(region));
+        if (result <= 0 && (errno == EINVAL || unavailable_reference())) break;
+        if (result != sizeof(region)) return 1;
+        const struct vinfo_stat *file = &region.prp_vip.vip_vi.vi_stat;
+        if (file->vst_dev == (uint32_t)device &&
+            bsearch(&file->vst_ino, inodes, count, sizeof(*inodes), compare_inode)) return 1;
+        uint64_t next = region.prp_prinfo.pri_address + region.prp_prinfo.pri_size;
+        if (next <= address) return 1;
+        address = next;
+    }
+    return 0;
+}
+
+int lw_database_files_unused(dev_t device, const ino_t *sorted_inodes, size_t count) {
+    if (!count) return 1;
+    int size = proc_listpids(PROC_UID_ONLY, geteuid(), NULL, 0);
+    while (size > 0 && size <= INT_MAX / 2) {
+        size *= 2;
+        pid_t *pids = malloc(size);
+        if (!pids) return 0;
+        int used = proc_listpids(PROC_UID_ONLY, geteuid(), pids, size);
+        if (used >= size - (int)sizeof(*pids)) {
+            free(pids);
+            continue;
+        }
+        for (int i = 0; i < used / (int)sizeof(*pids); ++i) {
+            if (pids[i] > 0 && database_files_open(pids[i], device, sorted_inodes, count)) {
+                free(pids);
+                return 0;
+            }
+        }
+        free(pids);
+        return used > 0;
+    }
+    return 0;
 }
 
 lw_process_state lw_check_recorded_supervisor(pid_t pid, uint64_t start, const char *executable,

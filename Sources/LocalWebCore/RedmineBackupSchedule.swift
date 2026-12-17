@@ -88,9 +88,10 @@ public struct RedmineBackupSchedule: Codable, Equatable, Sendable {
     }
 }
 
-// Uptime is meaningful only within this process. On restart use the saved wall time once.
+// CLOCK_MONOTONIC_RAW is shared until reboot. Keep the old "process" key:
+// older random process IDs simply fall back to the saved wall time.
 struct RedmineElapsedMark: Codable, Equatable, Sendable {
-    private static let session = UUID()
+    private static let session = redmineBootSession() ?? UUID()
     private var process = session
     let elapsed: TimeInterval
 
@@ -118,11 +119,14 @@ struct RedmineBackupBaseline: Codable, Equatable, Sendable {
     }
 
     static func saved(_ context: RedmineContext, journal: RedmineJournal, at date: Date,
-                      id: UUID, elapsed: TimeInterval) throws {
-        let value = Self(schema: 1, creationID: context.creationId, dataChangedAt: journal.dataChangedAt,
-                         firstConfirmedAt: date, dataIdentity: journal.dataIdentity, restoredAt: journal.restoredAt,
-                         successAt: date, successID: id, anchor: RedmineElapsedMark(elapsed))
-        try writeRedminePrivate(JSONEncoder().encode(value), to: url(context))
+                      id: UUID, elapsed: TimeInterval) -> Self {
+        Self(schema: 1, creationID: context.creationId, dataChangedAt: journal.dataChangedAt,
+             firstConfirmedAt: date, dataIdentity: journal.dataIdentity, restoredAt: journal.restoredAt,
+             successAt: date, successID: id, anchor: RedmineElapsedMark(elapsed))
+    }
+
+    func write(_ context: RedmineContext) throws {
+        try writeRedminePrivate(JSONEncoder().encode(self), to: Self.url(context))
     }
 
     static func url(_ context: RedmineContext) -> URL {
@@ -139,13 +143,20 @@ struct RedmineBackupBaseline: Codable, Equatable, Sendable {
     }
 
     static func confirm(_ context: RedmineContext, journal: RedmineJournal, now: Date,
-                        elapsed: TimeInterval, success: Date?, warning: inout String?) throws -> Self {
-        let previous: Self?
-        do { previous = try read(context) }
+                        elapsed: TimeInterval, status: RedmineSaveStatus, warning: inout String?) throws -> Self {
+        let success = status.lastSuccessAt
+        let stored: Self?
+        do { stored = try read(context) }
         catch {
             redmineScheduleLog.warning("Invalid periodic backup baseline. Resetting after confirmed normal operation.")
             warning = coreText("redmine.baseline-reset")
-            previous = nil
+            stored = nil
+        }
+        // Preserve the original elapsed time even if the clock changed before this poll.
+        var previous = stored
+        if let pending = status.pendingBaseline, pending.schema == 1, pending.matches(journal),
+           pending.successAt == success, pending.successID != stored?.successID {
+            previous = pending
         }
         let current = previous.flatMap { $0.matches(journal) ? $0 : nil }
         // Legacy status has no association. Once excluded, never reclassify that
@@ -168,7 +179,7 @@ struct RedmineBackupBaseline: Codable, Equatable, Sendable {
                          firstConfirmedAt: origin, ignoredFutureSuccess: ignored,
                          dataIdentity: journal.dataIdentity, restoredAt: journal.restoredAt,
                          successAt: accepted, successID: retained?.successID, anchor: RedmineElapsedMark(anchor))
-        if value != previous { try writeRedminePrivate(JSONEncoder().encode(value), to: url(context)) }
+        if value != stored { try value.write(context) }
         return value
     }
 }

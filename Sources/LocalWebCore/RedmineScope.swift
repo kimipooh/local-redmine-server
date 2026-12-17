@@ -79,6 +79,13 @@ struct RedmineStartupRetry: Codable, Equatable {
     let deadline: TimeInterval
 }
 
+func redmineBootSession() -> UUID? {
+    var uuid = [UInt8](repeating: 0, count: 64)
+    var size = uuid.count
+    guard sysctlbyname("kern.bootsessionuuid", &uuid, &size, nil, 0) == 0 else { return nil }
+    return UUID(uuidString: String(decoding: uuid.prefix { $0 != 0 }, as: UTF8.self))
+}
+
 struct RedmineAgentStopIntent: Codable, Equatable {
     var version = 1
     let site: String
@@ -89,12 +96,8 @@ struct RedmineAgentStopIntent: Codable, Equatable {
     static func loginSession() -> String? {
         var id: SecuritySessionId = 0
         var attributes = SessionAttributeBits()
-        var uuid = [UInt8](repeating: 0, count: 64)
-        var size = uuid.count
         guard SessionGetInfo(callerSecuritySession, &id, &attributes) == errSecSuccess,
-              attributes.contains(.sessionHasGraphicAccess), id != 0,
-              sysctlbyname("kern.bootsessionuuid", &uuid, &size, nil, 0) == 0,
-              let boot = UUID(uuidString: String(decoding: uuid.prefix { $0 != 0 }, as: UTF8.self)) else { return nil }
+              attributes.contains(.sessionHasGraphicAccess), id != 0, let boot = redmineBootSession() else { return nil }
         return "\(boot.uuidString)/\(id)"
     }
 

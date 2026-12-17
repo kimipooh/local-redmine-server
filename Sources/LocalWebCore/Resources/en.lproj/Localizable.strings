@@ -990,6 +990,7 @@
 "cli.redmine-only.remove" = "Unregister a regular site on this Mac and keep its data. For a test site, omit --cancel to delete the site and its data.";
 
 "redmine.backup-folder-changed" = "The Data Folder has been replaced. Reconnect the original folder before backing up this site.";
+"redmine.backup-registration-changed" = "This site ID now belongs to another installation in the Data Folder registry. Restore the original registration and retry the backup.";
 "redmine.backup-registration-missing" = "This site is missing from the Data Folder registry and may still be running. Restore its registration and retry the backup.";
 "redmine.quit-unverified" = "Could not confirm whether all site services have stopped. Check the service status and logs before retrying.";
 "redmine.quit-recovery" = "The backup was saved, but Redmine recovery could not be confirmed. %1$@";
@@ -1128,4 +1129,5 @@
 "redmine.receipt-size-mismatch" = "The shared receipt has a different archive size from the local receipt.";
 "redmine.receipt-hash-mismatch" = "The shared receipt has a different SHA-256 from the local receipt.";
 "redmine.stale-db-recovery" = "Close the database administration window, stop the site and retry. If verification still fails, restart the Mac and check the Data Folder.";
+"stack.single-mac-volume" = "This volume cannot verify folder identity. Choose a Local Environment Folder on a volume that provides a volume UUID.";
 "stack.single-mac-occupied" = "The dedicated Data Folder is not empty. To use its contents, select it as an existing Data Folder (%1$@).";

@@ -5630,7 +5630,7 @@ extension RedmineTests {
         let job = Process()
         let executable = URL(fileURLWithPath: CommandLine.arguments[0])
         job.executableURL = executable
-        let name = stage == "save" ? "testTransientKilledSave" : "testTransientKilledRestore"
+        let name = stage.hasPrefix("save:") ? "testTransientKilledSave" : "testTransientKilledRestore"
         if executable.lastPathComponent == "LRSRunner" {
             job.arguments = [name + "$"]
         } else {
@@ -5648,25 +5648,36 @@ extension RedmineTests {
 
     func testTransientKilledSave() throws {
         let env = ProcessInfo.processInfo.environment
-        if let path = env["LRS_TRANSIENT_FIXTURE"] {
+        if let path = env["LRS_TRANSIENT_FIXTURE"], let stage = env["LRS_TRANSIENT_STAGE"] {
             var stack = LocalStack(home: URL(fileURLWithPath: path), redmineOnly: true)
-            stack.redmineSaveCapture = { _, _, _, work, _ in
-                try save("synthetic", to: work.appending(path: "dump.sql"))
-                raise(SIGKILL)
-                throw CreationMismatch()
+            let probe = RedmineQuitCaptureProbe()
+            stack.redmineSaveCapture = { config, generation, contents, work, scope in
+                let result = try probe.capture(config: config, generation: generation, contents: contents, work: work, scope: scope)
+                if stage == "save:dump" { raise(SIGKILL) }
+                return result
             }
-            _ = try stack.saveRedmine(id: "tracker")
-            return
+            try RedmineWork.$checkpoint.withValue({ point, _ in
+                if stage == "save:" + point { raise(SIGKILL) }
+            }) {
+                _ = try stack.saveRedmine(id: "tracker")
+            }
+            return XCTFail("Did not reach \(stage)")
         }
-        try withQuitSaveFixture { stack, context, _ in
-            try killTransientWorker(stack.home, stage: "save")
-            let root = context.files.root
-            let name = try XCTUnwrap(fs.contentsOfDirectory(atPath: root.path).first { $0.hasPrefix(".work-save-") })
-            let work = root.appending(path: name)
-            XCTAssertFalse(entryIsMissing(work.appending(path: "dump.sql")))
-            for _ in 0..<2 {
-                try stack.recoverRedmineRestore(id: context.site.id, executable: URL(fileURLWithPath: "/usr/bin/true"))
-                XCTAssertTrue(entryIsMissing(work))
+        for point in ["beforeOwner", "owned", "dump", "sql", "copy", "beforeRename", "quarantined", "removing"] {
+            try withQuitSaveFixture { stack, context, _ in
+                try killTransientWorker(stack.home, stage: "save:" + point)
+                let root = context.files.root
+                let name = try XCTUnwrap(fs.contentsOfDirectory(atPath: root.path).first { $0.hasPrefix(".work-save-") }, point)
+                let work = root.appending(path: name)
+                if point == "dump" { XCTAssertFalse(entryIsMissing(work.appending(path: "dump.sql"))) }
+                for _ in 0..<2 {
+                    try stack.recoverRedmineRestore(id: context.site.id, executable: URL(fileURLWithPath: "/usr/bin/true"))
+                    if point == "beforeOwner" {
+                        XCTAssertTrue(try fs.contentsOfDirectory(atPath: work.path).isEmpty)
+                    } else {
+                        XCTAssertTrue(entryIsMissing(work), point)
+                    }
+                }
             }
         }
     }
@@ -5678,10 +5689,12 @@ extension RedmineTests {
             let id = try XCTUnwrap(stack.redmineGenerationCopies(id: "tracker").copies.first?.generation)
             let source = try restoreReleaseSource(newerRestoreRelease(), requests: .init())
             try RedmineWork.$checkpoint.withValue({ point, _ in
-                if point == stage { raise(SIGKILL) }
+                if point == stage || "verify:" + point == stage { raise(SIGKILL) }
             }) {
-                if stage == "verify" {
-                    GenerationInspection.$beforeRemoval.withValue({ _ in raise(SIGKILL) }) {
+                if stage.hasPrefix("verify:") {
+                    GenerationInspection.$beforeRemoval.withValue({ _ in
+                        if stage == "verify:beforeRemoval" { raise(SIGKILL) }
+                    }) {
                         _ = stack.verifyRedmineGeneration(id: "tracker", generation: id, source: .pending)
                     }
                     return
@@ -5689,6 +5702,7 @@ extension RedmineTests {
                 try RedmineReleaseSource.$current.withValue(source) {
                     try RestoreTrace.$installFixture.withValue({ candidate in
                         try Self.installTransientFixture(candidate)
+                        if ["checkedData", "retiring", "scannedData"].contains(stage) { throw CreationMismatch() }
                         if stage == "candidate" {
                             let process = try XCTUnwrap(identity(getpid()))
                             try encode(ServiceRecord(process: process), to: candidate.files.record("mariadb"))
@@ -5696,6 +5710,7 @@ extension RedmineTests {
                         }
                     }) {
                         try LocalStack.$beforeRedmineRegistrationWrite.withValue({
+                            if stage == "rolledBack" { throw POSIXError(.ENOSPC) }
                             if stage == "placed" { raise(SIGKILL) }
                         }) {
                             _ = try stack.restoreRedmine(id: "tracker", generation: id, executable: URL(fileURLWithPath: "/usr/bin/true"))
@@ -5706,13 +5721,15 @@ extension RedmineTests {
             return XCTFail("Did not reach \(stage)")
         }
         for stage in ["beforeOwner", "owned", "copy", "sql", "checked", "candidate", "preparing", "switching",
-                      "committed", "publishing", "placed", "verify", "quarantined", "removing"] {
+                      "testing", "rolledBack", "committed", "publishing", "placed", "beforeRename", "quarantined",
+                      "checkedData", "retiring", "scannedData", "removing", "verify:beforeOwner", "verify:owned", "verify:copy",
+                      "verify:sql", "verify:beforeRemoval", "verify:beforeRename", "verify:quarantined", "verify:removing"] {
             try withFixture(localName: "l") { stack, settings in
                 let (context, original) = try restoreSwitchWorkspace(stack, settings: settings)
                 let store = RedmineGenerationStore(context: context)
                 try store.prepareLocal()
                 let (generation, file) = try generationSQLFixture(store, application: "1.1.0", body: "", release: newerRestoreRelease())
-                let first = ["candidate", "publishing", "placed"].contains(stage)
+                let first = ["candidate", "publishing", "placed", "checkedData", "retiring", "scannedData"].contains(stage)
                 if first {
                     try store.checkSharedDirectories(create: true)
                     try fs.copyItem(at: store.metadata(file.deletingLastPathComponent(), generation.id),
@@ -5727,11 +5744,11 @@ extension RedmineTests {
                 try killTransientWorker(stack.home, stage: stage)
                 let name = try XCTUnwrap(fs.contentsOfDirectory(atPath: stack.layout.staging.path).first { $0.hasPrefix(".redmine-") }, stage)
                 let work = stack.layout.staging.appending(path: name)
-                let committed = ["committed", "quarantined", "removing"].contains(stage)
+                let committed = ["committed", "beforeRename", "quarantined", "removing"].contains(stage)
                 let tx = committed ? try? readRedmineRestore(context) : nil
                 for _ in 0..<2 {
                     try stack.recoverRedmineRestore(id: context.site.id, executable: URL(fileURLWithPath: "/usr/bin/true"))
-                    if stage == "beforeOwner" {
+                    if stage == "beforeOwner" || stage == "verify:beforeOwner" {
                         XCTAssertTrue(try fs.contentsOfDirectory(atPath: work.path).isEmpty)
                     } else {
                         XCTAssertTrue(entryIsMissing(work), stage)
@@ -9191,12 +9208,7 @@ extension RedmineTests {
         for point in ["checkedData", "retiring"] {
             for whole in [false, true] {
                 try withQuitSaveFixture { stack, site, _ in
-                    let work = try RedmineWork.create(site, kind: .restore, generation: UUID())
-                    let candidate = try RedmineContext(settings: site.settings, site: site.site, home: site.home,
-                                                      workspace: work.url.appending(path: "candidate"))
-                    try stack.createRedmineWorkspace(candidate, ports: .init(puma: 58471, web: 58472, databaseAdmin: 0),
-                                                     locale: "ja", workspaceCreated: work.recordCandidate)
-                    try Self.makeStoppedDatabaseEvidence(candidate, journal: candidate.journal())
+                    let work = try restoreWork(stack, site)
                     let replacement = stack.home.appending(path: "replacement")
                     let old = stack.home.appending(path: "old")
                     let path = whole ? "candidate" : "candidate/mariadb"
@@ -9670,5 +9682,280 @@ extension RedmineTests {
             XCTAssertThrowsError(try stack.initializeForThisMac())
             XCTAssertTrue(entryIsMissing(stack.layout.settings))
         }
+    }
+}
+
+extension RedmineTests {
+    private func restoreWork(_ stack: LocalStack, _ site: RedmineContext) throws -> RedmineWork {
+        let work = try RedmineWork.create(site, kind: .restore, generation: UUID())
+        let candidate = try RedmineContext(settings: site.settings, site: site.site, home: site.home,
+                                           workspace: work.url.appending(path: "candidate"))
+        try stack.createRedmineWorkspace(candidate, ports: .init(puma: 58471, web: 58472, databaseAdmin: 0),
+                                         locale: "ja", workspaceCreated: work.recordCandidate)
+        try Self.makeStoppedDatabaseEvidence(candidate, journal: candidate.journal())
+        return work
+    }
+
+    func testJ11OpenReplacementInsideDatabase() throws {
+        for name in ["ibdata1", "mysql"] {
+            try withQuitSaveFixture { stack, site, _ in
+                let work = try restoreWork(stack, site)
+                let path = "candidate/mariadb/" + name
+                let replacement = stack.home.appending(path: "replacement")
+                let old = stack.home.appending(path: "old")
+                try fs.copyItem(at: work.url.appending(path: path), to: replacement)
+                let busy = try FileHandle(forReadingFrom: name == "mysql" ? replacement.appending(path: "global_priv.MAD") : replacement)
+                defer { try? busy.close() }
+                try RedmineWork.$checkpoint.withValue({ stage, url in
+                    guard stage == "checkedData" else { return }
+                    let target = url.appending(path: path)
+                    do {
+                        try fs.moveItem(at: target, to: old)
+                        try fs.moveItem(at: replacement, to: target)
+                    } catch { XCTFail(error.localizedDescription) }
+                }) {
+                    XCTAssertThrowsError(try work.remove(), name)
+                }
+                var info = stat()
+                XCTAssertEqual(fstat(busy.fileDescriptor, &info), 0)
+                XCTAssertEqual(info.st_nlink, 1, name)
+                XCTAssertTrue(fs.contentsEqual(atPath: old.path, andPath: work.url.appending(path: path).path), name)
+            }
+        }
+    }
+
+    func testTransientDatabaseOpenedAfterScan() throws {
+        try withQuitSaveFixture { stack, site, _ in
+            let work = try restoreWork(stack, site)
+            let path = "candidate/mariadb/late.ibd"
+            try save("fixture", to: work.url.appending(path: path))
+            let held = open("/dev/null", O_RDONLY)
+            guard held >= 0 else { return XCTFail("open") }
+            defer { close(held) }
+            try RedmineWork.$checkpoint.withValue({ stage, url in
+                guard stage == "scannedData" else { return }
+                let file = open(url.appending(path: path).path, O_RDONLY)
+                defer { close(file) }
+                XCTAssertEqual(dup2(file, held), held)
+            }) {
+                XCTAssertThrowsError(try work.remove())
+            }
+            XCTAssertFalse(entryIsMissing(work.url.appending(path: path)))
+        }
+    }
+
+    func testTransientDatabaseMappedWithoutDescriptor() throws {
+        try withQuitSaveFixture { stack, site, _ in
+            let work = try restoreWork(stack, site)
+            let file = work.url.appending(path: "candidate/mariadb/mapped.ibd")
+            try save("fixture", to: file)
+            let fd = open(file.path, O_RDONLY)
+            let mapping = mmap(nil, 7, PROT_READ, MAP_PRIVATE, fd, 0)
+            close(fd)
+            guard mapping != MAP_FAILED else { return XCTFail("mmap") }
+            defer { munmap(mapping, 7) }
+            XCTAssertThrowsError(try work.remove())
+            XCTAssertFalse(entryIsMissing(work.url.appending(path: "candidate/mariadb/ibdata1")))
+        }
+    }
+
+    func testTransientFinderFilesDoNotBlockCleanup() throws {
+        try withQuitSaveFixture { stack, site, _ in
+            let work = try restoreWork(stack, site)
+            for name in [".DS_Store", "candidate/.DS_Store", "candidate/.work-\(UUID())/data/file"] {
+                let file = work.url.appending(path: name)
+                try directory(file.deletingLastPathComponent(), privateAccess: true)
+                try save("fixture", to: file)
+            }
+            try work.remove()
+            XCTAssertTrue(entryIsMissing(work.url))
+        }
+    }
+
+    func testJ11RenamedCandidateOnRetry() throws {
+        for (path, destination) in [("candidate", "candidate.moved"), ("candidate/mariadb", "candidate/mariadb.moved"),
+                                    ("candidate", "archive/candidate"), ("candidate/mariadb", "candidate/tmp/mariadb"),
+                                    ("candidate/mariadb", "files/mariadb")] {
+            try withQuitSaveFixture { stack, site, _ in
+                let folder: URL
+                do {
+                    let work = try restoreWork(stack, site)
+                    try RedmineWork.$checkpoint.withValue({ stage, url in
+                        guard stage == "retiring" else { return }
+                        let target = url.appending(path: path)
+                        do {
+                            let moved = url.appending(path: destination)
+                            try directory(moved.deletingLastPathComponent(), privateAccess: true)
+                            try fs.moveItem(at: target, to: moved)
+                        } catch { XCTFail(error.localizedDescription) }
+                    }) {
+                        XCTAssertThrowsError(try work.remove())
+                    }
+                    folder = work.url
+                }
+                let moved = folder.appending(path: destination)
+                let file = moved.appending(path: path == "candidate" ? "mariadb/ibdata1" : "ibdata1")
+                let openFile = try FileHandle(forReadingFrom: file)
+                defer { try? openFile.close() }
+                for cleanup in [false, true] {
+                    let items = RedmineWork.scan(site, cleanup: cleanup)
+                    XCTAssertTrue(items.contains { $0.path == folder.path && $0.reason == "mismatch" }, path)
+                    XCTAssertFalse(entryIsMissing(file), path)
+                }
+            }
+        }
+    }
+
+    func testJ11ForeignTrialRegistration() throws {
+        try withQuitSaveFixture(running: true) { stack, site, probe in
+            var row = site.site
+            let owner = try FolderIdentity(stack.home)
+            row.redmineTrial = RedmineTrial(site: row.id, sourceSite: "main", generation: UUID(),
+                backupCreatedAt: Date(), candidateVersion: "7.0.5", owner: owner, workName: "trial", workIdentity: owner)
+            try encode([row], to: site.settings.sites)
+            XCTAssertTrue(try stack.redmineQuitCandidates().isEmpty)
+            row.creationId = UUID()
+            try encode([row], to: site.settings.sites)
+            for calendar in [false, true] {
+                if calendar {
+                    try stack.updateRedmineBackupSchedule {
+                        $0.calendar = try RedmineCalendarRule(time: "02:00", weekdays: RedmineCalendarRule.daily)
+                    }
+                }
+                XCTAssertTrue(try stack.redmineBackupScheduleSites().isEmpty)
+                let snapshot = try stack.redminePeriodicSnapshot(clock: .init(), started: 0)
+                XCTAssertNotNil(snapshot.warnings[row.id])
+                XCTAssertNil(snapshot.sites[row.id])
+            }
+            XCTAssertThrowsError(try stack.shutDown(saveChanges: true))
+            XCTAssertTrue(probe.captures.isEmpty)
+            try encode([site.site], to: site.settings.sites)
+            XCTAssertEqual(try stack.saveRedmineForQuit { _ in }.count, 1)
+        }
+    }
+
+    func testJ11StoppedMismatch() throws {
+        for copy in [false, true] {
+            try withQuitSaveFixture { stack, site, probe in
+                if copy {
+                    let folder = site.settings.sharedRoot
+                    let away = folder.appendingPathExtension("old")
+                    try fs.moveItem(at: folder, to: away)
+                    try fs.copyItem(at: away, to: folder)
+                } else {
+                    var row = site.site
+                    row.creationId = UUID()
+                    try encode([row], to: site.settings.sites)
+                }
+                XCTAssertNoThrow(try stack.shutDown(saveChanges: true))
+                XCTAssertTrue(probe.captures.isEmpty)
+                XCTAssertTrue(try stack.dashboard()?.sites.first?.registrationMismatch == true)
+                try stack.withLocalLock(at: site.supervisorLock) {
+                    XCTAssertThrowsError(try stack.shutDown(saveChanges: true))
+                }
+            }
+        }
+    }
+
+    func testJ11DamagedInstallation() throws {
+        try withQuitSaveFixture { stack, site, _ in
+            var invalid = try site.journal()
+            invalid.token = "invalid"
+            try writeRedmineJournal(invalid, context: site)
+            XCTAssertThrowsError(try stack.createSite(id: "unverified", kind: .redmine))
+            let folder = site.settings.sharedRoot
+            let away = folder.appendingPathExtension("old")
+            try fs.moveItem(at: folder, to: away)
+            try fs.copyItem(at: away, to: folder)
+            try writeRedminePrivate(Data("{".utf8), to: site.journalFile)
+            let before = try Data(contentsOf: site.settings.sites)
+            XCTAssertThrowsError(try stack.createSite(id: "another", kind: .redmine))
+            XCTAssertEqual(try Data(contentsOf: site.settings.sites), before)
+            try removeRedmineRecord(site.journalFile)
+            XCTAssertNoThrow(try stack.createSite(id: "fresh", kind: .redmine))
+        }
+    }
+
+    func testJ11ElapsedAcrossProcesses() throws {
+        let env = ProcessInfo.processInfo.environment
+        let date = Date(timeIntervalSince1970: 2_000_000_000)
+        if let path = env["LRS_ELAPSED_FIXTURE"] {
+            let stack = LocalStack(home: URL(fileURLWithPath: path), redmineOnly: true)
+            let site = try stack.redmineContext("tracker")
+            try RedmineBackupBaseline.saved(site, journal: site.journal(), at: date, id: UUID(), elapsed: 500).write(site)
+            return
+        }
+        try withQuitSaveFixture(running: true) { stack, site, _ in
+            let schedule = try stack.updateRedmineBackupSchedule { $0.intervalSeconds = 1800 }
+            var status = RedmineSaveStatus(creationID: site.creationId)
+            status.lastSuccessAt = date
+            try status.write(site)
+            let child = Process()
+            let executable = URL(fileURLWithPath: CommandLine.arguments[0])
+            child.executableURL = executable
+            let name = "testJ11ElapsedAcrossProcesses"
+            child.arguments = executable.lastPathComponent == "LRSRunner" ? [name + "$"] :
+                ["-XCTest", "LocalWebCoreTests.RedmineTests/" + name, Bundle(for: Self.self).bundlePath]
+            child.environment = env.merging(["LRS_ELAPSED_FIXTURE": stack.home.path]) { _, new in new }
+            try child.run()
+            child.waitUntilExit()
+            XCTAssertEqual(child.terminationStatus, 0)
+            let clock = RedmineScheduleClock(now: { date + 7201 }, elapsed: { 501 })
+            let snapshot = try stack.redminePeriodicSnapshot(clock: clock, started: 300)
+            var deadline = RedmineBackupDeadline()
+            deadline.observe(try XCTUnwrap(snapshot.sites[site.site.id]?.timing))
+            XCTAssertEqual(deadline.next(schedule, started: 300), 2300)
+            let old = try JSONSerialization.data(withJSONObject: ["process": UUID().uuidString, "elapsed": 500])
+            XCTAssertNil(try JSONDecoder().decode(RedmineElapsedMark.self, from: old).current)
+        }
+    }
+
+    func testJ11PublishedWithoutBaseline() throws {
+        try withQuitSaveFixture(running: true) { stack, site, _ in
+            let schedule = try stack.updateRedmineBackupSchedule { $0.intervalSeconds = 1800 }
+            let file = RedmineBackupBaseline.url(site)
+            try directory(file, privateAccess: true)
+            let date = Date(timeIntervalSince1970: 2_000_000_000)
+            let clock = RedmineScheduleClock(now: { date }, elapsed: { 500 })
+            XCTAssertTrue(try stack.saveRedmine(id: site.site.id, quitting: true, clock: clock).published)
+            XCTAssertEqual(try RedmineGenerationStore(context: site).sharedHistory().heads.count, 1)
+            let status = try RedmineSaveStatus.read(site)
+            XCTAssertEqual(status.lastSuccessAt, date)
+            XCTAssertTrue(status.lastResult?.published == true)
+            try fs.removeItem(at: file)
+            let next = RedmineScheduleClock(now: { date + 7209 }, elapsed: { 509 })
+            let snapshot = try stack.redminePeriodicSnapshot(clock: next, started: 300)
+            var deadline = RedmineBackupDeadline()
+            deadline.observe(try XCTUnwrap(snapshot.sites[site.site.id]?.timing))
+            XCTAssertEqual(deadline.next(schedule, started: 300), 2300)
+        }
+    }
+
+    func testJ11SingleMacVolume() throws {
+        let root = canonical(fs.temporaryDirectory).appending(path: UUID().uuidString)
+        defer { try? removeIfPresent(root) }
+        let stack = LocalStack(home: root.appending(path: "l"), redmineOnly: true)
+        try FolderIdentity.$missingVolumeUUID.withValue(true) {
+            XCTAssertThrowsError(try stack.initializeForThisMac())
+        }
+        XCTAssertTrue(entryIsMissing(stack.layout.settings))
+        XCTAssertFalse(try fs.contentsOfDirectory(atPath: root.path).contains { $0.hasPrefix(".redmine-setup-") })
+    }
+
+    func testJ11SingleMacReceipt() throws {
+        let root = canonical(fs.temporaryDirectory).appending(path: UUID().uuidString)
+        defer { try? removeIfPresent(root) }
+        let stack = LocalStack(home: root.appending(path: "l"), redmineOnly: true)
+        let receipt = stack.layout.state.appending(path: "single-mac-setup.json")
+        try LocalStack.$setupCheckpoint.withValue({ stage in
+            if stage == "settings" { XCTAssertEqual(chmod(stack.layout.state.path, 0o500), 0) }
+        }) {
+            XCTAssertNoThrow(try stack.initializeForThisMac())
+        }
+        XCTAssertFalse(entryIsMissing(stack.layout.settings))
+        XCTAssertFalse(entryIsMissing(receipt))
+        XCTAssertEqual(chmod(stack.layout.state.path, 0o700), 0)
+        XCTAssertEqual(try LocalStack(home: stack.home, redmineOnly: true).dashboard()?.sites.count, 0)
+        XCTAssertTrue(entryIsMissing(receipt))
     }
 }

@@ -28,7 +28,7 @@ Normally the app clones the attachments, then compresses, verifies and publishes
 
 ### While waiting to quit
 
-Closing the window starts the quit process. The app quits without a dialog when required backups, publication, service recovery and cleanup succeed, or when there are no eligible sites and all checks pass. If the app cannot verify a service state, it asks you to review it. If a running site disappears from the registry, the app warns you, continues backing up other sites and asks before quitting. Running Redmine sites can stay online.
+Closing the window starts the quit process. The app quits without a dialog when required backups, publication, service recovery and cleanup succeed, or when there are no eligible sites and all checks pass. If the app cannot verify a service state, it asks you to review it. If a running site is missing from the registry or its ID now belongs to another installation, the app warns you, continues backing up other sites and asks before quitting. If the app confirms that the affected site is stopped, it skips the quit backup and keeps the dashboard warning. Running Redmine sites can stay online.
 
 **Do not force quit.** Follow the current step and scroll for details. Use **Cancel Backup** to stop a backup or cancel a wait, including a wait for a periodic backup. Allow recovery and cleanup to finish.
 
@@ -55,6 +55,8 @@ Both schedules require the GUI to be open and a regular site to be fully running
 After the app detects full operation, it waits one minute before starting any periodic backup, including one already due. Stopped sites, database-only operation and test sites are excluded. Choose a quiet time for backups.
 
 After sleep or a restart, a time-of-day schedule catches up at most once, for the latest missed time. It skips times before activation, while disabled, before the app first saw the site in this mode or before a restore. A successful backup that began capturing data at or after the scheduled time counts, including a manual or quit backup. Publication must also succeed when configured. If the Mac’s clock moves back, the app warns you and ignores future backup timestamps when checking for an equivalent save. The app keeps ignoring those timestamps even after the clock catches up. Only a new successful backup counts. When a scheduled backup starts after the clock is corrected, the app discards attempts recorded for a date still in the future, allowing up to four fresh attempts when that date arrives.
+
+If a scheduled backup already succeeded on a future date, the app skips scheduled backups through that date even after you correct the clock. To restart sooner, turn off periodic backups and click “Apply Schedule”. Then turn them back on and click “Apply Schedule” again. The next selected time starts the new schedule.
 
 For time-of-day backups, each scheduled time allows four attempts, including the first. A failed preflight check counts as an attempt. If another operation holds the lock, the app waits without using an attempt. After a failure, the app waits five minutes before retrying. The count and retry time survive a restart. A new scheduled time takes priority immediately.
 

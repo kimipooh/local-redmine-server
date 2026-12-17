@@ -19,6 +19,7 @@ int lw_configuration_arguments_match(pid_t pid, const char *option, const char *
 int lw_master_title_matches(pid_t pid, const char *title);
 int lw_process_has_open_file(pid_t pid, const char *path);
 int lw_database_file_unused(const char *path);
+int lw_database_files_unused(dev_t device, const ino_t *sorted_inodes, size_t count);
 int lw_reap_child(pid_t pid, int *exit_code, int *signal_number);
 pid_t lw_spawn(const char *path, char *const argv[], char *const envp[],
                const char *directory, int output, int *gate);

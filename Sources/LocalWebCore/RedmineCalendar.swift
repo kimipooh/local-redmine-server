@@ -330,7 +330,7 @@ extension LocalStack {
                         var baseline: RedmineBackupBaseline?
                         if let generation {
                             let confirmed = try RedmineBackupBaseline.confirm(context, journal: journal, now: now,
-                                elapsed: clock.elapsed(), success: status.lastSuccessAt, warning: &snapshot.warnings[site.id])
+                                elapsed: clock.elapsed(), status: status, warning: &snapshot.warnings[site.id])
                             success = confirmed.successAt
                             if success == nil { baseline = confirmed }
                             if let future = status.lastSuccessAt, future > now {

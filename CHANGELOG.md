@@ -18,8 +18,8 @@ English · [日本語](CHANGELOG.ja.md)
 
 ### Quit and recover
 
-- If a running site disappears from the registry, the app warns you, continues backing up other sites and asks before quitting.
-- An interrupted single-Mac setup can resume with its own unchanged Data Folder. Backup intervals and retry delays follow elapsed time while the app is running. Time asleep counts toward the interval. If a backup falls due during sleep, the app runs it once after the Mac wakes and the app confirms normal operation.
+- If a running site is missing from the registry or its ID now belongs to another installation, the app warns you, continues backing up other sites and asks before quitting.
+- An interrupted single-Mac setup can resume with its own unchanged Data Folder. Backup intervals and retry delays use elapsed time across the app and CLI until the Mac restarts. A published backup still counts as successful if the app cannot save the next schedule’s starting time. Time asleep counts toward the interval. If a backup falls due during sleep, the app runs it once after the Mac wakes and the app confirms normal operation.
 - Even if the Data Folder changes, you can stop verified local services. Cleanup keeps replacement folders when the candidate database changes during verification.
 
 - The app quits automatically when required backups, publication, recovery and cleanup succeed or there is nothing to back up and checks pass. If anything needs attention, review saved generations and next steps. You can cancel a backup or a Hyper-V inspection or import while quitting.

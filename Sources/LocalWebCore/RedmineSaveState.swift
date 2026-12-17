@@ -143,6 +143,8 @@ struct RedmineStoppedFingerprint {
 public struct RedmineSaveStatus: Codable, Sendable {
     public internal(set) var lastSuccessAt: Date?
     var lastSuccessStartedAt: Date?
+    // Only needed when publication succeeded but the separate baseline write failed.
+    var pendingBaseline: RedmineBackupBaseline?
     public internal(set) var lastFailureAt: Date?
     public internal(set) var lastFailureReason: String?
     public internal(set) var lastResult: RedmineSaveResult?
@@ -244,26 +246,27 @@ extension LocalStack {
                 guard !entryIsMissing(files.state.appending(path: "install.json")) else { return skip(.skippedUnmanaged) }
                 let context = try? redmineShutdownContext(id, localSettings: settings)
                 if let context, (try? context.unregistrationStatus()) != nil { return skip(.skippedUnmanaged) }
-                // A damaged journal may belong to an installed site. Send it through
-                // normal save validation so the failure is reported alongside other sites.
-                if let journal = try? RedmineContext.readLocalJournal(files) {
-                    if journal.testSite == true { return skip(.skippedTrial) }
-                    if journal.stage != .complete { return skip(.skippedUnmanaged) }
-                    if let identity, journal.sharedRoot != settings.sharedRoot || journal.sharedIdentity != identity {
-                        return skip(.failed(coreText("redmine.backup-folder-changed"), nil))
-                    }
-                }
-                if registered?[id]?.redmineTrial != nil { return skip(.skippedTrial) }
-                if let registered, registered[id] == nil {
-                    // Missing registration is harmless only when local evidence proves inactivity.
+                func mismatch(_ key: String, stopped: RedmineQuitSaveState = .skippedStopped) -> (String, String)? {
                     if let context, (try? supervisorProcesses(context).isEmpty) == true,
                        (try? databaseOperationIsActive(context.supervisorLock)) == false,
-                       (try? context.startupRetry == nil) == true,
+                       context.startupRetry == nil,
                        RedmineService.allCases.allSatisfy({ redmineChildIsStopped($0, context: context) }) {
-                        return skip(.skippedUnmanaged)
+                        return skip(stopped)
                     }
-                    return skip(.failed(coreText("redmine.backup-registration-missing"), nil))
+                    return skip(.failed(coreText(key), nil))
                 }
+                // A damaged journal cannot establish that the registered trial is ours.
+                guard let journal = try? RedmineContext.readLocalJournal(files) else { return (id, name) }
+                let row = registered?[id]
+                if journal.testSite == true || (row?.redmineTrial != nil && row?.creationId == journal.creationId) {
+                    return skip(.skippedTrial)
+                }
+                if journal.stage != .complete { return skip(.skippedUnmanaged) }
+                if let identity, journal.sharedRoot != settings.sharedRoot || journal.sharedIdentity != identity {
+                    return mismatch("redmine.backup-folder-changed")
+                }
+                if registered != nil && row == nil { return mismatch("redmine.backup-registration-missing", stopped: .skippedUnmanaged) }
+                if let row, row.creationId != journal.creationId { return mismatch("redmine.backup-registration-changed") }
                 return (id, name)
             }
     }
