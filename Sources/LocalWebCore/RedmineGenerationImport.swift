@@ -61,7 +61,7 @@ extension LocalStack {
         return try trace.run(self, wait: false, plan: checkOnly ? RestoreStep.inspection : RestoreStep.placement) {
             let source = try ExternalRedmineGeneration(file)
             let id = try selectedID ?? suggestedRedmineImportID(from: file, generation: true)
-            let settings = try redmineSettings()
+            let settings = try checkOnly ? redmineSettings() : redmineOperationSettings(for: id)
             var site = Site(id: id, name: name ?? id, path: id, kind: .redmine, database: "lw_" + id,
                             creationId: UUID(), redmine: RedmineRegistration())
             try site.validate(in: settings)

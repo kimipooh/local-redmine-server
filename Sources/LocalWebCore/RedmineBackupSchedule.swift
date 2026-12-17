@@ -88,6 +88,16 @@ public struct RedmineBackupSchedule: Codable, Equatable, Sendable {
     }
 }
 
+// Uptime is meaningful only within this process. On restart use the saved wall time once.
+struct RedmineElapsedMark: Codable, Equatable, Sendable {
+    private static let session = UUID()
+    private var process = session
+    let elapsed: TimeInterval
+
+    init(_ elapsed: TimeInterval) { self.elapsed = elapsed }
+    var current: TimeInterval? { process == Self.session ? elapsed : nil }
+}
+
 // Kept separate from save-status: even older supervisors update that file on stop.
 struct RedmineBackupBaseline: Codable, Equatable, Sendable {
     let schema: Int
@@ -96,6 +106,24 @@ struct RedmineBackupBaseline: Codable, Equatable, Sendable {
     let firstConfirmedAt: Date
     // A clock rollback must reset an older baseline once, not on every poll.
     var ignoredFutureSuccess: Date?
+    var dataIdentity: FolderIdentity?
+    var restoredAt: Date?
+    var successAt: Date?
+    var successID: UUID?
+    var anchor: RedmineElapsedMark?
+
+    func matches(_ journal: RedmineJournal) -> Bool {
+        creationID == journal.creationId && dataChangedAt == journal.dataChangedAt &&
+            (dataIdentity == nil || (dataIdentity == journal.dataIdentity && restoredAt == journal.restoredAt))
+    }
+
+    static func saved(_ context: RedmineContext, journal: RedmineJournal, at date: Date,
+                      id: UUID, elapsed: TimeInterval) throws {
+        let value = Self(schema: 1, creationID: context.creationId, dataChangedAt: journal.dataChangedAt,
+                         firstConfirmedAt: date, dataIdentity: journal.dataIdentity, restoredAt: journal.restoredAt,
+                         successAt: date, successID: id, anchor: RedmineElapsedMark(elapsed))
+        try writeRedminePrivate(JSONEncoder().encode(value), to: url(context))
+    }
 
     static func url(_ context: RedmineContext) -> URL {
         context.files.state.appending(path: "backup-baseline.json")
@@ -110,8 +138,8 @@ struct RedmineBackupBaseline: Codable, Equatable, Sendable {
         return value
     }
 
-    static func confirm(_ context: RedmineContext, changed: Date, now: Date, futureSuccess: Date?,
-                        warning: inout String?) throws -> Self {
+    static func confirm(_ context: RedmineContext, journal: RedmineJournal, now: Date,
+                        elapsed: TimeInterval, success: Date?, warning: inout String?) throws -> Self {
         let previous: Self?
         do { previous = try read(context) }
         catch {
@@ -119,16 +147,28 @@ struct RedmineBackupBaseline: Codable, Equatable, Sendable {
             warning = coreText("redmine.baseline-reset")
             previous = nil
         }
-        if let previous, previous.creationID == context.creationId, previous.dataChangedAt == changed {
-            if previous.firstConfirmedAt > now {
-                warning = coreText("redmine.baseline-reset")
-            } else if previous.ignoredFutureSuccess == futureSuccess {
-                return previous
-            }
+        let current = previous.flatMap { $0.matches(journal) ? $0 : nil }
+        // Legacy status has no association. Once excluded, never reclassify that
+        // timestamp just because the wall clock has caught up.
+        let accepted = success.flatMap { date -> Date? in
+            guard date <= now, previous?.ignoredFutureSuccess != date else { return nil }
+            if previous?.successAt == date { return current?.successAt }
+            guard previous == nil || current != nil else { return nil }
+            return date > journal.dataChangedAt ? date : nil
         }
-        let value = Self(schema: 1, creationID: context.creationId, dataChangedAt: changed,
-                         firstConfirmedAt: now, ignoredFutureSuccess: futureSuccess)
-        try writeRedminePrivate(JSONEncoder().encode(value), to: url(context))
+        let ignored = accepted == nil ? success : nil
+        let same = current != nil && current?.successAt == accepted && current?.ignoredFutureSuccess == ignored
+        let first = same ? (current?.firstConfirmedAt ?? now) : now
+        if first > now { warning = coreText("redmine.baseline-reset") }
+        let origin = accepted ?? min(first, now)
+        let rollback = current?.successAt != nil && current?.successAt == ignored
+        let retained = same || rollback ? current : nil
+        let anchor = retained?.anchor?.current ?? (elapsed - now.timeIntervalSince(origin))
+        let value = Self(schema: 1, creationID: context.creationId, dataChangedAt: journal.dataChangedAt,
+                         firstConfirmedAt: origin, ignoredFutureSuccess: ignored,
+                         dataIdentity: journal.dataIdentity, restoredAt: journal.restoredAt,
+                         successAt: accepted, successID: retained?.successID, anchor: RedmineElapsedMark(anchor))
+        if value != previous { try writeRedminePrivate(JSONEncoder().encode(value), to: url(context)) }
         return value
     }
 }
@@ -137,62 +177,59 @@ package struct RedminePeriodicTiming: Equatable, Sendable {
     let intervalSeconds: Int
     let revision: UUID?
     let dataChangedAt: Date
-    let baseline: RedmineBackupBaseline?
-    package let origin: Date
+    let baseline: RedmineBackupBaseline
+    package var origin: Date { baseline.firstConfirmedAt }
     package var firstSince: Date? {
-        guard let baseline, baseline.ignoredFutureSuccess == nil else { return nil }
-        return baseline.dataChangedAt
+        guard baseline.successAt == nil, baseline.successID == nil,
+              (baseline.ignoredFutureSuccess ?? .distantPast) <= dataChangedAt else { return nil }
+        return dataChangedAt
     }
 
-    func matches(_ context: RedmineContext, schedule: RedmineBackupSchedule, now: Date) throws -> Bool {
-        guard intervalSeconds == schedule.intervalSeconds, revision == schedule.revision, origin <= now,
-              try RedmineContext.readLocalJournal(context.files).dataChangedAt == dataChangedAt else { return false }
-        if let baseline {
-            return try RedmineBackupBaseline.read(context) == baseline &&
-                (baseline.ignoredFutureSuccess ?? .distantFuture) > now
-        }
-        return true
+    func matches(_ context: RedmineContext, schedule: RedmineBackupSchedule) throws -> Bool {
+        guard intervalSeconds == schedule.intervalSeconds, revision == schedule.revision,
+              try baseline.matches(RedmineContext.readLocalJournal(context.files)) else { return false }
+        return try RedmineBackupBaseline.read(context) == baseline
     }
 }
 
 package struct RedmineBackupDeadline: Sendable {
-    private var attemptAt: Date?
-    private var origin: Date?
+    private var attemptAt: TimeInterval?
+    private var origin: TimeInterval?
+    private var successID: UUID?
     private var failures = 0
-    private var deferredUntil: Date?
+    private var deferredUntil: TimeInterval?
 
     package init() {}
 
-    package mutating func observe(origin: Date?) {
-        if self.origin != origin {
+    package mutating func observe(_ timing: RedminePeriodicTiming) {
+        observe(origin: timing.baseline.anchor?.current, successID: timing.baseline.successID)
+    }
+
+    mutating func observe(origin: TimeInterval?, successID: UUID? = nil) {
+        if self.origin != origin || self.successID != successID {
             self = Self()
             self.origin = origin
+            self.successID = successID
         }
     }
 
-    package func next(_ schedule: RedmineBackupSchedule, launchedAt: Date) -> Date? {
+    package func next(_ schedule: RedmineBackupSchedule, started: TimeInterval) -> TimeInterval? {
         guard schedule.enabled, let origin else { return nil }
-        let earliest = launchedAt.addingTimeInterval(60)
-        let interval = TimeInterval(schedule.intervalSeconds)
-        if let attemptAt {
-            let delay: TimeInterval = (1...3).contains(failures) ? 300 : interval
-            return max(earliest, attemptAt.addingTimeInterval(delay), deferredUntil ?? .distantPast)
-        }
-        return max(earliest, origin.addingTimeInterval(interval), deferredUntil ?? .distantPast)
+        let delay: TimeInterval = (1...3).contains(failures) ? 300 : TimeInterval(schedule.intervalSeconds)
+        return max(started + 60, (attemptAt ?? origin) + delay, deferredUntil ?? -.infinity)
     }
 
     package var retry: Int { failures % 4 }
-    package func deferred(at now: Date) -> Bool { (deferredUntil ?? .distantPast) > now }
 
-    package mutating func recordFailure(at date: Date) {
+    package mutating func recordFailure(at elapsed: TimeInterval) {
         if failures == 4 { failures = 0 }
         failures += 1
-        attemptAt = date
+        attemptAt = elapsed
         deferredUntil = nil
     }
 
-    package mutating func deferUntil(_ date: Date) {
-        deferredUntil = date
+    package mutating func deferUntil(_ elapsed: TimeInterval) {
+        deferredUntil = elapsed
     }
 }
 

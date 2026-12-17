@@ -392,6 +392,12 @@ extension LocalStack {
     @TaskLocal static var beforeRedmineRegistrationWrite: (@Sendable () throws -> Void)?
     #endif
 
+    func redmineOperationSettings(for siteID: String) throws -> Settings {
+        let settings = try redmineSettings()
+        try checkDataFolderIdentity(settings, siteID: siteID)
+        return settings
+    }
+
     func redmineSettings() throws -> Settings {
         let settings = try readLocalSettings()
         try requireRealDirectory(settings.sharedRoot)
@@ -407,7 +413,7 @@ extension LocalStack {
     }
 
     func redmineContext(_ id: String, settings: Settings? = nil) throws -> RedmineContext {
-        let settings = try settings ?? redmineSettings()
+        let settings = try settings ?? redmineOperationSettings(for: id)
         let registry = try SiteRegistry(settings)
         guard let site = registry.sites.first(where: { $0.id == id && $0.kind == .redmine }) else {
             throw LocalWebError(StoredMessage("redmine.site-not-found", id))
@@ -423,7 +429,7 @@ extension LocalStack {
         let journal = try RedmineContext.readLocalJournal(files)
         let site = Site(id: id, name: id, path: id, kind: .redmine, database: journal.database,
                         creationId: journal.creationId, redmine: journal.registration)
-        let context = try RedmineContext(settings: localSettings ?? readLocalSettings(), site: site, home: layout.root)
+        let context = try RedmineContext(settings: localSettings ?? dashboardLocalSettings(), site: site, home: layout.root)
         try journal.verifyLocalWorkspace(context)
         try requireRedminePrivate(files.run, mode: 0o700, type: S_IFDIR)
         return context
@@ -431,7 +437,7 @@ extension LocalStack {
 
     func createRedmine(id: String, name: String?) throws {
         try locked {
-            let settings = try redmineSettings()
+            let settings = try redmineOperationSettings(for: id)
             let site = Site(id: id, name: name ?? id, path: id, kind: .redmine, database: "lw_\(id)",
                             creationId: UUID(), redmine: RedmineRegistration())
             try site.validate(in: settings)

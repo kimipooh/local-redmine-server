@@ -409,7 +409,7 @@ extension LocalStack {
         let files = database.layout
         guard (try? requireRedminePrivate(files.state, mode: 0o700, type: S_IFDIR)) != nil,
               let process = owned(readRecord(database.service, files)),
-              process.executable == canonical(RedmineSoftware(settings: database.settings).mariaDBServer).path,
+              process.executable == physicalExecutablePath(RedmineSoftware(settings: database.settings).mariaDBServer),
               lw_database_arguments_match(process.pid, "--defaults-file=\(files.maria.path)") != 0,
               (try? requireDatabasePeer(files.socket(database.service), process: process)) != nil else { return }
         // A normal start can establish first trust, never replace an existing registration.
@@ -474,7 +474,7 @@ extension LocalStack {
             let native = files.pid("mariadb")
             try requireRedminePrivate(files.data, mode: 0o700, type: S_IFDIR)
             if let process = record?.process, checkRecordedProcess(process) == .running {
-                guard process.executable == canonical(RedmineSoftware(settings: settings).mariaDBServer).path,
+                guard process.executable == physicalExecutablePath(RedmineSoftware(settings: settings).mariaDBServer),
                       lw_database_arguments_match(process.pid, "--defaults-file=\(files.maria.path)") != 0,
                       record?.dataDirectory == (try FolderIdentity(files.data)) else { return .unknown("dbAdmin.identity") }
                 if entryIsMissing(native), record?.transition == .starting { return .unknown("dbAdmin.starting") }
@@ -667,7 +667,7 @@ extension LocalStack {
             try journal.verifyLocalWorkspace(context)
             guard journal.stage == .complete, let data = journal.dataIdentity, data == (try FolderIdentity(files.data)),
                   try hasRedmineMarker(files.data, journal: journal), try hasRedmineMarker(context.app, journal: journal),
-                  canonical(URL(fileURLWithPath: ack.database.executable)) == canonical(RedmineSoftware(settings: context.settings).mariaDBServer),
+                  physicalExecutablePath(URL(fileURLWithPath: ack.database.executable)) == physicalExecutablePath(RedmineSoftware(settings: context.settings).mariaDBServer),
                   let database = readRecord("mariadb", files), database.dataDirectory == data,
                   database.launchRoot == (try FolderIdentity(files.root)), database.launchParent == parent,
                   database.transition != .stopping else { throw CreationMismatch() }
@@ -723,8 +723,8 @@ extension LocalStack {
     func currentAdminUsersForControl(_ target: String) throws -> [String] {
         var users = try adminUsers(target)
         if target.hasPrefix("redmine:"), users.contains(coreText("dbAdmin.hold")),
-           try redmineDatabasePermissions(target).state == .stopped,
-           let context = try redmineShutdownContext(String(target.dropFirst(8))) {
+           let context = try redmineShutdownContext(String(target.dropFirst(8))),
+           try redmineDatabasePermissions(target, stopping: context).state == .stopped {
             try retireStoppedRedmineChildren(context)
             users.removeAll { $0 == coreText("dbAdmin.hold") }
         }

@@ -745,7 +745,7 @@ final class RedmineTests: XCTestCase {
             try context.prepareRuntime()
             defer { if context.socketDirectory != context.files.run { _ = rmdir(context.socketDirectory.path) } }
             let retired = ProcessIdentity(pid: parent.pid, start: parent.start - 1,
-                executable: canonical(RedmineSoftware(settings: context.settings).mariaDBServer).path)
+                executable: physicalExecutablePath(RedmineSoftware(settings: context.settings).mariaDBServer))
             let data = try FolderIdentity(context.files.data)
             let hold = RedmineDatabaseHold(creationId: context.creationId, data: data, intent: UUID(), database: retired)
             try context.writeScope(hold, to: context.holdFile)
@@ -3932,8 +3932,8 @@ extension RedmineTests {
                 XCTAssertEqual(timing.origin, start, "\(source)")
                 XCTAssertEqual(timing.firstSince, journal.dataChangedAt)
                 var deadline = RedmineBackupDeadline()
-                deadline.observe(origin: timing.origin)
-                XCTAssertEqual(deadline.next(first.schedule, launchedAt: start), start + 86400)
+                deadline.observe(timing)
+                XCTAssertEqual(deadline.next(first.schedule, started: 300), 300 + 86400)
                 try RedmineSaveStatus.read(context).write(context) // Older supervisor rewrites status.
                 XCTAssertEqual(try poll(60).sites[id]?.timing, timing)
                 try stack.updateRedmineBackupSchedule(now: { start + 120 }) {
@@ -3962,8 +3962,8 @@ extension RedmineTests {
             func next(_ seconds: TimeInterval) throws -> Date? {
                 let snapshot = try poll(seconds)
                 let timing = try XCTUnwrap(snapshot.sites[id]?.timing)
-                deadline.observe(origin: timing.origin)
-                return deadline.next(snapshot.schedule, launchedAt: start)
+                deadline.observe(timing)
+                return deadline.next(snapshot.schedule, started: 300).map { start + ($0 - 300) }
             }
             try stack.updateRedmineBackupSchedule(now: { start }) { $0.enabled = false }
             XCTAssertNil(try next(0))
@@ -4019,8 +4019,8 @@ extension RedmineTests {
                     let site = try XCTUnwrap(snapshot.sites[id])
                     let waiting = grace.observe(snapshot.sites, clock: clock)[id]
                     var deadline = RedmineBackupDeadline()
-                    deadline.observe(origin: site.timing?.origin)
-                    let next = calendar ? snapshot.decisions[id]?.next : deadline.next(schedule, launchedAt: due + launch)
+                    deadline.observe(try XCTUnwrap(site.timing))
+                    let next = calendar ? snapshot.decisions[id]?.next : deadline.next(schedule, started: 7200 + launch).map { due + ($0 - 7200) }
                     XCTAssertEqual(max(try XCTUnwrap(next), waiting ?? .distantPast, clock.now()), due + expected)
                     if offset == expected, calendar {
                         XCTAssertEqual(snapshot.decisions[id]?.ticket?.occurrence.date, due)
@@ -4256,8 +4256,8 @@ extension RedmineTests {
                         XCTAssertEqual(ticket, original)
                         XCTAssertEqual(ticket?.occurrence.date, due)
                     } else {
-                        deadline.observe(origin: site.timing?.origin)
-                        XCTAssertEqual(deadline.next(schedule, launchedAt: due - 300), due + 59)
+                        deadline.observe(try XCTUnwrap(site.timing))
+                        XCTAssertEqual(deadline.next(schedule, started: 0), 359)
                     }
                     let waiting = grace.observe(snapshot.sites, clock: time)
                     if offset < 60 {
@@ -4385,7 +4385,7 @@ extension RedmineTests {
                 $0.calendar = try RedmineCalendarRule(time: "02:00", weekdays: RedmineCalendarRule.daily)
             }
             func clock(_ date: Date) -> RedmineScheduleClock {
-                .init(now: { date }, zone: { .gmt }, elapsed: { 90 })
+                .init(now: { date }, zone: { .gmt }, elapsed: { 90 + date.timeIntervalSince(due) })
             }
             func snapshot(_ date: Date) throws -> RedminePeriodicSnapshot {
                 try LocalStack(home: stack.home, redmineOnly: true).redminePeriodicSnapshot(clock: clock(date), started: 0)
@@ -4488,7 +4488,7 @@ extension RedmineTests {
                 $0.calendar = try RedmineCalendarRule(time: "02:00", weekdays: RedmineCalendarRule.daily)
             }
             func clock(_ date: Date) -> RedmineScheduleClock {
-                .init(now: { date }, zone: { .gmt }, elapsed: { 60 })
+                .init(now: { date }, zone: { .gmt }, elapsed: { 60 + max(0, date.timeIntervalSince(due)) })
             }
             func ticket(_ date: Date) throws -> RedmineCalendarTicket? {
                 try stack.redminePeriodicSnapshot(clock: clock(date), started: 0).decisions[id]?.ticket
@@ -4595,26 +4595,26 @@ extension RedmineTests {
             XCTAssertEqual(try stack.redmineBackupSchedule(), custom)
         }
 
-        let start = Date(timeIntervalSince1970: 1000)
+        let start = TimeInterval(1000)
         var schedule = RedmineBackupSchedule()
         var clock = RedmineBackupDeadline()
-        XCTAssertNil(clock.next(schedule, launchedAt: start))
+        XCTAssertNil(clock.next(schedule, started: start))
         clock.observe(origin: start - 30)
-        XCTAssertEqual(clock.next(schedule, launchedAt: start), start + 86_370)
+        XCTAssertEqual(clock.next(schedule, started: start), start + 86_370)
         schedule.intervalSeconds = 3600
         clock.observe(origin: start - 3600)
-        XCTAssertEqual(clock.next(schedule, launchedAt: start), start + 60)
+        XCTAssertEqual(clock.next(schedule, started: start), start + 60)
         clock.deferUntil(start + 70)
-        XCTAssertEqual(clock.next(schedule, launchedAt: start), start + 70)
+        XCTAssertEqual(clock.next(schedule, started: start), start + 70)
         for seconds in [70.0, 370, 670, 970] {
             clock.recordFailure(at: start + seconds)
-            XCTAssertEqual(clock.next(schedule, launchedAt: start), start + seconds + (seconds == 970 ? 3600 : 300))
+            XCTAssertEqual(clock.next(schedule, started: start), start + seconds + (seconds == 970 ? 3600 : 300))
         }
         clock.observe(origin: start + 980)
-        XCTAssertEqual(clock.next(schedule, launchedAt: start), start + 4580)
+        XCTAssertEqual(clock.next(schedule, started: start), start + 4580)
         var disabled = schedule
         disabled.enabled = false
-        XCTAssertNil(clock.next(disabled, launchedAt: start))
+        XCTAssertNil(clock.next(disabled, started: start))
     }
 
     func testSiteBackupKeepPersistsOnlyAnOverrideAndFollowsCreationIdentity() throws {
@@ -6866,7 +6866,7 @@ extension RedmineTests {
         try withQuitSaveFixture { stack, context, _ in
             let files = context.files
             let live = try XCTUnwrap(identity(getpid()))
-            let reused = ProcessIdentity(pid: live.pid, start: live.start - 1, executable: canonical(context.settings.httpd).path)
+            let reused = ProcessIdentity(pid: live.pid, start: live.start - 1, executable: physicalExecutablePath(context.settings.httpd))
             func record(_ process: ProcessIdentity) throws {
                 try encode(ServiceRecord(process: process, launchRoot: try FolderIdentity(files.root)), to: files.record("apache"))
                 try save(String(process.pid), to: files.pid("apache"))
@@ -6905,7 +6905,7 @@ extension RedmineTests {
             let files = site.files
             XCTAssertTrue(entryIsMissing(site.socketDirectory))
             let database = ProcessIdentity(pid: Int32.max, start: 1,
-                executable: canonical(RedmineSoftware(settings: site.settings).mariaDBServer).path)
+                executable: physicalExecutablePath(RedmineSoftware(settings: site.settings).mariaDBServer))
             try encode(ServiceRecord(process: database, dataDirectory: journal.dataIdentity,
                                      launchRoot: journal.workspace), to: files.record("mariadb"))
             try save("2", to: files.pid("mariadb"))
@@ -7039,7 +7039,7 @@ extension RedmineTests {
         try withQuitSaveFixture { stack, context, _ in
             let parent = ProcessIdentity(pid: Int32.max, start: 1, executable: "/fixture")
             let database = ProcessIdentity(pid: Int32.max - 1, start: 2,
-                executable: canonical(RedmineSoftware(settings: context.settings).mariaDBServer).path)
+                executable: physicalExecutablePath(RedmineSoftware(settings: context.settings).mariaDBServer))
             let ack = RedmineScopeAcknowledgement(site: context.site.id, creationId: context.creationId, generation: UUID(),
                                                   scope: .full, supervisor: parent, database: database)
             try encode(ServiceRecord(process: parent, scopeProtocol: 2), to: context.files.record(RedmineSupervisorMode.direct.record))
@@ -7068,7 +7068,7 @@ extension RedmineTests {
                 try withQuitSaveFixture { _, context, _ in
                     let files = context.files
                     let dead = ProcessIdentity(pid: Int32.max, start: 1,
-                        executable: canonical(RedmineSoftware(settings: context.settings).mariaDBServer).path)
+                        executable: physicalExecutablePath(RedmineSoftware(settings: context.settings).mariaDBServer))
                     let data = try FolderIdentity(files.data)
                     if record {
                         try encode(ServiceRecord(process: dead, dataDirectory: data, launchRoot: try FolderIdentity(files.root)),
@@ -7312,7 +7312,7 @@ extension RedmineTests {
         let journal = try site.journal()
         let parent = ProcessIdentity(pid: Int32.max, start: 1, executable: "/old")
         let database = ProcessIdentity(pid: Int32.max - 1, start: 2,
-            executable: canonical(RedmineSoftware(settings: site.settings).mariaDBServer).path)
+            executable: physicalExecutablePath(RedmineSoftware(settings: site.settings).mariaDBServer))
         let id = UUID()
         func generation() -> UUID { split ? UUID() : id }
         let supervisor = files.record(mode.record)
@@ -7560,7 +7560,7 @@ extension RedmineTests {
 
 extension RedmineTests {
     private func stoppedWeb(_ site: RedmineContext) throws {
-        let web = ProcessIdentity(pid: Int32.max - 2, start: 1, executable: canonical(site.settings.httpd).path)
+        let web = ProcessIdentity(pid: Int32.max - 2, start: 1, executable: physicalExecutablePath(site.settings.httpd))
         try encode(ServiceRecord(process: web, launchRoot: try FolderIdentity(site.files.root)), to: site.files.record("apache"))
         try save(String(web.pid), to: site.files.pid("apache"))
     }
@@ -7982,7 +7982,7 @@ extension RedmineTests {
             try withQuitSaveFixture { stack, site, _ in
                 try withWaitingAgent(stack, site) { agent, job in
                     let db = ProcessIdentity(pid: Int32.max, start: 1, executable: "/old")
-                    let web = ProcessIdentity(pid: Int32.max - 1, start: 1, executable: canonical(site.settings.httpd).path)
+                    let web = ProcessIdentity(pid: Int32.max - 1, start: 1, executable: physicalExecutablePath(site.settings.httpd))
                     func write(_ parent: ProcessIdentity) throws -> [URL] {
                         var paths = [site.failedSupervisorFile]
                         for reference in references {
@@ -8044,7 +8044,7 @@ extension RedmineTests {
         let caller = try XCTUnwrap(identity(getpid()))
         try withQuitSaveFixture { stack, site, _ in
             try withWaitingAgent(stack, site) { agent, job in
-                let apache = ProcessIdentity(pid: Int32.max - 1, start: 1, executable: canonical(site.settings.httpd).path)
+                let apache = ProcessIdentity(pid: Int32.max - 1, start: 1, executable: physicalExecutablePath(site.settings.httpd))
                 let child = site.files.record("apache")
                 try encode(ServiceRecord(process: apache, launchParent: caller), to: child)
 
@@ -8181,7 +8181,7 @@ extension RedmineTests {
         XCTAssertEqual(try stack.redmineStatusForDashboard(id: id).availableGenerations.map(\.id), [generation])
         let registry = try Data(contentsOf: settings.sites)
         XCTAssertEqual(chmod(settings.sites.path, 0o400), 0)
-        XCTAssertEqual(try stack.dashboard()?.dataFolder, .readOnly)
+        XCTAssertEqual(try stack.dashboard()?.dataFolder, .ready)
         try RestoreTrace.$installFixture.withValue({ candidate in
             try Self.makeStoppedDatabaseEvidence(candidate, journal: RedmineContext.readLocalJournal(candidate.files))
             try writeRedminePrivate(Data(), to: candidate.temporaryBackupDB)
@@ -8221,9 +8221,7 @@ extension RedmineTests {
                 rows[0]["creationId"] = other.uuidString
                 try JSONSerialization.data(withJSONObject: rows).write(to: settings.sites)
                 XCTAssertThrowsError(try stack.stopRedmine(id: id, expectedCreationID: other))
-                XCTAssertThrowsError(try stack.stopRedmine(id: id, expectedCreationID: site.creationId))
-                try save("[]", to: settings.sites)
-                XCTAssertThrowsError(try stack.stopRedmine(id: id, expectedCreationID: site.creationId))
+                XCTAssertEqual(try stack.dashboard()?.sites.first?.redmineCreationID, site.creationId)
                 rows[0]["creationId"] = site.creationId.uuidString
                 rows[0]["database"] = "lw_changed"
                 try JSONSerialization.data(withJSONObject: rows).write(to: settings.sites)
@@ -8235,7 +8233,9 @@ extension RedmineTests {
             case .missing: try fs.moveItem(at: settings.sharedRoot, to: root.appending(path: "away"))
             case .noRegistry: try fs.moveItem(at: settings.sites, to: root.appending(path: "away"))
             case .denied: XCTAssertEqual(chmod(settings.sharedRoot.path, 0), 0)
-            case .readOnly: XCTAssertEqual(chmod(settings.sites.path, 0o400), 0)
+            case .readOnly:
+                try directory(settings.redmineBackups)
+                XCTAssertEqual(chmod(settings.redmineBackups.path, 0o500), 0)
             case .mismatch: try save("[", to: settings.sites)
             }
             defer { if access == .denied { _ = chmod(settings.sharedRoot.path, 0o700) } }
@@ -8292,7 +8292,7 @@ extension RedmineTests {
         XCTAssertThrowsError(try stack.restoreRedmine(id: id, generation: generation,
             executable: URL(fileURLWithPath: "/usr/bin/true"), expectedCreationID: site.creationId, localOnly: true))
         XCTAssertEqual(chmod(settings.sites.path, 0o400), 0)
-        XCTAssertEqual(try stack.dashboard()?.dataFolder, .readOnly)
+        XCTAssertEqual(try stack.dashboard()?.dataFolder, .ready)
         XCTAssertEqual(chmod(settings.sites.path, 0o600), 0)
         XCTAssertEqual(try Data(contentsOf: settings.sites), bytes)
         try save("[", to: settings.sites)
@@ -8982,6 +8982,7 @@ extension RedmineTests {
         enum Scenario: CaseIterable {
             case empty, stopped, trial, unmanaged, saved, reused, partial, publication, recovery, cleanup, stopping
             case damagedJournal, damagedRegistry, recoveryAndPublication, recoveryAndCleanup
+            case missingRunning, replacedFolder
         }
         for scenario in Scenario.allCases {
             let root = canonical(fs.temporaryDirectory).appending(path: UUID().uuidString)
@@ -9018,6 +9019,11 @@ extension RedmineTests {
                 default:
                     job = try runFixtureSupervisor(site)
                     try recordRunningQuitSaveFixture(XCTUnwrap(job), context: site)
+                    if scenario == .missingRunning { try save("[]", to: settings.sites) }
+                    if scenario == .replacedFolder {
+                        try fs.moveItem(at: settings.sharedRoot, to: root.appending(path: "original"))
+                        try directory(settings.sharedRoot)
+                    }
                     if scenario == .reused { _ = try stack.saveRedmine(id: site.site.id) }
                     if [.recovery, .recoveryAndPublication, .recoveryAndCleanup].contains(scenario) {
                         stack.redmineSaveRecoveryFailure = .restartFailed
@@ -9051,6 +9057,10 @@ extension RedmineTests {
                             XCTAssertTrue(detail.contains(appText("progress.restart")))
                             XCTAssertTrue(detail.contains(appText("redmine.quit-published")))
                             return .discard
+                        case .missingRunning, .replacedFolder:
+                            XCTAssertEqual(model.quitAlternative, .discard)
+                            if scenario == .missingRunning { XCTAssertTrue(detail.contains(coreText("redmine.backup-registration-missing"))) }
+                            return .discard
                         case .partial, .damagedJournal, .damagedRegistry:
                             XCTAssertEqual(model.quitAlternative, .discard, "\(scenario)")
                         case .cleanup: XCTAssertEqual(model.quitAlternative, .quitAnyway)
@@ -9069,10 +9079,10 @@ extension RedmineTests {
                 }
             }
             XCTAssertEqual(prompts, automatic ? 0 : 1, "\(scenario)")
-            XCTAssertEqual(allowed, automatic || [.recovery, .partial, .cleanup].contains(scenario), "\(scenario)")
+            XCTAssertEqual(allowed, automatic || [.recovery, .partial, .cleanup, .missingRunning, .replacedFolder].contains(scenario), "\(scenario)")
             XCTAssertEqual(model.quitState, allowed ? .finished : .idle)
             if !allowed { XCTAssertFalse(model.busy) }
-            XCTAssertEqual(probe.captures.count, job == nil ? 0 : scenario == .reused ? 2 : 1)
+            XCTAssertEqual(probe.captures.count, job == nil || [.missingRunning, .replacedFolder].contains(scenario) ? 0 : scenario == .reused ? 2 : 1)
             switch scenario {
             case .empty: XCTAssertTrue(model.redmineQuitSites.isEmpty)
             case .trial: XCTAssertEqual(model.redmineQuitSites.first?.summary, appText("redmine.quit-skipped-trial"))
@@ -9173,5 +9183,492 @@ extension RedmineTests {
         XCTAssertTrue(again)
         XCTAssertEqual(probe.captures, [.full, .full])
         XCTAssertEqual(model.quitState, .finished)
+    }
+}
+
+extension RedmineTests {
+    func testJ8CandidateSwap() throws {
+        for point in ["checkedData", "retiring"] {
+            for whole in [false, true] {
+                try withQuitSaveFixture { stack, site, _ in
+                    let work = try RedmineWork.create(site, kind: .restore, generation: UUID())
+                    let candidate = try RedmineContext(settings: site.settings, site: site.site, home: site.home,
+                                                      workspace: work.url.appending(path: "candidate"))
+                    try stack.createRedmineWorkspace(candidate, ports: .init(puma: 58471, web: 58472, databaseAdmin: 0),
+                                                     locale: "ja", workspaceCreated: work.recordCandidate)
+                    try Self.makeStoppedDatabaseEvidence(candidate, journal: candidate.journal())
+                    let replacement = stack.home.appending(path: "replacement")
+                    let old = stack.home.appending(path: "old")
+                    let path = whole ? "candidate" : "candidate/mariadb"
+                    try fs.copyItem(at: work.url.appending(path: path), to: replacement)
+                    let busy = try FileHandle(forReadingFrom: replacement.appending(path: whole ? "mariadb/ibdata1" : "ibdata1"))
+                    defer { try? busy.close() }
+                    try RedmineWork.$checkpoint.withValue({ stage, url in
+                        guard stage == point else { return }
+                        do {
+                            let target = url.appending(path: path)
+                            try fs.moveItem(at: target, to: old)
+                            try fs.moveItem(at: replacement, to: target)
+                        } catch { XCTFail(error.localizedDescription) }
+                    }) {
+                        XCTAssertThrowsError(try work.remove(), "\(point) whole=\(whole)")
+                    }
+                    XCTAssertFalse(entryIsMissing(old))
+                    var info = stat()
+                    XCTAssertEqual(fstat(busy.fileDescriptor, &info), 0)
+                    XCTAssertEqual(info.st_nlink, 1)
+                    XCTAssertTrue(fs.contentsEqual(atPath: old.path, andPath: work.url.appending(path: path).path))
+                    if point == "retiring" {
+                        let target = work.url.appending(path: path)
+                        try fs.moveItem(at: target, to: replacement)
+                        try fs.moveItem(at: old, to: target)
+                        let partial = Layout(root: work.url.appending(path: "candidate"))
+                        try removeRedmineRecord(partial.state.appending(path: "install.json"))
+                        try removeIfPresent(partial.data.appending(path: "ibdata1"))
+                        try work.remove()
+                        XCTAssertTrue(entryIsMissing(work.url))
+                    }
+                }
+            }
+        }
+    }
+
+    func testJ8MissingRegistration() throws {
+        try withQuitSaveFixture(running: true) { stack, site, probe in
+            let (other, journal) = try workspace(stack, id: "zzz", installed: true)
+            try prepareQuitSaveFixture(other, journal: journal)
+            let supervisor = try runFixtureSupervisor(other)
+            defer { stopFixtureSupervisor(supervisor) }
+            try recordRunningQuitSaveFixture(supervisor, context: other)
+            let file = site.settings.sites
+            let original = try Data(contentsOf: file)
+            try encode([other.site], to: file)
+            for calendar in [false, true] {
+                if calendar {
+                    try stack.updateRedmineBackupSchedule {
+                        $0.calendar = try RedmineCalendarRule(time: "02:00", weekdays: RedmineCalendarRule.daily)
+                    }
+                }
+                let snapshot = try stack.redminePeriodicSnapshot(clock: .init(), started: 0)
+                XCTAssertNotNil(snapshot.warnings[site.site.id])
+                XCTAssertEqual(Set(snapshot.sites.keys), [other.site.id])
+            }
+            var failed = false
+            XCTAssertThrowsError(try stack.shutDown(saveChanges: true) { event in
+                if case .redmine(site.site.id, _, .failed(_, nil)) = event { failed = true }
+            })
+            XCTAssertTrue(failed)
+            XCTAssertEqual(probe.captures.count, 1)
+            XCTAssertNoThrow(try stack.shutDown(saveChanges: false))
+            try original.write(to: file)
+            XCTAssertEqual(try stack.saveRedmineForQuit { _ in }.count, 2)
+            try encode([other.site], to: file)
+            var trial = try RedmineContext.readLocalJournal(site.files)
+            trial.testSite = true
+            try writeRedmineJournal(trial, context: site)
+            XCTAssertEqual(try stack.redmineQuitCandidates().map(\.id), [other.site.id])
+            try writeRedminePrivate(Data("{".utf8), to: site.journalFile)
+            XCTAssertThrowsError(try stack.shutDown(saveChanges: true))
+        }
+        try withQuitSaveFixture { stack, site, _ in
+            try save("[]", to: site.settings.sites)
+            XCTAssertTrue(try stack.redmineQuitCandidates().isEmpty)
+            XCTAssertNoThrow(try stack.shutDown(saveChanges: true))
+        }
+    }
+
+    func testJ8RollbackAfterRestore() throws {
+        try withQuitSaveFixture(running: true) { stack, site, probe in
+            let start = Date(timeIntervalSince1970: 1700000000)
+            var journal = try site.journal()
+            journal.restoredGeneration = UUID()
+            journal.restoredAt = start + 86400
+            try writeRedmineJournal(journal, context: site)
+            try stack.updateRedmineBackupSchedule { $0.intervalSeconds = 1800 }
+            var deadline = RedmineBackupDeadline()
+            for offset in [0.0, 1800, 1802, 1804] {
+                let clock = RedmineScheduleClock(now: { start + offset }, elapsed: { offset })
+                let snapshot = try stack.redminePeriodicSnapshot(clock: clock, started: 0)
+                let runtime = try XCTUnwrap(snapshot.sites[site.site.id])
+                let timing = try XCTUnwrap(runtime.timing)
+                deadline.observe(timing)
+                let next = try XCTUnwrap(deadline.next(snapshot.schedule, started: 0).map { start + $0 })
+                XCTAssertEqual(next, start + (offset <= 1800 ? 1800 : 3600))
+                if next <= clock.now() {
+                    XCTAssertNotNil(try stack.saveRedminePeriodically(id: site.site.id, creationID: site.creationId,
+                        lastSuccess: runtime.status.lastSuccessAt, fullGeneration: runtime.fullGeneration, timing: timing, clock: clock))
+                }
+            }
+            XCTAssertEqual(probe.captures.count, 1)
+        }
+    }
+
+    func testJ8IgnoredSuccessDoesNotReturn() throws {
+        try withQuitSaveFixture(running: true) { stack, site, _ in
+            let start = try Date("2026-12-14T01:00:00Z", strategy: .iso8601)
+            var journal = try site.journal()
+            journal.installedAt = start - 3600
+            try writeRedmineJournal(journal, context: site)
+            try stack.updateRedmineBackupSchedule(now: { start - 1 }) {
+                $0.calendar = try RedmineCalendarRule(time: "02:00", weekdays: RedmineCalendarRule.daily)
+            }
+            try RedmineSaveStatus(lastSuccessAt: start + 4000, lastSuccessStartedAt: start + 3900,
+                                  creationID: site.creationId).write(site)
+            func poll(_ offset: TimeInterval) throws -> RedminePeriodicSnapshot {
+                try stack.redminePeriodicSnapshot(clock: .init(now: { start + offset }, zone: { .gmt }, elapsed: { 100 + offset }), started: 0)
+            }
+            XCTAssertNotNil(try poll(0).warnings[site.site.id])
+            let caughtUp = try poll(4100)
+            XCTAssertEqual(caughtUp.sites[site.site.id]?.timing?.origin, start)
+            XCTAssertNotNil(caughtUp.decisions[site.site.id]?.ticket)
+        }
+    }
+
+    func testJ8ReplacedFolder() throws {
+        for kind in ["empty", "copy", "link", "denied", "creation", "absent"] {
+            for gui in [true, false] {
+                try withQuitSaveFixture(running: true) { stack, site, probe in
+                    let folder = site.settings.sharedRoot
+                    let away = folder.deletingLastPathComponent().appending(path: "away")
+                    switch kind {
+                    case "creation":
+                        var changed = site.site
+                        changed.creationId = UUID()
+                        try encode([changed], to: site.settings.sites)
+                    case "absent": try save("[]", to: site.settings.sites)
+                    case "denied": XCTAssertEqual(chmod(folder.path, 0), 0)
+                    default:
+                        try fs.moveItem(at: folder, to: away)
+                        if kind == "copy" { try fs.copyItem(at: away, to: folder) }
+                        if kind == "link" { try fs.createSymbolicLink(at: folder, withDestinationURL: away) }
+                        if kind == "empty" { try directory(folder) }
+                    }
+                    defer { if kind == "denied" { _ = chmod(folder.path, 0o700) } }
+                    let before = try? Data(contentsOf: site.settings.sites)
+                    let id = site.site.id
+                    XCTAssertEqual(try stack.dashboard()?.sites.first?.redmineCreationID, site.creationId, kind)
+                    XCTAssertTrue(try stack.redmineRuntimeForDashboard(id: id).supervisorRunning, kind)
+                    XCTAssertThrowsError(try stack.shutDown(saveChanges: true), kind)
+                    XCTAssertNoThrow(try stack.shutDown(saveChanges: false), kind)
+                    XCTAssertTrue(probe.captures.isEmpty)
+                    // The ACK fixture uses the test process as a synthetic DB. Remove it before a real stop.
+                    try removeRedmineRecord(site.scopeAck)
+                    try removeIfPresent(site.scopeCheckpoint)
+                    try removeRedmineRecord(site.files.record("mariadb"))
+                    XCTAssertEqual(try stack.stopRedmine(id: id, expectedCreationID: gui ? site.creationId : nil).scope, "stopped", kind)
+                    XCTAssertEqual(try? Data(contentsOf: site.settings.sites), before)
+                    XCTAssertTrue(entryIsMissing(site.settings.redmineBackups) || kind == "denied")
+                }
+            }
+        }
+    }
+
+    func testJ8SingleMacRace() throws {
+        let root = canonical(fs.temporaryDirectory).appending(path: UUID().uuidString)
+        defer { try? removeIfPresent(root) }
+        let stack = LocalStack(home: root.appending(path: "l"), redmineOnly: true)
+        let other = LocalStack(home: root.appending(path: "other"), redmineOnly: true)
+        try LocalStack.$setupCheckpoint.withValue({ point in
+            guard point == "beforeRename" else { return }
+            try other.initialize(sharedRoot: stack.singleMacFolder)
+            try other.createRedmine(id: "foreign", name: nil)
+        }) {
+            XCTAssertThrowsError(try stack.initializeForThisMac())
+        }
+        XCTAssertTrue(entryIsMissing(stack.layout.settings))
+        XCTAssertEqual(try other.dashboard()?.sites.map(\.id), ["foreign"])
+    }
+
+    func testJ8SingleMacRetry() throws {
+        for point in ["beforeRename", "afterRename", "settings"] {
+            let root = canonical(fs.temporaryDirectory).appending(path: UUID().uuidString)
+            defer { try? removeIfPresent(root) }
+            let stack = LocalStack(home: root.appending(path: "l"), redmineOnly: true)
+            try LocalStack.$setupCheckpoint.withValue({ step in
+                guard step == point else { return }
+                if step == "settings" {
+                    XCTAssertEqual(chmod(stack.layout.config.path, 0o500), 0)
+                } else { throw CreationMismatch() }
+            }) {
+                XCTAssertThrowsError(try stack.initializeForThisMac())
+            }
+            if point == "settings" { XCTAssertEqual(chmod(stack.layout.config.path, 0o700), 0) }
+            XCTAssertTrue(entryIsMissing(stack.layout.settings))
+            XCTAssertEqual(try fs.contentsOfDirectory(atPath: root.path).count, point == "beforeRename" ? 1 : 2)
+            try stack.initializeForThisMac()
+            XCTAssertEqual(try stack.dashboard()?.sites.count, 0)
+            XCTAssertTrue(entryIsMissing(stack.layout.state.appending(path: "single-mac-setup.json")))
+        }
+    }
+
+    func testJ8PhysicalExecutable() throws {
+        try withQuitSaveFixture { stack, site, _ in
+            let server = RedmineSoftware(settings: site.settings).mariaDBServer
+            try directory(site.files.logs, privateAccess: true)
+            try directory(server.deletingLastPathComponent())
+            try fs.copyItem(at: URL(fileURLWithPath: "/usr/bin/false"), to: server)
+            let process = try spawn("mariadb", executable: server, arguments: [], layout: site.files,
+                                    environment: commandEnvironment, dataDirectory: FolderIdentity(site.files.data))
+            var status: Int32 = 0
+            XCTAssertEqual(waitpid(process.pid, &status, 0), process.pid)
+            try writeRedminePrivate(Data(), to: site.temporaryBackupDB)
+            XCTAssertNoThrow(try stack.stopRedmine(id: site.site.id))
+            XCTAssertTrue(entryIsMissing(site.files.record("mariadb")))
+        }
+    }
+
+    func testJ8ReadOnlyDestination() throws {
+        try withQuitSaveFixture { stack, site, _ in
+            let root = site.settings.redmineBackups
+            XCTAssertEqual(chmod(site.settings.sites.path, 0o400), 0)
+            XCTAssertEqual(try stack.dashboard()?.dataFolder, .ready)
+            XCTAssertTrue(try stack.saveRedmine(id: site.site.id).published)
+            XCTAssertEqual(chmod(site.settings.sites.path, 0o600), 0)
+            for folder in [root, root.appending(path: site.site.id)] {
+                XCTAssertEqual(chmod(folder.path, 0o500), 0)
+                XCTAssertEqual(try stack.dashboard()?.dataFolder, .readOnly)
+                XCTAssertEqual(chmod(folder.path, 0o700), 0)
+            }
+        }
+    }
+
+    func testJ8DashboardConfirmsMismatch() throws {
+        try withQuitSaveFixture { stack, site, _ in
+            let original = try Data(contentsOf: site.settings.sites)
+            try save("[]", to: site.settings.sites)
+            let snapshot = try LocalStack.$dashboardCheckpoint.withValue({
+                try original.write(to: site.settings.sites)
+            }) { try stack.redmineDashboard() }
+            XCTAssertEqual(snapshot.sites.first?.registrationMismatch, false)
+            try save("[]", to: site.settings.sites)
+            try stack.locked { XCTAssertThrowsError(try stack.redmineDashboard()) }
+            XCTAssertEqual(try stack.redmineDashboard().sites.first?.registrationMismatch, true)
+        }
+    }
+}
+
+extension RedmineTests {
+    func testJ8MonotonicIntervalAndLegacyStatus() throws {
+        try withQuitSaveFixture(running: true) { stack, site, _ in
+            let start = Date(timeIntervalSince1970: 1700000000)
+            let id = site.site.id
+            let schedule = try stack.updateRedmineBackupSchedule { $0.intervalSeconds = 1800 }
+            // Status as written before the separate baseline file.
+            try RedmineSaveStatus(lastSuccessAt: start - 60, creationID: site.creationId).write(site)
+            var deadline = RedmineBackupDeadline()
+            func next(_ wall: TimeInterval, _ elapsed: TimeInterval) throws -> TimeInterval? {
+                let clock = RedmineScheduleClock(now: { start + wall }, elapsed: { elapsed })
+                let snapshot = try stack.redminePeriodicSnapshot(clock: clock, started: 0)
+                deadline.observe(try XCTUnwrap(snapshot.sites[id]?.timing))
+                return deadline.next(schedule, started: 0)
+            }
+            XCTAssertEqual(try next(0, 0), 1740)
+            XCTAssertEqual(try next(-86400, 10), 1740)
+            XCTAssertEqual(try next(86400, 20), 1740)
+            XCTAssertEqual(try next(-90000, 30), 1740)
+            deadline.recordFailure(at: 1740)
+            XCTAssertEqual(try next(100000, 1741), 2040)
+            deadline.deferUntil(2050)
+            XCTAssertEqual(try next(-100000, 2040), 2050)
+            _ = try stack.saveRedmine(id: id, quitting: false, clock: .init(now: { start - 300 }, elapsed: { 2051 }))
+            XCTAssertEqual(try next(100000, 2052), 3851)
+            XCTAssertEqual(try next(-90000, 2054), 3851)
+            try RedmineSaveStatus.read(site).write(site)
+            XCTAssertEqual(try next(0, 3850), 3851)
+        }
+    }
+
+    func testJ10ScheduleClockIncludesSleep() {
+        let clock = RedmineScheduleClock()
+        let before = Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9
+        let elapsed = clock.elapsed()
+        let after = Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9
+        XCTAssertGreaterThanOrEqual(elapsed, before)
+        XCTAssertLessThanOrEqual(elapsed, after)
+    }
+
+    func testJ10IntervalAfterSixteenHoursAsleep() throws {
+        try withQuitSaveFixture(running: true) { stack, site, probe in
+            let start = Date(timeIntervalSince1970: 1700000000)
+            let started = 900.0
+            let schedule = try stack.updateRedmineBackupSchedule { $0.intervalSeconds = 1800 }
+            var grace = RedmineBackupStartupGrace()
+            var deadline = RedmineBackupDeadline()
+            for offset in [0.0, 57600, 57602, 57604] {
+                let clock = RedmineScheduleClock(now: { start + offset }, elapsed: { started + offset })
+                let snapshot = try stack.redminePeriodicSnapshot(clock: clock, started: started)
+                let id = site.site.id
+                let runtime = try XCTUnwrap(snapshot.sites[id])
+                let timing = try XCTUnwrap(runtime.timing)
+                let waiting = grace.observe(snapshot.sites, clock: clock)
+                XCTAssertEqual(waiting[id] != nil, offset == 0)
+                deadline.observe(timing)
+                let due = try XCTUnwrap(deadline.next(schedule, started: started))
+                XCTAssertEqual(due, started + (offset <= 57600 ? 1800 : 59400))
+                if waiting[id] == nil && due <= clock.elapsed() {
+                    XCTAssertNotNil(try stack.saveRedminePeriodically(id: id, creationID: site.creationId,
+                        lastSuccess: runtime.status.lastSuccessAt, fullGeneration: runtime.fullGeneration,
+                        timing: timing, clock: clock, started: started))
+                }
+                XCTAssertEqual(probe.captures.count, offset == 0 ? 0 : 1)
+            }
+        }
+    }
+
+    func testJ10CopiedFolderInspectionAndEnvironmentSelection() throws {
+        try withQuitSaveFixture { stack, site, _ in
+            let id = site.site.id
+            let folder = site.settings.sharedRoot
+            let away = folder.appendingPathExtension("original")
+            let store = RedmineGenerationStore(context: site)
+            try store.prepareLocal()
+            let generation = try generationSQLFixture(store, application: "1.2.0", body: "-- fixture", withDigest: true).0.id
+            _ = try stack.publishRedmine(id: id, generation: generation)
+            let journal = try Data(contentsOf: site.journalFile)
+            try fs.moveItem(at: folder, to: away)
+            try fs.copyItem(at: away, to: folder)
+            let registry = try Data(contentsOf: site.settings.sites)
+            XCTAssertEqual(try stack.redmineSiteNames().map(\.id), [id])
+            XCTAssertEqual(try stack.dashboard()?.dataFolder, .mismatch)
+            XCTAssertEqual(try stack.databaseAdminRedmineTargets().count, 1)
+            XCTAssertTrue(try stack.databaseAdminTargets().isEmpty)
+            XCTAssertEqual(try stack.databaseAdminStatus(target: "redmine:" + id).permissions?.state, .unverified)
+            XCTAssertNoThrow(try stack.initialize(sharedRoot: folder))
+            XCTAssertThrowsError(try stack.redmineStatus(id: id))
+            XCTAssertThrowsError(try stack.startRedmine(id: id, executable: URL(fileURLWithPath: "/usr/bin/true")))
+            XCTAssertThrowsError(try stack.saveRedmine(id: id))
+            XCTAssertThrowsError(try stack.publishRedmine(id: id))
+            XCTAssertThrowsError(try stack.redmineUnregistrationPlan(id: id))
+            XCTAssertThrowsError(try stack.createSite(id: "another", kind: .redmine))
+            XCTAssertThrowsError(try stack.siteBackup(action: "restore", site: id, recovery: "resume")) {
+                XCTAssertTrue($0 is CreationMismatch)
+            }
+            XCTAssertThrowsError(try stack.restoreRedmine(id: id, generation: generation, executable: URL(fileURLWithPath: "/usr/bin/true")))
+            for source in [RedmineGenerationSource.retained, .shared] {
+                XCTAssertEqual(stack.verifyRedmineGeneration(id: id, generation: generation, source: source).code, .passed)
+                XCTAssertEqual(stack.verifyRedmineGeneration(id: id, generation: generation, source: source,
+                    creationID: site.creationId).code, .passed)
+            }
+            XCTAssertEqual(try stack.redmineGenerationCopies(id: id, creationID: site.creationId).copies.count, 2)
+            XCTAssertEqual(try Data(contentsOf: site.journalFile), journal)
+            XCTAssertEqual(try Data(contentsOf: site.settings.sites), registry)
+            let base = stack.home.deletingLastPathComponent()
+            let prefs = LocalEnvironmentPreferences(file: base.appending(path: "prefs.json"), defaultHome: stack.home, redmineOnly: true)
+            let fresh = base.appending(path: "new")
+            try directory(fresh, privateAccess: true)
+            _ = try prefs.schedule(fresh, from: stack.home)
+            XCTAssertEqual(prefs.prepareForLaunch().current.path, fresh.path)
+            let newStack = LocalStack(home: fresh, redmineOnly: true)
+            try newStack.initialize(sharedRoot: folder)
+            XCTAssertEqual(try newStack.redmineSiteNames().map(\.id), [id])
+            _ = try prefs.schedule(stack.home, from: fresh)
+            XCTAssertEqual(prefs.prepareForLaunch().current.path, stack.home.path)
+            XCTAssertThrowsError(try stack.redmineStatus(id: id))
+        }
+    }
+
+    func testJ10CopiedFolderOnlyOneStaleJournal() throws {
+        try withQuitSaveFixture(running: true) { stack, stale, probe in
+            let folder = stale.settings.sharedRoot
+            let away = folder.appendingPathExtension("original")
+            try fs.moveItem(at: folder, to: away)
+            try fs.copyItem(at: away, to: folder)
+            // Model a second installation already bound to the current directory.
+            let (site, journal) = try workspace(LocalStack(home: stack.home), id: "second", installed: true)
+            try prepareQuitSaveFixture(site, journal: journal)
+            let supervisor = try runFixtureSupervisor(site)
+            defer { stopFixtureSupervisor(supervisor) }
+            try recordRunningQuitSaveFixture(supervisor, context: site)
+            let id = site.site.id
+            let dashboard = try XCTUnwrap(stack.dashboard())
+            XCTAssertEqual(dashboard.dataFolder, .ready)
+            XCTAssertEqual(dashboard.sites.filter(\.registrationMismatch).map(\.id), [stale.site.id])
+            XCTAssertNoThrow(try stack.redmineStatusForDashboard(id: id, expectedCreationID: site.creationId))
+            XCTAssertNoThrow(try stack.redmineStatus(id: id))
+            XCTAssertThrowsError(try stack.redmineStatus(id: stale.site.id))
+            XCTAssertThrowsError(try stack.saveRedmine(id: stale.site.id))
+            XCTAssertThrowsError(try stack.publishRedmine(id: stale.site.id))
+            XCTAssertThrowsError(try stack.recoverRedmineRestore(id: stale.site.id, executable: URL(fileURLWithPath: "/usr/bin/true")))
+            XCTAssertEqual(try stack.databaseAdminTargets().map(\.id), ["redmine:" + id])
+            let snapshot = try stack.redminePeriodicSnapshot(clock: .init(), started: 0)
+            XCTAssertEqual(Set(snapshot.sites.keys), [id])
+            XCTAssertNotNil(snapshot.warnings[stale.site.id])
+            XCTAssertThrowsError(try stack.shutDown(saveChanges: true))
+            XCTAssertEqual(probe.captures.count, 1)
+            let saved = try XCTUnwrap(RedmineSaveStatus.read(site).lastResult)
+            XCTAssertTrue(saved.published)
+            XCTAssertEqual(try RedmineGenerationStore(context: site).sharedHistory().heads, [saved.generation.id])
+            XCTAssertTrue(entryIsMissing(RedmineGenerationStore(context: stale).shared))
+            XCTAssertNoThrow(try stack.createSite(id: "another", kind: .redmine))
+            XCTAssertNoThrow(try stack.shutDown(saveChanges: false))
+        }
+    }
+
+    func testJ8CalendarRetryUsesElapsedTime() throws {
+        let due = try Date("2026-12-14T02:00:00Z", strategy: .iso8601)
+        var schedule = RedmineBackupSchedule()
+        schedule.calendar = try RedmineCalendarRule(time: "02:00", weekdays: RedmineCalendarRule.daily)
+        try schedule.prepare(previous: .init(), now: due - 60)
+        var state = RedmineCalendarState(creationID: UUID(), revision: try XCTUnwrap(schedule.revision), lowerBound: due - 1)
+        func check(_ wall: TimeInterval, _ uptime: TimeInterval) -> RedmineCalendarDecision {
+            state.evaluate(schedule, now: due + wall, zone: .gmt, elapsed: uptime, full: true,
+                           successStarted: nil, uptime: uptime)
+        }
+        let ticket = try XCTUnwrap(check(0, 100).ticket)
+        state.begin(ticket, now: due)
+        state.finish(success: false, now: due)
+        state.retryMark = RedmineElapsedMark(400)
+        XCTAssertNil(check(5000, 101).ticket)
+        XCTAssertNil(check(60, 399).ticket)
+        XCTAssertEqual(check(61, 400).ticket?.attempt, 2)
+    }
+
+    func testJ8StopDoesNotRecoverThroughReplacement() throws {
+        try withQuitSaveFixture { stack, site, _ in
+            let work = try interruptedRestore(stack, site)
+            let original = try Data(contentsOf: site.restoreJournal)
+            let folder = site.settings.sharedRoot
+            let away = folder.deletingLastPathComponent().appending(path: "away")
+            try fs.moveItem(at: folder, to: away)
+            try fs.copyItem(at: away, to: folder)
+            XCTAssertThrowsError(try stack.stopRedmine(id: site.site.id)) {
+                XCTAssertEqual($0.localizedDescription, coreText("redmine.restore-needs-recovery"))
+            }
+            XCTAssertEqual(try Data(contentsOf: site.restoreJournal), original)
+            XCTAssertFalse(entryIsMissing(work))
+            XCTAssertThrowsError(try stack.saveRedmine(id: site.site.id))
+            XCTAssertThrowsError(try stack.recoverRedmineRestore(id: site.site.id, executable: URL(fileURLWithPath: "/usr/bin/true")))
+        }
+    }
+
+    func testJ8UnregisteredSiteStaysExcluded() throws {
+        try withQuitSaveFixture { stack, site, _ in
+            _ = try stack.unregisterRedmine(id: site.site.id, launchd: fixtureLaunchd(site))
+            try save("[]", to: site.settings.sites)
+            try save("123", to: site.files.pid("apache"))
+            XCTAssertTrue(try stack.redminePeriodicSnapshot(clock: .init(), started: 0).warnings.isEmpty)
+            XCTAssertTrue(try stack.saveRedmineForQuit { _ in }.isEmpty)
+        }
+    }
+
+    func testJ8ChangedSetupIsNotResumed() throws {
+        for replace in [false, true] {
+            let root = canonical(fs.temporaryDirectory).appending(path: UUID().uuidString)
+            defer { try? removeIfPresent(root) }
+            let stack = LocalStack(home: root.appending(path: "l"), redmineOnly: true)
+            try LocalStack.$setupCheckpoint.withValue({ point in
+                if point == "afterRename" { throw CreationMismatch() }
+            }) { XCTAssertThrowsError(try stack.initializeForThisMac()) }
+            let folder = stack.singleMacFolder
+            if replace {
+                let original = root.appending(path: "original")
+                try fs.moveItem(at: folder, to: original)
+                try fs.copyItem(at: original, to: folder)
+            } else {
+                try save("external", to: folder.appending(path: "htdocs/other"))
+            }
+            XCTAssertThrowsError(try stack.initializeForThisMac())
+            XCTAssertTrue(entryIsMissing(stack.layout.settings))
+        }
     }
 }

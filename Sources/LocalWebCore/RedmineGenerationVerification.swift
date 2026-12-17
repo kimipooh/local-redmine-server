@@ -88,8 +88,9 @@ extension LocalStack {
             if redmineOnly, creationID != nil, !entryIsMissing(context.journalFile) {
                 let journal = try RedmineContext.readLocalJournal(context.files)
                 try journal.verifyLocalWorkspace(context)
-                guard journal.sharedRoot == settings.sharedRoot, try FolderIdentity(settings.sharedRoot) == journal.sharedIdentity
-                else { throw CreationMismatch() }
+                // Inspection checks the selected copy and registration, without
+                // adopting this directory for startup, publication or restore.
+                guard journal.sharedRoot == settings.sharedRoot else { throw CreationMismatch() }
             }
         }
         guard context.site.redmineTrial == nil, creationID == nil || creationID == context.creationId else {

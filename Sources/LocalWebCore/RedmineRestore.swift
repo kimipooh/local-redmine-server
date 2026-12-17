@@ -612,6 +612,16 @@ extension LocalStack {
             // also handles interruptions during shutdown.
             let parts = tx.incoming == nil ? RedmineRestoreSwap.Part.generationParts : RedmineRestoreSwap.Part.allCases
             tx.swaps = try parts.map { try RedmineRestoreSwap($0, active: context, staged: candidate) }
+            // Bind a legacy success to the outgoing database before the swap, even
+            // when its date is later than the restored clock.
+            if entryIsMissing(RedmineBackupBaseline.url(context)),
+               let success = try? RedmineSaveStatus.read(context).lastSuccessAt {
+                let previous = try RedmineContext.readLocalJournal(context.files)
+                let value = RedmineBackupBaseline(schema: 1, creationID: context.creationId,
+                    dataChangedAt: previous.dataChangedAt, firstConfirmedAt: success,
+                    dataIdentity: previous.dataIdentity, restoredAt: previous.restoredAt, successAt: success)
+                try writeRedminePrivate(JSONEncoder().encode(value), to: RedmineBackupBaseline.url(context))
+            }
             tx.phase = .switching
             try writeRedmineRestore(tx, context: context)
             trace?.update(nil)

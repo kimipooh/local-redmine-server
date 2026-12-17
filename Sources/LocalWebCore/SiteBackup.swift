@@ -46,6 +46,9 @@ extension LocalStack {
         try withDatabaseAdminLock {
             try locked {
                 let settings = try settings()
+                if ["create", "restore", "import"].contains(action) {
+                    try checkDataFolderIdentity(settings, siteID: id)
+                }
                 if action == "import", let file {
                     return try importFullBackup(file, settings: settings, id: id, path: path, schema: schema, confirm: confirm, gemCache: gemCache, allowGemDownload: allowGemDownload, trustSiteCode: trustSiteCode)
                 }

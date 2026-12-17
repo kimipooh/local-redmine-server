@@ -772,7 +772,6 @@ final class DashboardModel: ObservableObject {
 
     func monitorRedmineBackups(clock: RedmineScheduleClock = .init()) async {
         guard stack.redmineOnly else { return }
-        let launchedAt = clock.now()
         let started = clock.elapsed()
         var delay = CalendarDelay()
         var startup = RedmineBackupStartupGrace()
@@ -840,9 +839,9 @@ final class DashboardModel: ObservableObject {
                                 next = retryDelay.map { clock.now() + $0 } ?? snapshot.decisions[site]?.next
                             } else {
                                 if let timing = snapshot.sites[site]?.timing {
-                                    deadlines[id, default: .init()].observe(origin: timing.origin)
+                                    deadlines[id, default: .init()].observe(timing)
                                 }
-                                next = deadlines[id]?.next(schedule, launchedAt: launchedAt)
+                                next = deadlines[id]?.next(schedule, started: started).map { clock.now() + ($0 - elapsed) }
                             }
                             let fallback = preflightFailures[id]
                             let useFallback = (fallback?.0 ?? .distantPast) > max(status.lastSuccessAt ?? .distantPast,
@@ -861,11 +860,12 @@ final class DashboardModel: ObservableObject {
                         }
                         let bySite = Dictionary(uniqueKeysWithValues: times)
                         if redmineBackupTimes != bySite { redmineBackupTimes = bySite }
-                        let now = clock.now()
                         let elapsed = clock.elapsed()
                         let due = bySite.filter { site, time in
                             guard waiting[site] == nil, snapshot.sites[site]?.timing != nil else { return false }
-                            guard calendar else { return (time.next ?? .distantFuture) <= now }
+                            guard calendar else {
+                                return (deadlines[time.creationID]?.next(schedule, started: started) ?? .infinity) <= elapsed
+                            }
                             return delay.due(time.creationID, at: elapsed)
                         }.min { ($0.value.next ?? .distantFuture, $0.key) < ($1.value.next ?? .distantFuture, $1.key) }
                         if busy, calendar, let due { delay.deferSave(due.value.creationID, at: elapsed) }
@@ -882,12 +882,12 @@ final class DashboardModel: ObservableObject {
                             if calendar { delay.record(result, for: creation, at: clock.elapsed()) }
                             switch result {
                             case .success(nil):
-                                if !calendar { deadlines[creation, default: .init()].deferUntil(now.addingTimeInterval(10)) }
+                                if !calendar { deadlines[creation, default: .init()].deferUntil(clock.elapsed() + 10) }
                             case .success(let save?):
                                 preflightFailures[creation] = nil
-                                if !calendar, save.publicationError != nil { deadlines[creation, default: .init()].recordFailure(at: now) }
+                                if !calendar, save.publicationError != nil { deadlines[creation, default: .init()].recordFailure(at: clock.elapsed()) }
                             case .failure(let error):
-                                if !calendar { deadlines[creation, default: .init()].recordFailure(at: now) }
+                                if !calendar { deadlines[creation, default: .init()].recordFailure(at: clock.elapsed()) }
                                 preflightFailures[creation] = (now, stack.redacted(error.localizedDescription))
                             }
                             if !busy, self.stack.home == home {
@@ -2346,6 +2346,10 @@ extension DashboardModel {
                     }
                 }
                 targets = folder?.hasRegistry == false ? [] : try stack.databaseAdminRedmineTargets()
+            } catch is LocalLockTimeout {
+                // A writer may be between registration and installation. Keep the last observation.
+                await self?.finishRedmineRuntime()
+                return
             } catch {
                 await self?.redmineRegistryReadFailed(stack.redacted(error.localizedDescription))
                 await self?.finishRedmineRuntime()

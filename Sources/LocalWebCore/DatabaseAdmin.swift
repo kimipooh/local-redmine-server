@@ -748,8 +748,9 @@ extension LocalStack {
         }
     }
 
-    func redmineDatabasePermissions(_ id: String, retryingClosure ack: RedmineScopeAcknowledgement? = nil) throws -> DatabaseServicePermissions {
-        try databaseAdminContext(id, expectedIdentity: nil, retryingClosure: ack).permissions
+    func redmineDatabasePermissions(_ id: String, retryingClosure ack: RedmineScopeAcknowledgement? = nil,
+                                    stopping: RedmineContext? = nil) throws -> DatabaseServicePermissions {
+        try databaseAdminContext(id, expectedIdentity: nil, retryingClosure: ack, stopping: stopping).permissions
     }
 
     private func acquireRedmineHold(_ current: AdminContext, executable: URL?) throws -> UUID {
@@ -917,7 +918,7 @@ extension LocalStack {
         #if DEBUG
         if let fixture = Self.quitDatabaseRelease { return try fixture(context) }
         #endif
-        let current = try databaseAdminContext("redmine:" + context.site.id, expectedIdentity: nil)
+        let current = try databaseAdminContext("redmine:" + context.site.id, expectedIdentity: nil, stopping: context)
         if current.permissions.scope == .full {
             guard current.permissions.canStart else { throw LocalWebError(current.permissions.startBlock ?? coreText("dbAdmin.identity")) }
             try removeRedmineRecord(context.holdFile)
@@ -1098,11 +1099,12 @@ extension LocalStack {
     private func databaseAdminContext(_ id: String, expectedIdentity: DatabaseAdminTargetIdentity?, observing: Bool = false,
                                       preparingStart: Bool = false,
                                       responseRetryDeadline: TimeInterval? = nil,
-                                      retryingClosure: RedmineScopeAcknowledgement? = nil) throws -> AdminContext {
-        let settings = try redmineSettings()
-        let sites = try SiteRegistry(settings).sites
+                                      retryingClosure: RedmineScopeAcknowledgement? = nil,
+                                      stopping: RedmineContext? = nil) throws -> AdminContext {
+        let settings = try stopping?.settings ?? redmineSettings()
+        let sites = try stopping.map { [$0.site] } ?? SiteRegistry(settings).sites
         if redmineOnly && !id.hasPrefix("redmine:") { throw LocalWebError(StoredMessage("product.redmine-only")) }
-        if !redmineOnly && !observing { try reconcileRemovedDatabaseGrants(sites, settings: settings, responseRetryDeadline: responseRetryDeadline) }
+        if stopping == nil && !redmineOnly && !observing { try reconcileRemovedDatabaseGrants(sites, settings: settings, responseRetryDeadline: responseRetryDeadline) }
         func output(_ result: CommandResult) throws -> String {
             guard result.ok else { throw DatabaseAdminAccount.accessError }
             return result.text.trimmingCharacters(in: .newlines)
@@ -1264,7 +1266,7 @@ extension LocalStack {
                 users.append(coreText("dbAdmin.maintenance"))
                 throw LocalWebError(StoredMessage("dbAdmin.maintenance"))
             }
-            let journal = try requireInstalledRedmine(context)
+            let journal = try stopping == nil ? requireInstalledRedmine(context) : verifiedLocalInstallation(context)
             guard try hasRedmineMarker(context.files.data, journal: journal) else { throw CreationMismatch() }
             if preparingStart { try context.prepareMissingDatabaseSocketDirectory(journal) }
             let db = RedmineDatabase(configuration: .init(context: context, journal: journal))

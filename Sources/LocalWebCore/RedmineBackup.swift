@@ -210,7 +210,40 @@ final class RedmineWork {
 
     // Always walk through directory descriptors. Preflight the entire tree
     // before moving it, then repeat the checks while removing each entry.
-    private static func walk(_ fd: Int32, deleting: Bool = false, keeping: String? = nil) throws -> UInt64 {
+    private struct Pin {
+        let handle: FileHandle
+        let identity: FolderIdentity
+
+        init(_ url: URL) throws {
+            let fd = try openDirectory(url)
+            handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            identity = try RedmineWork.identity(url, fd)
+        }
+
+        func verify(_ url: URL) throws {
+            guard try RedmineWork.identity(url, handle.fileDescriptor) == identity else { throw Issue.mismatch }
+        }
+
+        func matches(_ info: stat) -> Bool {
+            var checked = stat()
+            return fstat(handle.fileDescriptor, &checked) == 0 &&
+                checked.st_dev == info.st_dev && checked.st_ino == info.st_ino
+        }
+    }
+
+    private var candidatePin: Pin?
+    private var dataPin: Pin?
+
+    private static func walk(_ fd: Int32, deleting: Bool = false, keeping: String? = nil,
+                             protected: ArraySlice<(String, Pin?)> = []) throws -> UInt64 {
+        // Check before visiting siblings too. The entry may have disappeared
+        // since preflight or been renamed elsewhere within the same tree.
+        if let (name, expected) = protected.first {
+            var entry = stat()
+            if fstatat(fd, name, &entry, AT_SYMLINK_NOFOLLOW) == 0 {
+                guard expected?.matches(entry) == true else { throw Issue.mismatch }
+            } else if errno != ENOENT || expected != nil { throw Issue.mismatch }
+        }
         let copy = openat(fd, ".", directoryFlags)
         guard copy >= 0 else { throw Issue.permissions }
         guard let stream = fdopendir(copy) else { close(copy); throw Issue.failed }
@@ -233,7 +266,8 @@ final class RedmineWork {
                   info.st_dev == base.st_dev else { throw Issue.permissions }
             let type = info.st_mode & S_IFMT
             let directory = type == S_IFDIR
-            if keeping != nil, name == "candidate", !directory { throw Issue.mismatch }
+            let guarded = protected.first?.0.caseInsensitiveCompare(name) == .orderedSame
+            if guarded && !directory { throw Issue.mismatch }
             if directory {
                 let child = openat(fd, name, directoryFlags)
                 guard child >= 0 else { throw Issue.permissions }
@@ -242,7 +276,8 @@ final class RedmineWork {
                 guard fstat(child, &pinned) == 0, pinned.st_dev == info.st_dev, pinned.st_ino == info.st_ino else {
                     throw Issue.mismatch
                 }
-                total += try walk(child, deleting: deleting)
+                if guarded, protected.first?.1?.matches(pinned) != true { throw Issue.mismatch }
+                total += try walk(child, deleting: deleting, protected: guarded ? protected.dropFirst() : [])
             } else if type == S_IFREG {
                 total += UInt64(info.st_size)
             } else if type != S_IFLNK && type != S_IFSOCK {
@@ -262,6 +297,8 @@ final class RedmineWork {
     private var supervisor: FileHandle?
 
     private func checkCandidate(_ record: Owner, deleting: Bool) throws {
+        candidatePin = nil
+        dataPin = nil
         let root = url.appending(path: "candidate")
         let retiring = record.retiring == true && url != original
         if entryIsMissing(root) {
@@ -276,8 +313,10 @@ final class RedmineWork {
               (try? FolderIdentity(root)) == identity else { throw Issue.mismatch }
         let stack = LocalStack(home: context.home)
         do {
-            try requireRedminePrivate(root, mode: 0o700, type: S_IFDIR)
+            let pinned = try Pin(root)
+            guard pinned.identity == identity else { throw Issue.mismatch }
             let files = Layout(root: root)
+            let database = try entryIsMissing(files.data) ? nil : Pin(files.data)
             var site = context.site
             if !entryIsMissing(files.state.appending(path: "install.json")) {
                 let journal = try RedmineContext.readLocalJournal(files)
@@ -285,7 +324,7 @@ final class RedmineWork {
                 let candidate = try RedmineContext(settings: context.settings, site: site, home: context.home, workspace: root)
                 try journal.verifyLocalWorkspace(candidate)
                 if let data = journal.dataIdentity, !retiring || !entryIsMissing(files.data) {
-                    guard try FolderIdentity(files.data) == data else { throw Issue.mismatch }
+                    guard database?.identity == data else { throw Issue.mismatch }
                 }
             } else if !retiring && !entryIsMissing(files.data) { throw Issue.candidate }
             let candidate = try RedmineContext(settings: context.settings, site: site, home: context.home, workspace: root)
@@ -307,17 +346,26 @@ final class RedmineWork {
                 try Endpoint.unix(before.databaseSocket.path).checkUnused(removeStaleSocket: false)
                 try stack.requireNoDatabaseLauncher(before.files, data: before.files.data, socket: before.databaseSocket)
             }
-            if !entryIsMissing(files.data) {
-                try requireRedminePrivate(files.data, mode: 0o700, type: S_IFDIR)
+            if let database {
+                try pinned.verify(root)
+                try database.verify(files.data)
                 if retiring {
                     guard let data = record.retiringData, data.volumeUUID != nil,
-                          try FolderIdentity(files.data) == data else { throw Issue.mismatch }
+                          database.identity == data else { throw Issue.mismatch }
                 }
                 try stack.requireUnusedDatabaseFiles(files, socket: candidate.databaseSocket, retiring: retiring)
+                #if DEBUG
+                if deleting { Self.checkpoint?("checkedData", url) }
+                #endif
             } else {
                 try Endpoint.unix(candidate.databaseSocket.path).checkUnused(removeStaleSocket: false)
                 try stack.requireNoDatabaseLauncher(files, data: files.data, socket: candidate.databaseSocket)
             }
+            try pinned.verify(root)
+            if let database { try database.verify(files.data) }
+            else if !entryIsMissing(files.data) { throw Issue.mismatch }
+            candidatePin = pinned
+            dataPin = database
             if deleting { try before.removeShortSocketDirectory() }
         } catch let issue as Issue { throw issue }
         catch { throw Issue.candidate }
@@ -352,14 +400,17 @@ final class RedmineWork {
             #endif
         }
         _ = try validate(deleting: true)
-        if record.candidate != nil && !entryIsMissing(url.appending(path: "candidate")) && record.retiring != true {
+        if candidatePin != nil && record.retiring != true {
             // On retry, some verified DB files and the journal may already be gone.
-            let data = Layout(root: url.appending(path: "candidate")).data
-            record.retiringData = try entryIsMissing(data) ? nil : FolderIdentity(data)
+            record.retiringData = dataPin?.identity
             record.retiring = true
             try write(record)
         }
-        _ = try Self.walk(fd, deleting: true, keeping: marker)
+        #if DEBUG
+        if record.retiring == true { Self.checkpoint?("retiring", url) }
+        #endif
+        _ = try Self.walk(fd, deleting: true, keeping: marker,
+                          protected: [("candidate", candidatePin), ("mariadb", dataPin)])
         #if DEBUG
         Self.checkpoint?("removing", url)
         #endif
@@ -500,6 +551,7 @@ extension LocalStack {
 
     func redmineLocalOrRegisteredContext(_ id: String) throws -> (context: RedmineContext, registered: Bool) {
         let settings = try readLocalSettings()
+        try checkDataFolderIdentity(settings, siteID: id)
         let sharedIdentity = try? FolderIdentity(settings.sharedRoot)
         func verifySharedOwnership(_ journal: RedmineJournal) throws {
             guard journal.sharedRoot == settings.sharedRoot,
@@ -660,7 +712,7 @@ extension LocalStack {
                 let schedule = try redmineBackupSchedule()
                 guard !Task.isCancelled, context.creationId == scheduled.creationID,
                       status.lastSuccessAt == scheduled.lastSuccess, schedule.enabled,
-                      try timing?.matches(context, schedule: schedule, now: clock.now()) != false,
+                      try timing?.matches(context, schedule: schedule) != false,
                       redmineBackupFullGeneration(context) == scheduled.fullGeneration,
                       (schedule.calendar != nil) == (scheduled.ticket != nil) else {
                     throw RedmineAutomaticSaveSkipped()
@@ -672,11 +724,13 @@ extension LocalStack {
                           try timing != nil || RedmineContext.readLocalJournal(context.files).dataChangedAt <= state.lowerBound
                     else { throw RedmineAutomaticSaveSkipped() }
                     let now = clock.now()
+                    let success = timing.map { $0.baseline.successAt } ?? status.lastSuccessAt
                     let decision = state.evaluate(schedule, now: now, zone: clock.zone(), elapsed: clock.elapsed() - started,
-                                                  full: true, successStarted: timing?.baseline == nil ? status.lastSuccessStartedAt : nil,
-                                                  successEnded: timing?.baseline == nil ? status.lastSuccessAt : nil)
+                                                  full: true, successStarted: success == nil ? nil : status.lastSuccessStartedAt,
+                                                  successEnded: success, uptime: clock.elapsed())
                     guard decision.ticket == ticket, !Task.isCancelled else { throw RedmineAutomaticSaveSkipped() }
                     state.begin(ticket, now: now, runID: run.id)
+                    state.retryMark = RedmineElapsedMark(clock.elapsed() + 300)
                     try state.write(context)
                     attempt = state
                 }
@@ -856,7 +910,9 @@ extension LocalStack {
                     status.lastFailureAt = clock.now()
                     status.lastFailureReason = coreText("redmine.save-publication-failed", publicationError)
                 } else {
-                    status.lastSuccessAt = clock.now()
+                    let completed = clock.now()
+                    try RedmineBackupBaseline.saved(context, journal: journal, at: completed, id: run.id, elapsed: clock.elapsed())
+                    status.lastSuccessAt = completed
                     status.lastSuccessStartedAt = captureStarted
                 }
                 try status.write(context)
@@ -875,6 +931,7 @@ extension LocalStack {
                 status.lastFailureAt = clock.now()
                 status.lastFailureReason = redacted(error.localizedDescription)
                 try? status.write(context)
+                attempt?.retryMark = RedmineElapsedMark(clock.elapsed() + 300)
                 attempt?.finish(success: false, now: clock.now())
                 try attempt?.write(context)
                 throw error
@@ -882,6 +939,7 @@ extension LocalStack {
             // The scratch lease is released by the defer above, after publication.
             result.workspaceCleanupOnly = result.cleanupCause == nil && run.cleanupCause != nil
             result.cleanupCause = run.cleanupCause
+            attempt?.retryMark = RedmineElapsedMark(clock.elapsed() + 300)
             attempt?.finish(success: result.publicationError == nil, now: clock.now())
             try attempt?.write(context)
             outcome = result.published ? .success : run.stage == .publication ? .savedNotPublished : .failed

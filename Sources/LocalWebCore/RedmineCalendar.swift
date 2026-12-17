@@ -75,7 +75,10 @@ package struct RedmineScheduleClock: Sendable {
 
     package init(now: @escaping @Sendable () -> Date = { Date() },
                  zone: @escaping @Sendable () -> TimeZone = { .current },
-                 elapsed: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+                 elapsed: @escaping @Sendable () -> TimeInterval = {
+                     // Darwin's raw monotonic clock includes time spent asleep.
+                     Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9
+                 }) {
         self.now = now
         self.zone = zone
         self.elapsed = elapsed
@@ -104,9 +107,14 @@ struct RedmineCalendarState: Codable, Equatable, Sendable {
             case .attempt(_, _, _, true): break
             default: runID = nil
             }
+            if case .idle = phase {
+                retryMark = nil
+            }
         }
     }
     var runID: UUID?
+    var retryMark: RedmineElapsedMark?
+    var dataIdentity: FolderIdentity?
 
     mutating func begin(_ ticket: RedmineCalendarTicket, now: Date, runID: UUID? = nil) {
         self.runID = runID
@@ -126,7 +134,7 @@ struct RedmineCalendarState: Codable, Equatable, Sendable {
     // The caller holds the root lock. A surviving in-progress marker is an interrupted attempt.
     mutating func evaluate(_ schedule: RedmineBackupSchedule, now: Date, zone: TimeZone,
                            elapsed: TimeInterval, full: Bool, successStarted: Date?,
-                           successEnded: Date? = nil) -> RedmineCalendarDecision {
+                           successEnded: Date? = nil, uptime: TimeInterval? = nil) -> RedmineCalendarDecision {
         var decision = RedmineCalendarDecision()
         guard let rule = schedule.calendar, let current = schedule.revision,
               let effective = schedule.effectiveFrom else { return decision }
@@ -175,7 +183,11 @@ struct RedmineCalendarState: Codable, Equatable, Sendable {
             guard latest.day >= day else { return decision }
             if latest.day == day {
                 attempt = count + 1
-                earliest = max(earliest, retryAt)
+                if let uptime, let retry = retryMark?.current {
+                    earliest = max(earliest, now + (retry - uptime))
+                } else {
+                    earliest = max(earliest, retryAt)
+                }
             } else {
                 processedThrough = day
                 phase = .idle
@@ -289,7 +301,10 @@ extension LocalStack {
         do {
             try locked(deadline: .now) {
                 guard try redmineBackupSchedule() == schedule else { return }
-                for site in try redmineQuitCandidates() {
+                let candidates = try redmineQuitCandidates { id, _, state in
+                    if case .failed(let reason, _) = state { snapshot.warnings[id] = reason }
+                }
+                for site in candidates {
                     guard let context = try? redmineShutdownContext(site.id) else { continue }
                     do {
                         let busy = try databaseOperationIsActive(context.files.run.appending(path: ".save.lock"))
@@ -311,22 +326,20 @@ extension LocalStack {
                               entryIsMissing(context.restoreJournal) else { continue }
                         let status = try RedmineSaveStatus.read(context)
                         let changed = journal.dataChangedAt
-                        let success = status.lastSuccessAt.flatMap { $0 > changed && $0 <= now ? $0 : nil }
-                        let future = status.lastSuccessAt.flatMap { $0 > now ? $0 : nil }
+                        var success: Date?
                         var baseline: RedmineBackupBaseline?
                         if let generation {
-                            if let future {
+                            let confirmed = try RedmineBackupBaseline.confirm(context, journal: journal, now: now,
+                                elapsed: clock.elapsed(), success: status.lastSuccessAt, warning: &snapshot.warnings[site.id])
+                            success = confirmed.successAt
+                            if success == nil { baseline = confirmed }
+                            if let future = status.lastSuccessAt, future > now {
                                 snapshot.futureStates.insert(context.creationId)
                                 snapshot.warnings[site.id] = coreText("redmine.calendar-future",
                                     RedmineCalendarRule.day(future, in: RedmineCalendarRule.localCalendar(clock.zone())))
                             }
-                            if success == nil {
-                                baseline = try RedmineBackupBaseline.confirm(context, changed: changed, now: now,
-                                    futureSuccess: future, warning: &snapshot.warnings[site.id])
-                            }
-                            guard let origin = success ?? baseline?.firstConfirmedAt else { continue }
                             let timing = RedminePeriodicTiming(intervalSeconds: schedule.intervalSeconds,
-                                revision: schedule.revision, dataChangedAt: changed, baseline: baseline, origin: origin)
+                                revision: schedule.revision, dataChangedAt: changed, baseline: confirmed)
                             snapshot.sites[site.id] = RedminePeriodicSite(status: status, fullGeneration: generation, timing: timing)
                         }
                         guard schedule.calendar != nil, let revision = schedule.revision else { continue }
@@ -336,16 +349,21 @@ extension LocalStack {
                             revision: revision, lowerBound: baseline?.firstConfirmedAt ?? now)
                         // A persisted attempt from before baselines were introduced is already
                         // in progress, not a missed slot. Keep its retry budget across upgrades.
-                        if changed > state.lowerBound && baseline?.firstConfirmedAt != state.lowerBound {
+                        if state.dataIdentity != nil && state.dataIdentity != journal.dataIdentity {
+                            state.lowerBound = baseline?.firstConfirmedAt ?? min(changed, now)
+                            state.processedThrough = ""
+                            state.phase = .idle
+                        } else if state.dataIdentity == nil && changed > state.lowerBound && changed <= now {
                             state.lowerBound = changed
                             state.phase = .idle
                         }
+                        state.dataIdentity = journal.dataIdentity
                         if let baseline, state.phase == .idle || state.revision != revision {
                             state.lowerBound = baseline.firstConfirmedAt
                         }
                         let decision = state.evaluate(schedule, now: now, zone: clock.zone(),
                             elapsed: clock.elapsed() - started, full: generation != nil,
-                            successStarted: success == nil ? nil : status.lastSuccessStartedAt, successEnded: success)
+                            successStarted: success == nil ? nil : status.lastSuccessStartedAt, successEnded: success, uptime: clock.elapsed())
                         if previous != state { try state.write(context) }
                         if let ticket = decision.equivalent {
                             RedmineRunRecorder(context, trigger: .periodic, clock: clock, ticket: ticket)

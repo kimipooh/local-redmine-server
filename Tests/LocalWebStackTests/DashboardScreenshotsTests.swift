@@ -118,6 +118,8 @@ final class DashboardScreenshotsTests: XCTestCase {
         if let path = ProcessInfo.processInfo.environment["LOCALREDMINE_SCREENSHOTS_DIR"] {
             let output = URL(fileURLWithPath: path, isDirectory: true)
             try directory(output)
+            available.temporaryData = [.init(path: "/private/tmp/lrs-verify-example", logicalBytes: 1024,
+                reason: "unmarked", message: coreText("temporary.unmarked"), nextAction: coreText("temporary.review"))]
             model.setBackupScreenshotState(available, times: .init(creationID: context.creationId, retrying: false,
                 deferred: false, success: nil, next: nil, failureDate: nil, failure: nil))
             try await captureFolder(model, name: "offline", output: output)
@@ -191,7 +193,9 @@ final class DashboardScreenshotsTests: XCTestCase {
             case .missing: try fs.moveItem(at: settings.sharedRoot, to: root.appending(path: "away"))
             case .noRegistry: try fs.moveItem(at: settings.sites, to: root.appending(path: "away"))
             case .denied: XCTAssertEqual(chmod(settings.sites.path, 0), 0)
-            case .readOnly: XCTAssertEqual(chmod(settings.sites.path, 0o400), 0)
+            case .readOnly:
+                try directory(settings.redmineBackups)
+                XCTAssertEqual(chmod(settings.redmineBackups.path, 0o500), 0)
             case .mismatch: try save("[", to: settings.sites)
             }
             XCTAssertEqual((try? stack.redmineGenerationCopies(id: id, creationID: context.creationId)) != nil,

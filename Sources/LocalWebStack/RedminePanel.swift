@@ -202,6 +202,23 @@ struct RedminePanel: View {
         }
     }
 
+    @ViewBuilder private var temporaryDataSection: some View {
+        if let items = status?.temporaryData, !items.isEmpty {
+            DisclosureGroup(appText("redmine.temporary-data") + " (\(items.count))") {
+                ForEach(items, id: \.path) { item in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(item.path).textSelection(.enabled)
+                        if let bytes = item.logicalBytes { Text(bytes.formatted(.byteCount(style: .file))) }
+                        Text(item.message + " " + item.nextAction)
+                        Button(appText("restore.showInFinder")) {
+                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)])
+                        }
+                    }.font(.callout)
+                }
+            }
+        }
+    }
+
     private var localBackups: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(site.name).font(.title2.bold()).lineLimit(1)
@@ -215,6 +232,7 @@ struct RedminePanel: View {
                 Text(appText("redmine.generations")).font(.headline)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
+                        temporaryDataSection
                         let local = status.localVerifiedGenerations ?? []
                         if let published = status.lastPublishedAt {
                             LabeledContent(appText("redmine.last-publish"), value: date(published))
@@ -238,7 +256,7 @@ struct RedminePanel: View {
             } else if let statusError {
                 ScrollView { Text(statusError).textSelection(.enabled) }
             } else { ProgressView() }
-            if !site.registrationMismatch { verifyButton }
+            verifyButton
             RedmineServiceControls(site: site, model: model)
         }.padding(14)
     }
@@ -276,20 +294,7 @@ struct RedminePanel: View {
                         componentVersions(components)
                     }
                 }
-                if let items = status?.temporaryData, !items.isEmpty {
-                    DisclosureGroup(appText("redmine.temporary-data") + " (\(items.count))") {
-                        ForEach(items, id: \.path) { item in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(item.path).textSelection(.enabled)
-                                if let bytes = item.logicalBytes { Text(bytes.formatted(.byteCount(style: .file))) }
-                                Text(item.message + " " + item.nextAction)
-                                Button(appText("restore.showInFinder")) {
-                                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)])
-                                }
-                            }.font(.callout)
-                        }
-                    }
-                }
+                temporaryDataSection
                 if isUninstalled {
                     Text(model.redmineStatusLabel(site)).font(.callout)
                     handoffRestore

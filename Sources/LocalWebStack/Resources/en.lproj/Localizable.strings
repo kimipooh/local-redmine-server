@@ -917,7 +917,7 @@
 "folder.missing" = "Data Folder not found. Only sites installed on this Mac are shown.";
 "folder.noRegistry" = "The Data Folder has no site registry (sites.json). Local backups are available.";
 "folder.denied" = "Read access to the Data Folder was denied. You can check local backups. Check permissions before restoring.";
-"folder.readOnly" = "The Data Folder is read-only. You can start and stop sites and save backups locally. Publishing and registration changes require write access.";
+"folder.readOnly" = "Check write access to the Data Folder for registration and to the backup destination for publication. You can still start and stop sites and save locally.";
 "folder.mismatch" = "The Data Folder or site registration does not match. If syncing is in progress, wait for it to finish. Check the original folder and registry.";
 "folder.pending" = "Saved Locally, Not Published";
 "folder.retained" = "Published, Kept on This Mac";

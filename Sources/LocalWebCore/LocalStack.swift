@@ -11,6 +11,8 @@ public struct LocalStack: Sendable {
     var revokeNewSchemaGrants: @Sendable (Database, String) throws -> Void = { try $0.revokeDatabaseAdminScope([$1]) }
 
     #if DEBUG
+    @TaskLocal static var setupCheckpoint: (@Sendable (String) throws -> Void)?
+    @TaskLocal static var dashboardCheckpoint: (@Sendable () throws -> Void)?
     var backupCheckpoint: (@Sendable (String) -> Void)?
     var deletionCheckpoint: (@Sendable (String) throws -> Void)?
     var redmineSaveRecoveryFailure: RedmineRecoveryCause?
@@ -36,16 +38,10 @@ public struct LocalStack: Sendable {
     }
 
     private func initialize(sharedRoot: URL, singleMac: Bool) throws {
-        func requireUnusedFolder() throws {
+        if singleMac {
             guard redmineOnly, entryIsMissing(layout.settings) else { throw CreationMismatch() }
             try requireRealDirectory(sharedRoot, mayBeMissing: true)
-            if !entryIsMissing(sharedRoot) {
-                guard try fs.contentsOfDirectory(atPath: sharedRoot.path).isEmpty else {
-                    throw LocalWebError(StoredMessage("stack.single-mac-occupied", sharedRoot.path))
-                }
-            }
         }
-        if singleMac { try requireUnusedFolder() }
         let shared = canonical(sharedRoot.standardizedFileURL)
         guard !inside(shared, layout.root), !inside(layout.root, shared), layout.root.path != "/" else {
             throw LocalWebError(StoredMessage("stack.use-separate-directories-local-root-data-folder"))
@@ -54,14 +50,14 @@ public struct LocalStack: Sendable {
         _ = try configPath(shared)
         if redmineOnly {
             try ProductRoot.validate(layout.root, allowingEmpty: true)
-            try ProductRoot.validate(shared, allowingEmpty: true)
+            if !singleMac { try ProductRoot.validate(shared, allowingEmpty: true) }
         }
         guard let brew = Discovery.brewPrefix() else { throw LocalWebError(StoredMessage("stack.homebrew-was-not-found")) }
         try directory(layout.root, privateAccess: true)
         try withLocalLock(at: layout.root.appending(path: ".lock")) {
             if redmineOnly {
                 try ProductRoot.validate(layout.root, allowingEmpty: true)
-                try ProductRoot.validate(shared, allowingEmpty: true)
+                if !singleMac { try ProductRoot.validate(shared, allowingEmpty: true) }
                 try ProductRoot.initialize(layout.root)
             }
             for name in ["config", "mariadb", "run", "logs", "state", "dumps-staging", "backups"] {
@@ -70,6 +66,7 @@ public struct LocalStack: Sendable {
                 try directory(folder, privateAccess: true)
                 guard chmod(folder.path, 0o700) == 0 else { throw LocalWebError(StoredMessage("stack.cannot-set-permissions-local-storage-directory")) }
             }
+            if singleMac && !entryIsMissing(layout.settings) { throw CreationMismatch() }
             if fs.fileExists(atPath: layout.settings.path) {
                 let current = try readLocalSettings()
                 if canonical(current.sharedRoot.standardizedFileURL).path == shared.path {
@@ -115,10 +112,7 @@ public struct LocalStack: Sendable {
             let new = Settings(sharedRoot: shared, brewPrefix: brew, sitePort: 18080, healthPort: 18079)
             if singleMac {
                 guard shared.path == sharedRoot.path else { throw CreationMismatch() }
-                try requireUnusedFolder()
-                if entryIsMissing(shared) {
-                    try fs.createDirectory(at: shared, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-                }
+                return try prepareSingleMacFolder(new)
             }
             if redmineOnly { try ProductRoot.initialize(shared) }
             try directory(shared)
@@ -133,6 +127,94 @@ public struct LocalStack: Sendable {
             if !redmineOnly { try SharedConfiguration.initialize(in: new) }
             try encode(new, to: layout.settings)
         }
+    }
+
+    private func prepareSingleMacFolder(_ settings: Settings) throws {
+        let target = settings.sharedRoot
+        let receipt = layout.state.appending(path: "single-mac-setup.json")
+        let occupied = LocalWebError(StoredMessage("stack.single-mac-occupied", target.path))
+        let folders = ["config", "htdocs", "db-dumps"]
+        let initial = ["config/product.json": try backupJSON(["product": ProductRoot.identifier]),
+                       "sites.json": Data("[]".utf8)]
+
+        // A failed settings write may leave a complete folder. A marker alone
+        // cannot distinguish it from another Mac's freshly initialized folder.
+        func verify(_ root: URL, _ identity: FolderIdentity, partial: Bool = false) throws {
+            try requireRedminePrivate(root, mode: 0o700, type: S_IFDIR)
+            guard identity.volumeUUID != nil, try FolderIdentity(root) == identity else { throw occupied }
+            for name in [""] + folders {
+                let folder = name.isEmpty ? root : root.appending(path: name)
+                if partial && entryIsMissing(folder) { continue }
+                try requireRealDirectory(folder)
+                let expected: Set<String> = name.isEmpty ? Set(folders + ["sites.json"]) : name == "config" ? ["product.json"] : []
+                let entries = Set(try fs.contentsOfDirectory(atPath: folder.path))
+                guard partial ? entries.isSubset(of: expected) : entries == expected else { throw occupied }
+            }
+            for (name, bytes) in initial {
+                let file = root.appending(path: name)
+                if partial && entryIsMissing(file) { continue }
+                try requireRegularFile(file)
+                guard try Data(contentsOf: file) == bytes else { throw occupied }
+            }
+            guard try FolderIdentity(root) == identity else { throw occupied }
+        }
+
+        func install() throws -> FolderIdentity {
+            try requireRealDirectory(target, mayBeMissing: true)
+            if !entryIsMissing(target), try !fs.contentsOfDirectory(atPath: target.path).isEmpty {
+                guard (try? requireRedminePrivate(receipt, mode: 0o600, type: S_IFREG)) != nil,
+                      let saved = try? decode(FolderIdentity.self, from: receipt),
+                      (try? verify(target, saved)) != nil else { throw occupied }
+                return saved
+            }
+            let temporary = target.deletingLastPathComponent().appending(path: ".redmine-setup-\(UUID())")
+            guard mkdir(temporary.path, 0o700) == 0 else { throw occupied }
+            let identity = try FolderIdentity(temporary)
+            var moved = false
+            defer {
+                if !moved, (try? verify(temporary, identity, partial: true)) != nil {
+                    // Never recursively remove new entries or follow a substituted config link.
+                    let flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW
+                    let fd = open(temporary.path, flags)
+                    if fd >= 0 {
+                        defer { close(fd) }
+                        var info = stat()
+                        if fstat(fd, &info) == 0, info.st_dev == identity.device, info.st_ino == identity.inode {
+                            let config = openat(fd, "config", flags)
+                            if config >= 0 {
+                                unlinkat(config, "product.json", 0)
+                                close(config)
+                            }
+                            unlinkat(fd, "sites.json", 0)
+                            for name in folders { unlinkat(fd, name, AT_REMOVEDIR) }
+                            if (try? FolderIdentity(temporary)) == identity { rmdir(temporary.path) }
+                        }
+                    }
+                    if (try? decode(FolderIdentity.self, from: receipt)) == identity { try? removeRedmineRecord(receipt) }
+                }
+            }
+            try ProductRoot.initialize(temporary)
+            for name in ["htdocs", "db-dumps"] { try directory(temporary.appending(path: name)) }
+            try Data("[]".utf8).write(to: temporary.appending(path: "sites.json"), options: .withoutOverwriting)
+            try writeRedminePrivate(JSONEncoder().encode(identity), to: receipt)
+            #if DEBUG
+            try Self.setupCheckpoint?("beforeRename")
+            #endif
+            try verify(temporary, identity)
+            guard rename(temporary.path, target.path) == 0 else { throw occupied }
+            moved = true
+            #if DEBUG
+            try Self.setupCheckpoint?("afterRename")
+            #endif
+            return identity
+        }
+        let identity = try install()
+        #if DEBUG
+        try Self.setupCheckpoint?("settings")
+        #endif
+        try verify(target, identity)
+        try encode(settings, to: layout.settings)
+        try removeRedmineRecord(receipt)
     }
 
     public func addSite(id: String, path: String, kind: SiteKind, php: String?, database: Bool,
@@ -967,7 +1049,7 @@ public extension LocalStack {
         try validateProductHome(allowingEmpty: true)
         guard fs.fileExists(atPath: layout.settings.path) else { return nil }
         return try locked {
-            if redmineOnly { return try redmineDashboard() }
+            if redmineOnly { return try readRedmineDashboard() }
             let settings = try settings()
             let active = try publicationState()
             let interrupted = try interruptedRestores()
@@ -1045,10 +1127,20 @@ public extension LocalStack {
 
     // Also used by runtime polling. This reads registration and installation metadata only.
     package func redmineDashboard() throws -> DashboardConfiguration {
+        let value = try readRedmineDashboard()
+        guard value.dataFolder == .mismatch || value.sites.contains(where: \.registrationMismatch) else { return value }
+        return try locked(deadline: .now) { try readRedmineDashboard() }
+    }
+
+    private func readRedmineDashboard() throws -> DashboardConfiguration {
         let settings = try dashboardLocalSettings()
         let (access, registered) = dashboardRegistration(settings)
+        #if DEBUG
+        try Self.dashboardCheckpoint?()
+        #endif
         var sites = try registered.map { try redmineDashboardSite($0, settings: settings) }
-        var state = access
+        var replacedFolder = false
+        var matchingFolder = false
         let parent = layout.root.appending(path: "redmine")
         let identity = try? FolderIdentity(settings.sharedRoot)
         if !entryIsMissing(parent) {
@@ -1060,9 +1152,12 @@ public extension LocalStack {
                       (try? local.requireRedmineRegistered()) != nil else { continue }
                 let replaced = journal.sharedRoot != settings.sharedRoot ||
                     (identity != nil && identity != journal.sharedIdentity)
-                if replaced { state = .mismatch }
+                if replaced { replacedFolder = true }
+                else if identity != nil { matchingFolder = true }
                 if let index = registered.firstIndex(where: { $0.id == id }) {
                     let site = registered[index]
+                    // Stop must address the verified local installation, even if its ID was reused.
+                    sites[index].redmineCreationID = local.creationId
                     sites[index].registrationMismatch = replaced || site.creationId != journal.creationId ||
                         site.database != journal.database ||
                         (site.redmine?.distribution != journal.distribution && entryIsMissing(local.restoreJournal))
@@ -1074,6 +1169,7 @@ public extension LocalStack {
                 }
             }
         }
+        let state: DashboardDataFolder = replacedFolder && !matchingFolder ? .mismatch : access
         return DashboardConfiguration(dataFolder: state, sharedRoot: settings.sharedRoot, sitePort: settings.sitePort,
                                       healthPort: settings.healthPort, interruptedDeletions: [], sites: sites)
     }
@@ -1170,7 +1266,7 @@ public extension LocalStack {
             return try withDatabaseAdminLock(cancellation: token, waiting: { reporter?.waiting(.waitAdmin) }) {
                 let saved = saveChanges ? try saveRedmineForQuit(cancellation: token, reporter: reporter, progress: progress) : []
                 return try locked(cancellation: token, waiting: { reporter?.waiting(.waitRoot) }) {
-                    _ = try readLocalSettings()
+                    _ = try dashboardLocalSettings()
                     try token?.beginStoppingServices()
                     progress(.stopping)
                     if hasAdminWebRecords { try stopDatabaseAdminLocked() }
@@ -1290,11 +1386,38 @@ extension LocalStack {
 
     func readLocalSettings() throws -> Settings {
         let settings = try dashboardLocalSettings()
-        if redmineOnly && !entryIsMissing(settings.sharedRoot) { try ProductRoot.validate(settings.sharedRoot) }
+        if redmineOnly && !entryIsMissing(settings.sharedRoot) {
+            try ProductRoot.validate(settings.sharedRoot)
+        }
         return settings
     }
 
-    // Only for local observation. Never use these settings to write to the Data Folder.
+    // A site's own journal takes precedence. For a new site, refuse to write
+    // if all known installations point to a different directory.
+    func checkDataFolderIdentity(_ settings: Settings, siteID: String?) throws {
+        guard redmineOnly, !entryIsMissing(settings.sharedRoot) else { return }
+        let parent = layout.root.appending(path: "redmine")
+        if entryIsMissing(parent) { return }
+        try requireRedminePrivate(parent, mode: 0o700, type: S_IFDIR)
+        let identity = try FolderIdentity(settings.sharedRoot)
+        var hasInstallation = false
+        var matchesFolder = false
+        for id in try fs.contentsOfDirectory(atPath: parent.path) where !id.hasPrefix(".") {
+            let files = Layout(root: parent.appending(path: id))
+            guard let journal = try? RedmineContext.readLocalJournal(files), journal.stage == .complete,
+                  journal.site == id, journal.workspace == (try? FolderIdentity(files.root)) else { continue }
+            let matches = journal.sharedRoot == settings.sharedRoot && journal.sharedIdentity == identity
+            if id == siteID {
+                guard matches else { throw CreationMismatch() }
+                return
+            }
+            hasInstallation = true
+            if matches { matchesFolder = true }
+        }
+        if hasInstallation && !matchesFolder { throw CreationMismatch() }
+    }
+
+    // Only for local observation or shutdown. Never use these settings to write to the Data Folder.
     func dashboardLocalSettings() throws -> Settings {
         try validateProductHome(allowingEmpty: true)
         for folder in [layout.config, layout.run, layout.logs, layout.data, layout.state, layout.staging, layout.backups] {
@@ -1320,7 +1443,8 @@ extension LocalStack {
         func denied(_ url: URL, _ mode: Int32) -> Bool {
             access(url.path, mode) != 0 && (errno == EACCES || errno == EPERM)
         }
-        if denied(root, R_OK | X_OK) || denied(settings.sites, R_OK) ||
+        if denied(root, R_OK | X_OK) { return (.denied, []) }
+        if denied(settings.sites, R_OK) ||
             denied(root.appending(path: "config/product.json"), R_OK) { return (.denied, []) }
         do {
             if redmineOnly { try ProductRoot.validate(root) }
@@ -1329,7 +1453,12 @@ extension LocalStack {
             try requireRegularFile(settings.sites)
             try requireRealDirectory(settings.htdocs)
             let sites = try redmineSites(in: settings)
-            let writable = access(root.path, W_OK) == 0 && access(settings.sites.path, W_OK) == 0
+            // sites.json is replaced by rename. Publishing creates files in the site directory.
+            let backups = settings.redmineBackups
+            let destinations = [backups] + sites.map { backups.appending(path: $0.id) }
+            let writable = access(root.path, W_OK | X_OK) == 0 && destinations.allSatisfy { path in
+                entryIsMissing(path) || ((try? requireRealDirectory(path)) != nil && access(path.path, W_OK | X_OK) == 0)
+            }
             return (writable ? .ready : .readOnly, sites)
         } catch let error as CocoaError where error.code == .fileReadNoPermission {
             return (.denied, [])
@@ -2636,4 +2765,4 @@ extension LocalStack {
     }
 }
 
-struct LocalLockTimeout: Error {}
+package struct LocalLockTimeout: Error {}

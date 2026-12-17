@@ -18,6 +18,10 @@ English · [日本語](CHANGELOG.ja.md)
 
 ### Quit and recover
 
+- If a running site disappears from the registry, the app warns you, continues backing up other sites and asks before quitting.
+- An interrupted single-Mac setup can resume with its own unchanged Data Folder. Backup intervals and retry delays follow elapsed time while the app is running. Time asleep counts toward the interval. If a backup falls due during sleep, the app runs it once after the Mac wakes and the app confirms normal operation.
+- Even if the Data Folder changes, you can stop verified local services. Cleanup keeps replacement folders when the candidate database changes during verification.
+
 - The app quits automatically when required backups, publication, recovery and cleanup succeed or there is nothing to back up and checks pass. If anything needs attention, review saved generations and next steps. You can cancel a backup or a Hyper-V inspection or import while quitting.
 - If the Data Folder or its registry is missing, check and restore local generations on a stopped installation in the app or CLI. You can stop verified services when the registry is inaccessible. Read-only access still allows startup and local saves.
 - After an interruption, startup checks stale service records. You can stop a LaunchAgent during retries. A verified database-only LaunchDaemon can keep MariaDB running after quit.

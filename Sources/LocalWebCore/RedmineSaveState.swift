@@ -220,6 +220,7 @@ extension LocalStack {
         let parent = layout.root.appending(path: "redmine")
         if entryIsMissing(parent) { return [] }
         try requireRedminePrivate(parent, mode: 0o700, type: S_IFDIR)
+        let identity = redmineOnly && !entryIsMissing(settings.sharedRoot) ? try FolderIdentity(settings.sharedRoot) : nil
         let registered: [String: Site]?
         if entryIsMissing(settings.sharedRoot) || entryIsMissing(settings.sites) {
             registered = nil
@@ -238,19 +239,30 @@ extension LocalStack {
                     skipped(id, name, reason)
                     return nil
                 }
-                if let registered, registered[id] == nil { return skip(.skippedUnmanaged) }
-                if registered?[id]?.redmineTrial != nil { return skip(.skippedTrial) }
                 guard info.st_mode & S_IFMT == S_IFDIR else { return (id, name) }
                 let files = Layout(root: folder)
                 guard !entryIsMissing(files.state.appending(path: "install.json")) else { return skip(.skippedUnmanaged) }
+                let context = try? redmineShutdownContext(id, localSettings: settings)
+                if let context, (try? context.unregistrationStatus()) != nil { return skip(.skippedUnmanaged) }
                 // A damaged journal may belong to an installed site. Send it through
                 // normal save validation so the failure is reported alongside other sites.
                 if let journal = try? RedmineContext.readLocalJournal(files) {
                     if journal.testSite == true { return skip(.skippedTrial) }
                     if journal.stage != .complete { return skip(.skippedUnmanaged) }
+                    if let identity, journal.sharedRoot != settings.sharedRoot || journal.sharedIdentity != identity {
+                        return skip(.failed(coreText("redmine.backup-folder-changed"), nil))
+                    }
                 }
-                if let context = try? redmineShutdownContext(id), (try? context.unregistrationStatus()) != nil {
-                    return skip(.skippedUnmanaged)
+                if registered?[id]?.redmineTrial != nil { return skip(.skippedTrial) }
+                if let registered, registered[id] == nil {
+                    // Missing registration is harmless only when local evidence proves inactivity.
+                    if let context, (try? supervisorProcesses(context).isEmpty) == true,
+                       (try? databaseOperationIsActive(context.supervisorLock)) == false,
+                       (try? context.startupRetry == nil) == true,
+                       RedmineService.allCases.allSatisfy({ redmineChildIsStopped($0, context: context) }) {
+                        return skip(.skippedUnmanaged)
+                    }
+                    return skip(.failed(coreText("redmine.backup-registration-missing"), nil))
                 }
                 return (id, name)
             }
@@ -259,8 +271,13 @@ extension LocalStack {
     @discardableResult
     func saveRedmineForQuit(cancellation: RedmineSaveCancellation? = nil,
                             reporter: RedmineShutdownReporter? = nil, progress: (ShutdownProgress) -> Void) throws -> [(id: String, name: String, result: RedmineSaveResult)] {
+        var failures: [String] = []
         func skipped(_ id: String, _ name: String, _ reason: RedmineQuitSaveState) {
             progress(.redmine(id, name, reason))
+            if case .failed(let message, _) = reason {
+                failures.append(name + " — " + message)
+                return
+            }
             guard matches(id, #"^[a-z][a-z0-9_-]{0,31}\z"#) else { return }
             let log = Logger(subsystem: "org.localredmineserver.app", category: "quit")
             log.notice("Skipped quit backup for \(id, privacy: .public): \(String(describing: reason), privacy: .public)")
@@ -268,7 +285,6 @@ extension LocalStack {
         let sites = try locked(cancellation: cancellation, waiting: { reporter?.waiting(.waitRoot) }) {
             try redmineQuitCandidates(skipped: skipped)
         }
-        var failures: [String] = []
         var completed: [(String, String, RedmineSaveResult)] = []
         for site in sites { progress(.redmine(site.id, site.name, .checking)) }
         for site in sites {

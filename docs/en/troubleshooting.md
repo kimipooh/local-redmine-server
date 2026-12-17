@@ -28,13 +28,18 @@ These actions apply to the app. When the folder exists but its registry is missi
 | No registry (sites.json missing) | Local backups | No | Yes | Local | Local only |
 | Read access denied | Local backups and a permission warning | No | Yes | Local | No |
 | Read-only | Normal details and a write warning | Yes | Yes | Yes | Yes¹ |
+| Complete copy at the same path, matching registration | Mismatch warning | No | Yes | Yes | No |
 | Registration unreadable or still syncing | Mismatch warning | No | Yes | No | No |
 | Database name differs, creation ID matches | Mismatch warning | No | Yes | No | No |
-| Creation ID differs or the site is absent from a readable registry | Registration error | No | No | No | No |
+| Creation ID differs or the site is absent from a readable registry | Registration error | No | Yes | No | No |
 
-¹ Read-only access allows local saves and restores that need no registration change. Publication and registration changes require write access. Stop requires verified ownership and a matching creation ID. A mismatch can cause a check to fail even if the button is visible.
+¹ Read-only access allows local saves and restores that need no registration change. Registration needs write access to the Data Folder. Publication needs write access to the backup destination. Making only sites.json read-only does not prevent replacement of the registry or publication. Even if the Data Folder is replaced or registration changes, you can stop services verified against this Mac’s installation. Restore the original folder and registration before starting or saving. If the CLI reports an interrupted restore, recover it after checking the folder. If the site registration differs, a check can fail even when the button is visible.
 
-Local restore requires a matching, installed site, confirmed shutdown of Web and DB, no pending recovery and a verified local archive. A receipt alone is insufficient. Publication is unavailable in all the warning states above. [Restore in the app or CLI](backup.md#when-the-data-folder-is-missing)
+A cloud download or a complete copy at the same path can give the Data Folder a new identity. If the registration still matches, you can list sites and check individual backups. Choosing the same path again does not reconnect an existing installation. The affected site cannot start, save, publish, restore or recover an interrupted restore. Other sites already linked to the current folder can still run and save. If no installation matches, creating a site would change an unverified registry and is blocked.
+
+Reconnect the original directory at the saved path if possible. If only a trusted copy remains, stop all sites and keep the old Local Environment Folder. Select a separate empty Local Environment Folder in Settings and quit. If prompted, review the backup results before choosing “Quit Without Saving…”. Reopen the app, choose the copied Data Folder and restore a verified published generation. Changes made since that backup and unpublished backups stay in the old environment.
+
+Local restore requires a matching, installed site, confirmed shutdown of Web and DB, no pending recovery and a verified local archive. A receipt alone is insufficient. [Restore in the app or CLI](backup.md#when-the-data-folder-is-missing)
 
 ## Backup and restore
 
@@ -51,7 +56,7 @@ In **Show Details**, find the operation ID and time. Click **Open Log** to open 
 
 After an interruption, check the site status. If **Recover Interrupted Restore** appears, use it first. The app checks for unused work folders in the background and during subsequent operations. It removes backup, restore and integrity-check work only after verifying ownership and that the files are idle. A cleanup warning after a successful restore does not undo the restore.
 
-Expand **Temporary data** in site details or run `localredmine redmine status --site <id>`. Status only reports. The optional `temporaryData` list gives `path`, `logicalBytes` when measurable, `reason`, `message` and `nextAction`. The app hides busy folders. To recover an interrupted restore and retry cleanup, run `localredmine redmine recover --site <id>`, then check status again.
+Expand **Temporary data** in site details or the local backup list, or run `localredmine redmine status --site <id>`. Status only reports. The optional `temporaryData` list gives `path`, `logicalBytes` when measurable, `reason`, `message` and `nextAction`. The app hides busy folders. To recover an interrupted restore and retry cleanup, run `localredmine redmine recover --site <id>`, then check status again.
 
 For `unmarked` folders from older versions, use **Show in Finder**. Examples include `dumps-staging/.redmine-restore-*`, `.work-save-*` and your own `/private/tmp/lrs-verify-*`. They may contain private SQL and attachments. Confirm the exact path, owner and that no backup, restore, check or temporary database is using it. Only then move that specific obsolete folder to the Trash. If unsure, leave it in place. Never delete by name alone, or remove `state/restore.json`, `backups/redmine/restore-*`, unpublished or retained generations.
 

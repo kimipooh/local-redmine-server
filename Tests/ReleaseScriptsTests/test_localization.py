@@ -13,6 +13,15 @@ import release_metadata as release
 
 
 class LocalizationTests(unittest.TestCase):
+    def test_temporary_data_in_both_site_views(self):
+        panel = (ROOT / "Sources/LocalWebStack/RedminePanel.swift").read_text()
+        local = panel.split("private var localBackups:", 1)[1].split("private var siteDetails:", 1)[0]
+        normal = panel.split("private var siteScroll:", 1)[1].split("if isUninstalled", 1)[0]
+        for view in (local, normal):
+            self.assertIn("temporaryDataSection", view.split("ScrollView {", 1)[1])
+        self.assertLess(local.index("temporaryDataSection"), local.index("RedmineServiceControls"))
+        self.assertEqual(panel.count('appText("redmine.temporary-data")'), 1)
+
     def test_key_and_format_parity(self):
         for target in ("LocalWebCore", "LocalWebStack"):
             with self.subTest(target=target):

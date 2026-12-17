@@ -39,7 +39,7 @@ At startup, the app checks the installed Ruby and Bundler, then uses them to lau
 
 ![First launch with Use Only on This Mac and Choose Data Folder…](../screenshots/first-launch-en.png)
 
-For a new setup on one Mac, choose **Use Only on This Mac**. The app creates a dedicated Data Folder beside the Local Environment Folder by adding `-Data` to its name. If that folder already contains files, leave them in place and use **Choose Data Folder…** to select an empty folder.
+For a new setup on one Mac, choose **Use Only on This Mac**. The app creates a dedicated Data Folder beside the Local Environment Folder by adding `-Data` to its name. If setup was interrupted, retry the same option. The app resumes only with the unchanged folder it created. To use an existing Data Folder, use **Choose Data Folder…** to select that folder.
 
 To [move a site from another Mac](another-mac.md), choose **Choose Data Folder…** and select the transferred folder containing `sites.json`. See [where data lives](architecture.md).
 

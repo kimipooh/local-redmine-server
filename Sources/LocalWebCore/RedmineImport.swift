@@ -354,7 +354,7 @@ extension LocalStack {
         func performImport() throws -> RedmineImportReport {
             if !retry { try requireRedmineMaintenanceAccess(id) }
             var saved: RedmineImportRecord
-            let settings = try redmineSettings()
+            let settings = try redmineOperationSettings(for: id)
             let file = importDirectory(id)
             let context: RedmineContext
             let stop = cancellation.termination
